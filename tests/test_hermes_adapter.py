@@ -1110,9 +1110,7 @@ class TestDbPathHelper(unittest.TestCase):
 
                 # Wake immediately -> polls both gmail and github-issues live!
                 connector_calls.clear()
-                wake = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertTrue(wake["ok"])
                 self.assertEqual(wake["decision"], "DELIVERED")
                 self.assertEqual(wake["changed_events"], 1)

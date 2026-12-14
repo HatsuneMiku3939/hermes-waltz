@@ -219,9 +219,7 @@ def validate_source_configs(
                     maximum=_MAX_RESULTS_MAX,
                 )
             if "single_events" in cleaned and not isinstance(cleaned["single_events"], bool):
-                raise ValueError(
-                    "'source_configs.googlecalendar.single_events' must be a boolean."
-                )
+                raise ValueError("'source_configs.googlecalendar.single_events' must be a boolean.")
             if "order_by" in cleaned:
                 raw_order = cleaned["order_by"]
                 if raw_order is not None and not isinstance(raw_order, str):
@@ -379,9 +377,7 @@ def apply_route_update(
         if "daily_brief_time" in body
         else existing.daily_brief_time
     )
-    timezone = (
-        validate_timezone(body["timezone"]) if "timezone" in body else existing.timezone
-    )
+    timezone = validate_timezone(body["timezone"]) if "timezone" in body else existing.timezone
 
     existing_settings = normalize_route_settings(existing.settings)
     nested_settings = body.get("settings")
