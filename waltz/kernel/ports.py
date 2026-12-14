@@ -30,13 +30,16 @@ class SourceAdapter(Protocol):
 
 
 class FilterPort(Protocol):
-    """Lightweight semantic triage classifier for ordinary Inbox changes."""
+    """Semantic triage classifier for ordinary Inbox changes."""
 
     def triage(
         self,
         route_id: str,
         items: list[InboxItem],
         context_summary: str,
+        *,
+        triage_mode: str = "light",
+        workspace_dir: str = "",
     ) -> TriageDecision: ...
 
 

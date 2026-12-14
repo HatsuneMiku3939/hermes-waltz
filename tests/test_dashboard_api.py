@@ -139,7 +139,9 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "custom_sources": [],
                 "quiet_hours": {"enabled": False, "start": "23:00", "end": "07:00"},
                 "triage_enabled": True,
+                "triage_mode": "light",
                 "custom_instructions": "",
+                "workspace_dir": "",
             },
         )
         self.assertFalse(route_entry["route"]["pending_manual_wake"])
@@ -384,6 +386,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 },
                 "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
                 "triage_enabled": False,
+                "triage_mode": "full",
                 "custom_instructions": "Prioritize flight alerts.",
             },
         )
@@ -406,13 +409,30 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"enabled": True, "start": "22:30", "end": "06:30"},
         )
         self.assertFalse(settings["triage_enabled"])
+        self.assertEqual(settings["triage_mode"], "full")
         self.assertEqual(settings["custom_instructions"], "Prioritize flight alerts.")
+
+        # Switch triage_mode back to 'light' and set workspace_dir
+        resp_light = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"triage_mode": "light", "workspace_dir": "  /srv/workspaces/personal  "},
+        )
+        self.assertEqual(resp_light.status_code, 200)
+        self.assertEqual(resp_light.json()["route"]["settings"]["triage_mode"], "light")
+        self.assertEqual(
+            resp_light.json()["route"]["settings"]["workspace_dir"],
+            "/srv/workspaces/personal",
+        )
 
         # Validation errors on rich settings
         bad_payloads = [
             {"quiet_hours": {"enabled": True, "start": "25:00", "end": "07:00"}},
             {"quiet_hours": {"enabled": True, "start": "23:00", "end": "7:00"}},
             {"triage_enabled": "yes"},
+            {"triage_mode": "invalid"},
+            {"triage_mode": 123},
+            {"workspace_dir": 123},
+            {"workspace_dir": "x" * 1025},
             {"custom_instructions": "x" * 2001},
             {"source_configs": {"gmail": {"max_results": 0}}},
             {"source_configs": {"gmail": {"max_results": 500}}},

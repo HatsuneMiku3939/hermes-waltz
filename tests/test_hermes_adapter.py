@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -111,17 +112,22 @@ class StubPluginContext:
         llm: StubLLM | None = None,
         allow_gateway_injection: bool = True,
         inject_error: Exception | None = None,
+        session_cwd_value: str | Path | None = None,
     ) -> None:
         self.state = StubPluginState(data_dir=data_dir)
         self._config = dict(config or {})
         self.llm = llm or StubLLM()
         self.allow_gateway_injection = allow_gateway_injection
         self.inject_error = inject_error
+        self.session_cwd_value = session_cwd_value
         self.tools: dict[str, dict[str, Any]] = {}
         self.skills: dict[str, dict[str, Any]] = {}
         self.unload_callbacks: list[Callable[[], None]] = []
         self.injected_messages: list[dict[str, Any]] = []
         self.spawned_tasks: list[asyncio.Task[Any]] = []
+
+    def session_cwd(self) -> str | Path | None:
+        return self.session_cwd_value
 
     def get_config(self, key: str, default: Any = None) -> Any:
         return self._config.get(key, default)
@@ -395,6 +401,237 @@ class TestHermesTriageFilter(unittest.TestCase):
         )
         self.assertFalse(decision2.should_notify)
         self.assertEqual(decision2.reason, "triage_parse_or_llm_error")
+
+    def test_light_mode_injects_hermes_memory_when_present_and_skips_when_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hermes_home = Path(tmpdir) / "hermes-home"
+
+            # Absent memories directory -> skips cleanly without memory block
+            llm_absent = StubLLM()
+            triage_absent = HermesTriageFilter(llm_absent, hermes_home=hermes_home)
+            triage_absent.triage("personal", [_make_item("gmail", "m1", "Hello")], "ctx")
+            prompt_absent = llm_absent.calls[0]["input"][0]["text"]
+            self.assertNotIn("<hermes_memory_context>", prompt_absent)
+
+            # Present USER.md and MEMORY.md -> both injected and capped to 2500 chars
+            memories_dir = hermes_home / "memories"
+            memories_dir.mkdir(parents=True, exist_ok=True)
+            (memories_dir / "USER.md").write_text(
+                "Name: Alice\nTimezone: Asia/Seoul\nPrefers urgent flight alerts.",
+                encoding="utf-8",
+            )
+            (memories_dir / "MEMORY.md").write_text(
+                "Important project deadline: Friday.\n" + ("x" * 3000),
+                encoding="utf-8",
+            )
+            llm_present = StubLLM()
+            triage_present = HermesTriageFilter(llm_present, hermes_home=hermes_home)
+            triage_present.triage(
+                "personal",
+                [_make_item("gmail", "m2", "Flight update")],
+                "ctx",
+                triage_mode="light",
+            )
+            prompt_present = llm_present.calls[0]["input"][0]["text"]
+            self.assertIn("<hermes_memory_context>", prompt_present)
+            self.assertIn("### USER.md", prompt_present)
+            self.assertIn("Prefers urgent flight alerts.", prompt_present)
+            self.assertIn("### MEMORY.md", prompt_present)
+            # Extract memory block content and verify 2500-char cap
+            mem_start = prompt_present.index("<hermes_memory_context>\n") + len(
+                "<hermes_memory_context>\n"
+            )
+            mem_end = prompt_present.index("\n</hermes_memory_context>")
+            self.assertLessEqual(len(prompt_present[mem_start:mem_end]), 2500)
+
+    def test_full_mode_invokes_hermes_chat_q_and_parses_plain_and_fenced_json(self) -> None:
+        recorded_calls: list[tuple[list[str], dict[str, Any]]] = []
+        outputs = [
+            subprocess.CompletedProcess(
+                args=["hermes", "chat", "-q", "..."],
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "notify": True,
+                        "urgency": "high",
+                        "reason": "VIP flight delay",
+                        "selected_item_ids": ["msg-1"],
+                    }
+                ),
+                stderr="",
+            ),
+            subprocess.CompletedProcess(
+                args=["hermes", "chat", "-q", "..."],
+                returncode=0,
+                stdout=(
+                    "[hermes] loading memories...\n"
+                    "Here is the triage decision:\n"
+                    "```json\n"
+                    '{"notify": false, "urgency": "medium", "reason": "can wait", '
+                    '"selected_item_ids": []}\n'
+                    "```\n"
+                ),
+                stderr="",
+            ),
+        ]
+
+        def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            recorded_calls.append((list(cmd), dict(kwargs)))
+            return outputs.pop(0)
+
+        llm = StubLLM()
+        triage_filter = HermesTriageFilter(
+            llm,
+            hermes_bin="hermes",
+            full_timeout_sec=75.0,
+            subprocess_runner=fake_runner,
+        )
+
+        # 1. Plain raw JSON
+        d1 = triage_filter.triage(
+            "personal",
+            [_make_item("gmail", "msg-1", "Flight delayed")],
+            "route=personal",
+            triage_mode="full",
+        )
+        self.assertTrue(d1.should_notify)
+        self.assertEqual(d1.urgency, "high")
+        self.assertEqual(d1.reason, "VIP flight delay")
+        self.assertEqual(d1.selected_item_ids, ("msg-1",))
+        self.assertEqual(len(llm.calls), 0)
+        self.assertEqual(recorded_calls[0][0][:5], ["hermes", "chat", "--oneshot", "-Q", "-q"])
+        self.assertIn("STRICT READ-ONLY RULE", recorded_calls[0][0][5])
+        self.assertIn("<untrusted_external_excerpt>", recorded_calls[0][0][5])
+        self.assertEqual(recorded_calls[0][1]["timeout"], 75.0)
+        self.assertIsNone(recorded_calls[0][1]["cwd"])
+        self.assertTrue(recorded_calls[0][1]["capture_output"])
+        self.assertTrue(recorded_calls[0][1]["text"])
+
+        # 2. Markdown fenced JSON with leading status lines
+        d2 = triage_filter.triage(
+            "personal",
+            [_make_item("gmail", "msg-2", "Newsletter")],
+            "route=personal",
+            triage_mode="full",
+        )
+        self.assertFalse(d2.should_notify)
+        self.assertEqual(d2.urgency, "medium")
+        self.assertEqual(d2.reason, "can wait")
+        self.assertEqual(d2.selected_item_ids, ())
+
+    def test_full_mode_fails_closed_on_nonzero_exit_timeout_and_invalid_json(self) -> None:
+        item = _make_item("gmail", "msg-1", "Alert")
+
+        # 1. Non-zero exit code
+        triage_nonzero = HermesTriageFilter(
+            subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr="auth failed"
+            )
+        )
+        d_nonzero = triage_nonzero.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(d_nonzero.should_notify)
+        self.assertEqual(d_nonzero.urgency, "low")
+        self.assertEqual(d_nonzero.selected_item_ids, ())
+        self.assertEqual(d_nonzero.reason, "triage_full_nonzero_exit")
+
+        # 2. Subprocess timeout
+        def timeout_runner(cmd: list[str], **_kw: Any) -> Any:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=90.0)
+
+        triage_timeout = HermesTriageFilter(subprocess_runner=timeout_runner)
+        d_timeout = triage_timeout.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(d_timeout.should_notify)
+        self.assertEqual(d_timeout.urgency, "low")
+        self.assertEqual(d_timeout.selected_item_ids, ())
+        self.assertEqual(d_timeout.reason, "triage_full_timeout")
+
+        # 3. Invalid / non-JSON stdout
+        triage_bad_json = HermesTriageFilter(
+            subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="Sorry, I cannot output JSON.", stderr=""
+            )
+        )
+        d_bad_json = triage_bad_json.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(d_bad_json.should_notify)
+        self.assertEqual(d_bad_json.urgency, "low")
+        self.assertEqual(d_bad_json.selected_item_ids, ())
+        self.assertEqual(d_bad_json.reason, "triage_full_parse_error")
+
+        # 4. Invalid JSON schema
+        triage_bad_schema = HermesTriageFilter(
+            subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps({"notify": "yes", "urgency": "extreme", "reason": "bad"}),
+                stderr="",
+            )
+        )
+        d_bad_schema = triage_bad_schema.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(d_bad_schema.should_notify)
+        self.assertEqual(d_bad_schema.urgency, "low")
+        self.assertEqual(d_bad_schema.selected_item_ids, ())
+        self.assertEqual(d_bad_schema.reason, "triage_full_invalid_schema")
+
+    def test_full_mode_passes_workspace_dir_flag_and_cwd_when_dir_exists(self) -> None:
+        recorded_calls: list[tuple[list[str], dict[str, Any]]] = []
+
+        def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            recorded_calls.append((list(cmd), dict(kwargs)))
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "notify": True,
+                        "urgency": "high",
+                        "reason": "workspace context matched",
+                        "selected_item_ids": ["msg-1"],
+                    }
+                ),
+                stderr="",
+            )
+
+        triage_filter = HermesTriageFilter(
+            hermes_bin="hermes",
+            full_timeout_sec=60.0,
+            subprocess_runner=fake_runner,
+        )
+        item = _make_item("gmail", "msg-1", "Project deadline")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            decision = triage_filter.triage(
+                "personal",
+                [item],
+                "route=personal",
+                triage_mode="full",
+                workspace_dir=tmpdir,
+            )
+            self.assertTrue(decision.should_notify)
+            self.assertEqual(len(recorded_calls), 1)
+            cmd, kwargs = recorded_calls[0]
+            self.assertEqual(
+                cmd[:7],
+                ["hermes", "chat", "--oneshot", "-Q", "--in", tmpdir, "-q"],
+            )
+            self.assertEqual(len(cmd), 8)
+            self.assertIn("Project deadline", cmd[7])
+            self.assertEqual(kwargs["cwd"], tmpdir)
+
+            # Non-existent workspace_dir still passes --in <dir> but uses cwd=None
+            missing_dir = str(Path(tmpdir) / "does-not-exist")
+            triage_filter.triage(
+                "personal",
+                [item],
+                "route=personal",
+                triage_mode="full",
+                workspace_dir=missing_dir,
+            )
+            cmd2, kwargs2 = recorded_calls[1]
+            self.assertEqual(
+                cmd2[:7],
+                ["hermes", "chat", "--oneshot", "-Q", "--in", missing_dir, "-q"],
+            )
+            self.assertIsNone(kwargs2["cwd"])
 
 
 class TestHermesDeliveryAdapter(unittest.TestCase):
@@ -1137,7 +1374,40 @@ class TestDbPathHelper(unittest.TestCase):
                 self.assertEqual(bad_cfg["error"], "INVALID_ARGUMENT")
                 self.assertIn("blocked", bad_cfg["message"].lower())
 
-                # 5. Unknown route returns UNKNOWN_ROUTE
+                # 5. Update triage_mode to 'full' and workspace_dir, and reject invalid values
+                cfg_mode = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_mode": "full",
+                            "workspace_dir": "  /tmp/my-workspace  ",
+                        }
+                    )
+                )
+                self.assertTrue(cfg_mode["ok"])
+                self.assertEqual(cfg_mode["route"]["settings"]["triage_mode"], "full")
+                self.assertEqual(
+                    cfg_mode["route"]["settings"]["workspace_dir"],
+                    "/tmp/my-workspace",
+                )
+
+                bad_ws = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {"route_id": "personal", "workspace_dir": "x" * 1025}
+                    )
+                )
+                self.assertFalse(bad_ws["ok"])
+                self.assertEqual(bad_ws["error"], "INVALID_ARGUMENT")
+
+                bad_mode = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {"route_id": "personal", "triage_mode": "turbo"}
+                    )
+                )
+                self.assertFalse(bad_mode["ok"])
+                self.assertEqual(bad_mode["error"], "INVALID_ARGUMENT")
+
+                # 6. Unknown route returns UNKNOWN_ROUTE
                 missing_cfg = json.loads(
                     ctx.tools["waltz_configure"]["handler"](
                         {"route_id": "nonexistent", "poll_interval_sec": 120}
@@ -1145,6 +1415,70 @@ class TestDbPathHelper(unittest.TestCase):
                 )
                 self.assertFalse(missing_cfg["ok"])
                 self.assertEqual(missing_cfg["error"], "UNKNOWN_ROUTE")
+            finally:
+                runtime.close()
+
+    def test_waltz_bind_captures_session_cwd_and_preserves_on_rebind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace_path = Path(tmpdir) / "bound-project"
+            workspace_path.mkdir()
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                session_cwd_value=workspace_path,
+            )
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                # 1. Initial bind captures ctx.session_cwd() into settings["workspace_dir"]
+                bind1 = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:99",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind1["ok"])
+                self.assertEqual(bind1["workspace_dir"], str(workspace_path))
+                route1 = runtime.store.get_route("personal")
+                assert route1 is not None
+                self.assertEqual(route1.settings["workspace_dir"], str(workspace_path))
+
+                # 2. Re-bind when session_cwd() returns empty preserves existing workspace_dir
+                ctx.session_cwd_value = ""
+                bind2 = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:99",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind2["ok"])
+                self.assertEqual(bind2["workspace_dir"], str(workspace_path))
+                route2 = runtime.store.get_route("personal")
+                assert route2 is not None
+                self.assertEqual(route2.settings["workspace_dir"], str(workspace_path))
+
+                # 3. Explicit workspace_dir on waltz_bind overrides existing value
+                override_path = str(Path(tmpdir) / "override-ws")
+                bind3 = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:99",
+                            "workspace_dir": f"  {override_path}  ",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind3["ok"])
+                self.assertEqual(bind3["workspace_dir"], override_path)
+                route3 = runtime.store.get_route("personal")
+                assert route3 is not None
+                self.assertEqual(route3.settings["workspace_dir"], override_path)
             finally:
                 runtime.close()
 

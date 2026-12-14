@@ -12,9 +12,11 @@ Hermes Waltz pairs a deterministic SQLite workflow and scheduler kernel with cus
   3. **One-Shot Follow-Up Reminders** — User-scheduled reminders (`waltz_followup`) backed by durable SQLite timers so they survive session compaction or restarts.
 - **Level 1 Read-Only v0.1 Scope:** Polls read-only Inbox sources, maintains local SQLite state, and delivers proactive briefings into your bound chat stream. External writes and interactive approval gates (Levels 2–4) are deferred to v0.2.
 - **Route Mapping (`Inbox -> Outbox`):** Named routes (such as `personal` and `work`) bind any combination of Inbox sources to a target Hermes `session_key` (Discord, Telegram, Hermes Web, or CLI). **No Inbox source is mandatory** — you can run with Google Calendar, Gmail, zero-credential Open-Meteo weather, custom adapters, or follow-up timers alone.
-- **Two-Stage Triage Filter:**
+- **Two-Stage Triage Filter (Two Configurable Modes):**
   1. **Deterministic SQLite Diff (zero LLM cost):** Stable-field `snapshot_hash` comparison eliminates unchanged items silently.
-  2. **Lightweight JSON Triage (`ctx.llm`):** Only newly changed Inbox items are evaluated for `should_notify`; low-priority items are recorded as `triaged_silent` so they are never re-classified on subsequent ticks. Explicit `daily_brief` and `followup` triggers bypass the triage filter.
+  2. **Configurable Semantic Triage (`triage_mode`: `light` | `full`):** Only newly changed Inbox items are evaluated for notification; low-priority items are recorded as `triaged_silent` so they are never re-classified on subsequent ticks. Explicit `daily_brief` and `followup` triggers bypass the triage filter.
+     - **`light` (default):** Fast, low-cost `ctx.llm.complete_structured` call automatically enriched with a compact excerpt of `$HERMES_HOME/memories/USER.md` and `MEMORY.md` (capped to 2,500 chars, skipped gracefully if absent).
+     - **`full`:** Invokes the full Hermes Agent harness via `hermes chat -q` in Level 1 read-only mode (with access to full memory, `AGENTS.md`, skills, and read-only context) and parses its structured JSON decision with fail-closed error handling.
 
 ## Installation & Required Hermes Config
 
@@ -90,7 +92,7 @@ Hermes Waltz exposes three native Hermes configuration and operator surfaces:
   - **Inbox Sources & Per-Source Config:** toggle `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON), `gmail` (`query`, `max_results`, `extra_params` JSON), `weather` (`label`, `latitude`, `longitude`), or custom sources.
   - **Connector Sources:** view, add, edit, and remove generic read-only Hermes connector sources (`custom_sources`) with tool parameter JSON and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
   - **Quiet Hours:** enable/disable local quiet hours with `start` (`HH:MM`) and `end` (`HH:MM`).
-  - **Triage & Briefing Policy:** toggle lightweight LLM triage (`triage_enabled`) and customize route-specific alert and briefing rules via `custom_instructions` (up to 2,000 characters).
+  - **Triage & Briefing Policy:** toggle LLM triage (`triage_enabled`), choose per-route **`triage_mode`** (`light` via `ctx.llm` + Hermes memory vs `full` via `hermes chat -q` harness), and customize route-specific alert and briefing rules via `custom_instructions` (up to 2,000 characters).
 - **Classic Hermes Web Dashboard (`Waltz` tab at `/hermes-waltz`):** Backed by the same `/api/plugins/hermes-waltz/*` API (`dashboard/plugin_api.py` and `dashboard/dist/index.js`). All edits persist directly to SQLite `waltz.db` and are picked up by the running `waltz-scheduler` on its next tick without restarting the gateway.
 - **Plugin-level defaults (`hermes plugins config hermes-waltz`):** `plugin.yaml` declares a `config_schema` for `tick_interval_sec`, `default_poll_interval_sec`, and `default_timezone`, allowing you to inspect and edit plugin defaults natively via `hermes plugins config hermes-waltz` or the Plugins settings panel.
 

@@ -24,6 +24,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_CUSTOM_INSTRUCTIONS = 2000
+const MAX_WORKSPACE_DIR = 1024
 const RUNS_PAGE_SIZE = 20
 
 const CSS = `
@@ -318,6 +319,23 @@ const CSS = `
 .hw-json-textarea {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
+}
+
+.hw-select {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.hw-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .hw-switch-row {
@@ -903,6 +921,8 @@ function initialDraft(route) {
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
     quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
     triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
+    triageMode: settings.triage_mode === 'full' ? 'full' : 'light',
+    workspaceDir: typeof settings.workspace_dir === 'string' ? settings.workspace_dir : '',
     customInstructions:
       typeof settings.custom_instructions === 'string' ? settings.custom_instructions : '',
   }
@@ -1093,6 +1113,14 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                       'ran',
                     ],
                   }),
+                  triage.mode
+                    ? jsxs('span', {
+                        children: [
+                          jsx('span', { className: 'hw-meta-label', children: 'Mode: ' }),
+                          jsx(Badge, { variant: 'outline', children: String(triage.mode) }),
+                        ],
+                      })
+                    : null,
                   jsxs('span', {
                     children: [
                       jsx('span', { className: 'hw-meta-label', children: 'Notify: ' }),
@@ -1126,6 +1154,18 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                   }),
                 ],
               }),
+          triage.workspace_dir
+            ? jsxs('div', {
+                className: 'hw-inspector-kv',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Workspace:' }),
+                  jsx('code', {
+                    className: 'hw-mono hw-code-pill',
+                    children: String(triage.workspace_dir),
+                  }),
+                ],
+              })
+            : null,
           triage.reason
             ? jsxs('p', {
                 className: 'hw-inspector-reason',
@@ -1749,6 +1789,15 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       return
     }
 
+    const trimmedWorkspace = draft.workspaceDir.trim()
+    if (trimmedWorkspace.length > MAX_WORKSPACE_DIR) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Workspace directory must be at most ${MAX_WORKSPACE_DIR} characters.`,
+      })
+      return
+    }
+
     const body = {
       sources: draft.sources,
       poll_interval_sec: parsedPoll,
@@ -1762,6 +1811,8 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
         end: draft.quietEnd.trim() || '07:00',
       },
       triage_enabled: draft.triageEnabled,
+      triage_mode: draft.triageMode,
+      workspace_dir: trimmedWorkspace,
       custom_instructions: draft.customInstructions,
     }
 
@@ -2780,6 +2831,62 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         checked: draft.triageEnabled,
                         onCheckedChange: (val) => updateDraft({ triageEnabled: Boolean(val) }),
                         'aria-label': `Enable LLM triage for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Triage Mode',
+                      }),
+                      jsxs('select', {
+                        className: 'hw-select',
+                        value: draft.triageMode,
+                        disabled: !draft.triageEnabled,
+                        onChange: (e) =>
+                          updateDraft({
+                            triageMode: e.target.value === 'full' ? 'full' : 'light',
+                          }),
+                        'aria-label': `Triage mode for ${routeId}`,
+                        children: [
+                          jsx('option', {
+                            value: 'light',
+                            children: 'Light (ctx.llm + Hermes memory)',
+                          }),
+                          jsx('option', {
+                            value: 'full',
+                            children: 'Full (hermes chat -q harness)',
+                          }),
+                        ],
+                      }),
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children:
+                          'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Workspace Directory',
+                      }),
+                      jsx(Input, {
+                        type: 'text',
+                        maxLength: MAX_WORKSPACE_DIR,
+                        placeholder: '/path/to/workspace',
+                        value: draft.workspaceDir,
+                        onChange: (e) => updateDraft({ workspaceDir: e.target.value }),
+                        'aria-label': `Workspace directory for ${routeId}`,
+                      }),
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children:
+                          'Directory passed to full-mode triage (hermes chat --in) so Hermes loads the bound session AGENTS.md and project context.',
                       }),
                     ],
                   }),

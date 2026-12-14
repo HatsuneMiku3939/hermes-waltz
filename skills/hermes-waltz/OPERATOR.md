@@ -102,11 +102,12 @@ Updates any setting on an existing bound route directly from chat, persists to S
   ],
   "quiet_hours": { "enabled": true, "start": "23:00", "end": "07:00" },
   "triage_enabled": true,
+  "triage_mode": "light",
   "custom_instructions": "Prioritize flight alerts and urgent work emails."
 }
 ```
 
-Only `route_id` is required; omit any field you do not want to change. `custom_sources` strictly enforces Level 1 read-only connector tools (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, etc.) and rejects any write/mutation tool at save time.
+Only `route_id` is required; omit any field you do not want to change. `triage_mode` accepts `"light"` (default; fast `ctx.llm` structured call enriched with a compact excerpt of `$HERMES_HOME/memories/USER.md` and `MEMORY.md`) or `"full"` (invokes `hermes chat -q` in Level 1 read-only mode with full Hermes memory, `AGENTS.md`, and skills). `custom_sources` strictly enforces Level 1 read-only connector tools (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, etc.) and rejects any write/mutation tool at save time.
 
 Returns `{ "ok": true, "route": { ... } }` or `{ "ok": false, "error": "...", "message": "..." }`.
 
