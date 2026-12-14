@@ -109,9 +109,7 @@ class TestWaltzDashboardService(unittest.TestCase):
         result = self.service.overview()
         self.assertIsNone(result["db_path"])
         self.assertEqual(result["routes"], [])
-        self.assertIn("googlecalendar", result["available_sources"])
-        self.assertIn("gmail", result["available_sources"])
-        self.assertIn("weather", result["available_sources"])
+        self.assertEqual(result["available_sources"], ["googlecalendar", "gmail"])
         self.assertFalse(self.db_path.exists())
 
     def test_overview_with_routes_timers_and_runs(self) -> None:
