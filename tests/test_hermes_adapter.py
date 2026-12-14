@@ -371,20 +371,22 @@ class TestHermesTriageFilter(unittest.TestCase):
         self.assertEqual(decision.reason, "newsletter")
 
     def test_fails_closed_on_llm_exception(self) -> None:
-        llm = StubLLM(error=RuntimeError("timeout"))
+        llm = StubLLM(error=RuntimeError("timeout Bearer secret-token-123"))
         triage_filter = HermesTriageFilter(llm)
-        decision = triage_filter.triage("personal", [_make_item("gmail", "m1", "Hi")], "ctx")
-        self.assertFalse(decision.should_notify)
-        self.assertEqual(decision.urgency, "low")
-        self.assertEqual(decision.reason, "triage_parse_or_llm_error")
+        with self.assertRaises(RuntimeError) as ctx:
+            triage_filter.triage("personal", [_make_item("gmail", "m1", "Hi")], "ctx")
+        msg = str(ctx.exception)
+        self.assertIn("timeout", msg)
+        self.assertIn("[REDACTED]", msg)
+        self.assertNotIn("secret-token-123", msg)
 
     def test_fails_closed_on_invalid_json_or_schema(self) -> None:
         bad_json_llm = StubLLM(StubLLMResponse(parsed=None, text="{invalid"))
-        decision1 = HermesTriageFilter(bad_json_llm).triage(
-            "personal", [_make_item("gmail", "m1", "Hi")], "ctx"
-        )
-        self.assertFalse(decision1.should_notify)
-        self.assertEqual(decision1.reason, "triage_parse_or_llm_error")
+        with self.assertRaises(RuntimeError) as ctx1:
+            HermesTriageFilter(bad_json_llm).triage(
+                "personal", [_make_item("gmail", "m1", "Hi")], "ctx"
+            )
+        self.assertIn("unparseable LLM output", str(ctx1.exception))
 
         bad_schema_llm = StubLLM(
             StubLLMResponse(
@@ -396,11 +398,11 @@ class TestHermesTriageFilter(unittest.TestCase):
                 }
             )
         )
-        decision2 = HermesTriageFilter(bad_schema_llm).triage(
-            "personal", [_make_item("gmail", "m1", "Hi")], "ctx"
-        )
-        self.assertFalse(decision2.should_notify)
-        self.assertEqual(decision2.reason, "triage_parse_or_llm_error")
+        with self.assertRaises(RuntimeError) as ctx2:
+            HermesTriageFilter(bad_schema_llm).triage(
+                "personal", [_make_item("gmail", "m1", "Hi")], "ctx"
+            )
+        self.assertIn("invalid triage JSON schema", str(ctx2.exception))
 
     def test_light_mode_injects_hermes_memory_when_present_and_skips_when_absent(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -534,25 +536,22 @@ class TestHermesTriageFilter(unittest.TestCase):
         # 1. Non-zero exit code
         triage_nonzero = HermesTriageFilter(
             subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
-                args=[], returncode=1, stdout="", stderr="auth failed"
+                args=[], returncode=1, stdout="", stderr="auth failed\nline2"
             )
         )
-        d_nonzero = triage_nonzero.triage("personal", [item], "ctx", triage_mode="full")
-        self.assertFalse(d_nonzero.should_notify)
-        self.assertEqual(d_nonzero.urgency, "low")
-        self.assertEqual(d_nonzero.selected_item_ids, ())
-        self.assertEqual(d_nonzero.reason, "triage_full_nonzero_exit")
+        with self.assertRaises(RuntimeError) as ctx_nonzero:
+            triage_nonzero.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("exited with code 1", str(ctx_nonzero.exception))
+        self.assertIn("auth failed line2", str(ctx_nonzero.exception))
 
         # 2. Subprocess timeout
         def timeout_runner(cmd: list[str], **_kw: Any) -> Any:
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=90.0)
 
         triage_timeout = HermesTriageFilter(subprocess_runner=timeout_runner)
-        d_timeout = triage_timeout.triage("personal", [item], "ctx", triage_mode="full")
-        self.assertFalse(d_timeout.should_notify)
-        self.assertEqual(d_timeout.urgency, "low")
-        self.assertEqual(d_timeout.selected_item_ids, ())
-        self.assertEqual(d_timeout.reason, "triage_full_timeout")
+        with self.assertRaises(RuntimeError) as ctx_timeout:
+            triage_timeout.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("timed out", str(ctx_timeout.exception))
 
         # 3. Invalid / non-JSON stdout
         triage_bad_json = HermesTriageFilter(
@@ -560,11 +559,9 @@ class TestHermesTriageFilter(unittest.TestCase):
                 args=[], returncode=0, stdout="Sorry, I cannot output JSON.", stderr=""
             )
         )
-        d_bad_json = triage_bad_json.triage("personal", [item], "ctx", triage_mode="full")
-        self.assertFalse(d_bad_json.should_notify)
-        self.assertEqual(d_bad_json.urgency, "low")
-        self.assertEqual(d_bad_json.selected_item_ids, ())
-        self.assertEqual(d_bad_json.reason, "triage_full_parse_error")
+        with self.assertRaises(RuntimeError) as ctx_bad_json:
+            triage_bad_json.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("unparseable full mode output", str(ctx_bad_json.exception))
 
         # 4. Invalid JSON schema
         triage_bad_schema = HermesTriageFilter(
@@ -575,11 +572,9 @@ class TestHermesTriageFilter(unittest.TestCase):
                 stderr="",
             )
         )
-        d_bad_schema = triage_bad_schema.triage("personal", [item], "ctx", triage_mode="full")
-        self.assertFalse(d_bad_schema.should_notify)
-        self.assertEqual(d_bad_schema.urgency, "low")
-        self.assertEqual(d_bad_schema.selected_item_ids, ())
-        self.assertEqual(d_bad_schema.reason, "triage_full_invalid_schema")
+        with self.assertRaises(RuntimeError) as ctx_bad_schema:
+            triage_bad_schema.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("invalid full mode JSON schema", str(ctx_bad_schema.exception))
 
     def test_full_mode_passes_workspace_dir_flag_and_cwd_when_dir_exists(self) -> None:
         recorded_calls: list[tuple[list[str], dict[str, Any]]] = []

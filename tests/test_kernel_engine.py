@@ -501,6 +501,11 @@ class TestWaltzKernel(unittest.TestCase):
 
             status = kernel.route_status("personal")
             self.assertEqual(status["recent_runs"][0]["decision"], "TRIAGE_ERROR")
+            err_run_id = status["recent_runs"][0]["id"]
+            err_detail = store.get_run_detail("personal", err_run_id)
+            self.assertIsNotNone(err_detail)
+            assert err_detail is not None
+            self.assertIn("RuntimeError: triage timeout", err_detail["trace"]["triage"]["reason"])
 
             # Filter recovers -> next wake retries cleanly and delivers.
             flt.exc = None

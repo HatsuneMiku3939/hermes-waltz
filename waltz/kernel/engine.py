@@ -371,13 +371,18 @@ class WaltzKernel:
                     )
                 except Exception as exc:
                     finished_iso = format_utc_timestamp(self._now_utc())
+                    exc_detail = " ".join(str(exc).split()).strip()[:300]
                     trace["triage"] = {
                         "ran": True,
                         "mode": triage_mode,
                         "skipped_reason": None,
                         "notify": None,
                         "urgency": None,
-                        "reason": f"{type(exc).__name__}: {exc}",
+                        "reason": (
+                            f"{type(exc).__name__}: {exc_detail}"
+                            if exc_detail
+                            else type(exc).__name__
+                        ),
                         "selected_item_ids": [],
                     }
                     if workspace_dir:
