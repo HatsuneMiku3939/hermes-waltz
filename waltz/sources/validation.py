@@ -218,11 +218,10 @@ def validate_source_configs(
                     minimum=_MAX_RESULTS_MIN,
                     maximum=_MAX_RESULTS_MAX,
                 )
-            if "single_events" in cleaned:
-                if not isinstance(cleaned["single_events"], bool):
-                    raise ValueError(
-                        "'source_configs.googlecalendar.single_events' must be a boolean."
-                    )
+            if "single_events" in cleaned and not isinstance(cleaned["single_events"], bool):
+                raise ValueError(
+                    "'source_configs.googlecalendar.single_events' must be a boolean."
+                )
             if "order_by" in cleaned:
                 raw_order = cleaned["order_by"]
                 if raw_order is not None and not isinstance(raw_order, str):
@@ -299,6 +298,15 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
     validated: list[dict[str, Any]] = []
     seen_names: set[str] = set()
 
+    def _opt_str(entry: dict[str, Any], idx: int, key: str, default: str) -> str:
+        val = entry.get(key, default)
+        if val is None:
+            return default
+        if not isinstance(val, str):
+            raise ValueError(f"'custom_sources[{idx}].{key}' must be a string.")
+        stripped = val.strip()
+        return stripped if stripped else default
+
     for idx, entry in enumerate(raw_custom):
         if not isinstance(entry, dict):
             raise ValueError(f"'custom_sources[{idx}]' must be a JSON object.")
@@ -329,25 +337,16 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
         else:
             raise ValueError(f"'custom_sources[{idx}].params' must be a JSON object.")
 
-        def _opt_str(key: str, default: str) -> str:
-            val = entry.get(key, default)
-            if val is None:
-                return default
-            if not isinstance(val, str):
-                raise ValueError(f"'custom_sources[{idx}].{key}' must be a string.")
-            stripped = val.strip()
-            return stripped if stripped else default
-
         validated.append(
             {
                 "name": name,
                 "tool": tool,
                 "params": params,
-                "items_path": _opt_str("items_path", ""),
-                "id_field": _opt_str("id_field", "id"),
-                "title_field": _opt_str("title_field", "title"),
-                "timestamp_field": _opt_str("timestamp_field", ""),
-                "snippet_field": _opt_str("snippet_field", ""),
+                "items_path": _opt_str(entry, idx, "items_path", ""),
+                "id_field": _opt_str(entry, idx, "id_field", "id"),
+                "title_field": _opt_str(entry, idx, "title_field", "title"),
+                "timestamp_field": _opt_str(entry, idx, "timestamp_field", ""),
+                "snippet_field": _opt_str(entry, idx, "snippet_field", ""),
             }
         )
 
