@@ -29,7 +29,6 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 ### 1. Core Schedule & Lifecycle Actions
 
 - **`poll_interval_sec`**: Periodic inbox polling cadence in seconds (`>= 0`; `0` disables periodic polling while keeping daily briefs and timers active).
-- **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
 - **`timezone`**: Valid IANA timezone name (for example, `Asia/Tokyo`, `UTC`).
 - **Manual `Wake Now`**: Queues a durable manual wake (`POST /routes/{route_id}/wake`) consumed by the scheduler on its next tick.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
@@ -60,14 +59,20 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 - `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows).
 - Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
 
-### 5. Triage & Briefing Policy
+### 5. Daily Brief
+
+- **`daily_brief_enabled`**: Boolean toggle (default `true`) controlling whether scheduled daily briefs fire when `daily_brief_time` is due.
+- **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
+- **`brief_instructions`**: Route-specific natural-language briefing rules (up to 2,000 chars, pre-populated with a sensible default) injected into delivered `daily_brief` `[hermes-waltz]` payloads.
+
+### 6. Triage
 
 - **`triage_enabled`**: Toggles the 2-stage LLM triage filter (when disabled, changed items bypass triage and notify directly).
 - **`triage_mode`**:
   - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
   - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, workspace-aware judgment, and permitted background housekeeping under the bound session's Hermes approval policy (fail-closed on timeout/error/invalid JSON).
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
-- **`custom_instructions`**: Route-specific natural-language rules (up to 2,000 chars) injected into both triage evaluation and delivered `[hermes-waltz]` payloads.
+- **`triage_instructions`**: Route-specific natural-language triage rules (up to 2,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
 
 ## Observability & Debugging
 
@@ -94,7 +99,7 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 
 ## Validation & Non-Goals
 
-- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `custom_instructions`, or write-capable connector tools are rejected before mutating SQLite.
+- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, or write-capable connector tools are rejected before mutating SQLite.
 - **Non-Goals (Deferred)**:
   - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
   - Implementing a separate Waltz approval queue or approval UI inside the Webapp (execution approvals are delegated directly to the bound channel's Hermes approval policy).

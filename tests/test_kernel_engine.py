@@ -631,7 +631,7 @@ class TestWaltzKernel(unittest.TestCase):
             morning_clock.advance(minutes=30)
             self.assertTrue(scheduler.is_daily_brief_due("morning"))
 
-    def test_triage_disabled_bypasses_filter_and_custom_instructions_in_payload(self) -> None:
+    def test_triage_disabled_bypasses_filter_and_triage_instructions_in_payload(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         src = FakeSource("gmail", [])
         flt = FakeFilter(TriageDecision(should_notify=False, reason="would suppress"))
@@ -652,7 +652,7 @@ class TestWaltzKernel(unittest.TestCase):
                     sources=("gmail",),
                     settings={
                         "triage_enabled": False,
-                        "custom_instructions": "Summarize in bullet points in Korean.",
+                        "triage_instructions": "Summarize in bullet points in Korean.",
                     },
                 ),
                 seed=True,
@@ -665,11 +665,12 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(len(flt.calls), 0)
             self.assertEqual(len(dlv.deliveries), 1)
             self.assertIn(
-                "custom_instructions: Summarize in bullet points in Korean.",
+                "Triage instructions: Summarize in bullet points in Korean.",
                 dlv.deliveries[0][1],
             )
+            self.assertNotIn("Briefing instructions:", dlv.deliveries[0][1])
 
-    def test_custom_instructions_passed_to_triage_and_delivered_payload(self) -> None:
+    def test_triage_instructions_passed_to_triage_and_delivered_payload(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         src = FakeSource("gmail", [])
         flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="vip"))
@@ -690,7 +691,7 @@ class TestWaltzKernel(unittest.TestCase):
                     sources=("gmail",),
                     settings={
                         "triage_enabled": True,
-                        "custom_instructions": "Always alert for emails from boss@acme.com.",
+                        "triage_instructions": "Always alert for emails from boss@acme.com.",
                     },
                 ),
                 seed=True,
@@ -700,12 +701,65 @@ class TestWaltzKernel(unittest.TestCase):
             res = kernel.wake_route("personal")
             self.assertEqual(res.decision, "DELIVERED")
             self.assertEqual(len(flt.calls), 1)
-            self.assertIn("Always alert for emails from boss@acme.com.", flt.calls[0][2])
+            self.assertIn(
+                "triage_instructions: Always alert for emails from boss@acme.com.",
+                flt.calls[0][2],
+            )
             self.assertEqual(len(dlv.deliveries), 1)
             self.assertIn(
-                "custom_instructions: Always alert for emails from boss@acme.com.",
+                "Triage instructions: Always alert for emails from boss@acme.com.",
                 dlv.deliveries[0][1],
             )
+            self.assertNotIn("Briefing instructions:", dlv.deliveries[0][1])
+
+    def test_daily_brief_includes_brief_instructions_and_omits_triage_instructions(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 8, 0, 0, tzinfo=UTC))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": []},
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                    settings={
+                        "brief_instructions": "Keep morning brief to 3 bullets.",
+                        "triage_instructions": "Only alert for urgent emails.",
+                    },
+                ),
+                seed=False,
+            )
+
+            res = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 1)
+            payload = dlv.deliveries[0][1]
+            self.assertIn("Briefing instructions: Keep morning brief to 3 bullets.", payload)
+            self.assertNotIn("Triage instructions:", payload)
+
+            # Explicit empty brief_instructions omits the line altogether.
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                    settings={"brief_instructions": ""},
+                ),
+                "2026-12-15T08:00:00+00:00",
+            )
+            clock.advance(hours=24)
+            res2 = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res2.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 2)
+            self.assertNotIn("Briefing instructions:", dlv.deliveries[1][1])
 
     def test_run_traces_recorded_for_seeded_silent_triaged_silent_and_delivered(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))

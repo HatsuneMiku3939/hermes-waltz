@@ -27,8 +27,8 @@ Hermes Waltz enforces a clean three-role boundary instead of maintaining a separ
 1. **Deterministic Inbox Polling (`Sources` & `Custom Connectors`)**: Strictly read-only, enforced in code. Both built-in source adapters and user-defined `Custom Connectors` enforce read-only verb policies at configuration save time and before dispatch at poll time.
 2. **Background Triage (`light` vs `full`)**:
    - **`light`**: Classification-only with no tool access (`ctx.llm` structured output enriched with a compact excerpt of Hermes memory context).
-   - **`full`**: Runs inside the bound workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) under the bound session's Hermes approval policy. It MAY perform permitted background housekeeping (for example, marking FYI emails as read, archiving, or moving noise to trash per `custom_instructions` / workspace skills) and return `notify: false` so noise never hits the channel.
-   - **Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `custom_instructions` and workspace rules.
+   - **`full`**: Runs inside the bound workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) under the bound session's Hermes approval policy. It MAY perform permitted background housekeeping (for example, marking FYI emails as read, archiving, or moving noise to trash per `triage_instructions` / workspace skills) and return `notify: false` so noise never hits the channel.
+   - **Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `triage_instructions` and workspace rules.
 3. **Woken Channel Turns & Follow-Up Execution**: Delegated directly to the bound channel/session's Hermes approval state. When approval is pending, Hermes waits quietly without nagging; Waltz does not duplicate Hermes's approval state machine.
 
 ## Release Scope

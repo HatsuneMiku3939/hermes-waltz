@@ -610,9 +610,9 @@ class WaltzKernel:
             f"route={route.route_id} trigger={trigger} "
             f"changed_items={len(changed_items)} sources={','.join(sources)}"
         )
-        custom_instructions = str(route.settings.get("custom_instructions", "") or "").strip()
-        if custom_instructions:
-            return f"{base}\ncustom_instructions: {custom_instructions}"
+        triage_instructions = str(route.settings.get("triage_instructions", "") or "").strip()
+        if triage_instructions:
+            return f"{base}\ntriage_instructions: {triage_instructions}"
         return base
 
     @staticmethod
@@ -659,9 +659,14 @@ class WaltzKernel:
                 f"reason={triage_decision.reason} hint={triage_decision.brief_hint}"
             )
 
-        custom_instructions = str(route.settings.get("custom_instructions", "") or "").strip()
-        if custom_instructions:
-            lines.append(f"custom_instructions: {custom_instructions}")
+        if trigger == "daily_brief":
+            brief_instructions = str(route.settings.get("brief_instructions", "") or "").strip()
+            if brief_instructions:
+                lines.append(f"Briefing instructions: {brief_instructions}")
+        else:
+            triage_instructions = str(route.settings.get("triage_instructions", "") or "").strip()
+            if triage_instructions:
+                lines.append(f"Triage instructions: {triage_instructions}")
 
         if due_timers:
             lines.append("due_timers:")

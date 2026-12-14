@@ -23,9 +23,13 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
-const MAX_CUSTOM_INSTRUCTIONS = 2000
+const MAX_INSTRUCTIONS = 2000
 const MAX_WORKSPACE_DIR = 1024
 const RUNS_PAGE_SIZE = 20
+const DEFAULT_BRIEF_INSTRUCTIONS =
+  "Summarize today's schedule in chronological order, highlight urgent unread emails and active follow-up timers, and keep the briefing concise."
+const DEFAULT_TRIAGE_INSTRUCTIONS =
+  'Interrupt only for time-sensitive or context-switching items (imminent schedule changes, urgent requests, important reservations/deliveries). Stay silent for newsletters, promotions, and routine FYIs.'
 
 const CSS = `
 .hw-page {
@@ -889,7 +893,13 @@ function initialDraft(route) {
       route.poll_interval_sec !== undefined && route.poll_interval_sec !== null
         ? String(route.poll_interval_sec)
         : '600',
+    dailyBriefEnabled:
+      typeof settings.daily_brief_enabled === 'boolean' ? settings.daily_brief_enabled : true,
     dailyBriefTime: route.daily_brief_time || '',
+    briefInstructions:
+      typeof settings.brief_instructions === 'string'
+        ? settings.brief_instructions
+        : DEFAULT_BRIEF_INSTRUCTIONS,
     timezone: route.timezone || 'UTC',
     gmailQuery: typeof gmailCfg.query === 'string' ? gmailCfg.query : 'in:inbox is:unread',
     gmailMaxResults:
@@ -923,8 +933,10 @@ function initialDraft(route) {
     triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
     triageMode: settings.triage_mode === 'full' ? 'full' : 'light',
     workspaceDir: typeof settings.workspace_dir === 'string' ? settings.workspace_dir : '',
-    customInstructions:
-      typeof settings.custom_instructions === 'string' ? settings.custom_instructions : '',
+    triageInstructions:
+      typeof settings.triage_instructions === 'string'
+        ? settings.triage_instructions
+        : DEFAULT_TRIAGE_INSTRUCTIONS,
   }
 }
 
@@ -1757,10 +1769,18 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       })
     }
 
-    if (draft.customInstructions.length > MAX_CUSTOM_INSTRUCTIONS) {
+    if (draft.briefInstructions.length > MAX_INSTRUCTIONS) {
       setSaveFeedback({
         kind: 'error',
-        text: `Custom instructions must be at most ${MAX_CUSTOM_INSTRUCTIONS} characters.`,
+        text: `Brief instructions must be at most ${MAX_INSTRUCTIONS} characters.`,
+      })
+      return
+    }
+
+    if (draft.triageInstructions.length > MAX_INSTRUCTIONS) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Triage instructions must be at most ${MAX_INSTRUCTIONS} characters.`,
       })
       return
     }
@@ -1777,7 +1797,9 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     const body = {
       sources: draft.sources,
       poll_interval_sec: parsedPoll,
+      daily_brief_enabled: draft.dailyBriefEnabled,
       daily_brief_time: draft.dailyBriefTime.trim() ? draft.dailyBriefTime.trim() : null,
+      brief_instructions: draft.briefInstructions,
       timezone: trimmedTz,
       source_configs: existingConfigs,
       custom_sources: validatedCustomSources,
@@ -1789,7 +1811,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       triage_enabled: draft.triageEnabled,
       triage_mode: draft.triageMode,
       workspace_dir: trimmedWorkspace,
-      custom_instructions: draft.customInstructions,
+      triage_instructions: draft.triageInstructions,
     }
 
     setSaving(true)
@@ -2044,7 +2066,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
               /* Core Schedule Settings */
               jsx('h3', { className: 'hw-section-title', children: 'Core Schedule' }),
               jsxs('div', {
-                className: 'hw-field-grid-3',
+                className: 'hw-field-grid-2',
                 children: [
                   jsxs('label', {
                     className: 'hw-field',
@@ -2060,22 +2082,6 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         value: draft.pollInterval,
                         onChange: (e) => updateDraft({ pollInterval: e.target.value }),
                         'aria-label': `Poll interval for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Daily Brief Time (HH:MM)',
-                      }),
-                      jsx(Input, {
-                        type: 'text',
-                        placeholder: '08:00',
-                        value: draft.dailyBriefTime,
-                        onChange: (e) => updateDraft({ dailyBriefTime: e.target.value }),
-                        'aria-label': `Daily brief time for ${routeId}`,
                       }),
                     ],
                   }),
@@ -2782,7 +2788,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                 ],
               }),
 
-              /* Triage & Briefing Policy */
+              /* Daily Brief */
               jsxs('div', {
                 className: 'hw-section',
                 children: [
@@ -2794,12 +2800,82 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         children: [
                           jsx('h3', {
                             className: 'hw-section-title',
-                            children: 'Triage & Briefing Policy',
+                            children: 'Daily Brief',
                           }),
                           jsx('span', {
                             className: 'hw-hint',
                             children:
-                              'Run lightweight LLM triage on ordinary Inbox changes before interrupting you.',
+                              'Deliver a scheduled once-per-day briefing in the route timezone.',
+                          }),
+                        ],
+                      }),
+                      jsx(Switch, {
+                        checked: draft.dailyBriefEnabled,
+                        onCheckedChange: (val) =>
+                          updateDraft({ dailyBriefEnabled: Boolean(val) }),
+                        'aria-label': `Enable daily brief for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Daily Brief Time (HH:MM)',
+                      }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: '08:00',
+                        disabled: !draft.dailyBriefEnabled,
+                        value: draft.dailyBriefTime,
+                        onChange: (e) => updateDraft({ dailyBriefTime: e.target.value }),
+                        'aria-label': `Daily brief time for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Brief Instructions',
+                      }),
+                      jsx(Textarea, {
+                        rows: 3,
+                        maxLength: MAX_INSTRUCTIONS,
+                        placeholder: DEFAULT_BRIEF_INSTRUCTIONS,
+                        value: draft.briefInstructions,
+                        onChange: (e) => updateDraft({ briefInstructions: e.target.value }),
+                        'aria-label': `Brief instructions for ${routeId}`,
+                      }),
+                      jsx('span', {
+                        className: 'hw-char-count',
+                        children: `${draft.briefInstructions.length} / ${MAX_INSTRUCTIONS}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+
+              /* Triage */
+              jsxs('div', {
+                className: 'hw-section',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-switch-row',
+                    children: [
+                      jsxs('div', {
+                        className: 'hw-switch-copy',
+                        children: [
+                          jsx('h3', {
+                            className: 'hw-section-title',
+                            children: 'Triage',
+                          }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children:
+                              'Run LLM triage on ordinary Inbox changes before interrupting you.',
                           }),
                         ],
                       }),
@@ -2871,20 +2947,19 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                     children: [
                       jsx('span', {
                         className: 'hw-label',
-                        children: 'Custom Instructions (route-specific alert & briefing rules)',
+                        children: 'Triage Instructions',
                       }),
                       jsx(Textarea, {
                         rows: 3,
-                        maxLength: MAX_CUSTOM_INSTRUCTIONS,
-                        placeholder:
-                          'Example: Always alert on flight changes or emails marked urgent; ignore newsletters and promotional mail; keep morning briefs under 5 bullet points.',
-                        value: draft.customInstructions,
-                        onChange: (e) => updateDraft({ customInstructions: e.target.value }),
-                        'aria-label': `Custom instructions for ${routeId}`,
+                        maxLength: MAX_INSTRUCTIONS,
+                        placeholder: DEFAULT_TRIAGE_INSTRUCTIONS,
+                        value: draft.triageInstructions,
+                        onChange: (e) => updateDraft({ triageInstructions: e.target.value }),
+                        'aria-label': `Triage instructions for ${routeId}`,
                       }),
                       jsx('span', {
                         className: 'hw-char-count',
-                        children: `${draft.customInstructions.length} / ${MAX_CUSTOM_INSTRUCTIONS}`,
+                        children: `${draft.triageInstructions.length} / ${MAX_INSTRUCTIONS}`,
                       }),
                     ],
                   }),

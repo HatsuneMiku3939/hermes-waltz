@@ -166,10 +166,21 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "description": "Periodic poll interval in seconds (>= 0).",
             "minimum": 0,
         },
+        "daily_brief_enabled": {
+            "type": "boolean",
+            "description": "Whether scheduled daily briefs are enabled for this route.",
+        },
         "daily_brief_time": {
             "type": ["string", "null"],
             "description": (
                 "Optional daily brief wall-clock time in HH:MM format, or null to clear."
+            ),
+        },
+        "brief_instructions": {
+            "type": ["string", "null"],
+            "description": (
+                "Instructions for scheduled daily briefs (max 2000 chars; pass null to reset to "
+                "default or empty string to clear)."
             ),
         },
         "timezone": {
@@ -216,9 +227,12 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "with full Hermes harness in read-only mode)."
             ),
         },
-        "custom_instructions": {
+        "triage_instructions": {
             "type": ["string", "null"],
-            "description": "Custom triage/briefing instructions for this route (max 2000 chars).",
+            "description": (
+                "Instructions for triage classification and non-brief alerts (max 2000 chars; "
+                "pass null to reset to default or empty string to clear)."
+            ),
         },
         "workspace_dir": {
             "type": ["string", "null"],

@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dashboard.plugin_api import WaltzDashboardService, create_router
-from waltz.kernel.models import RouteConfig, SourceError
+from waltz.kernel.models import (
+    DEFAULT_BRIEF_INSTRUCTIONS,
+    DEFAULT_TRIAGE_INSTRUCTIONS,
+    RouteConfig,
+    SourceError,
+)
 from waltz.kernel.store import WaltzStore
 
 try:
@@ -138,9 +143,11 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "source_configs": {},
                 "custom_sources": [],
                 "quiet_hours": {"enabled": False, "start": "23:00", "end": "07:00"},
+                "daily_brief_enabled": True,
+                "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
                 "triage_enabled": True,
                 "triage_mode": "light",
-                "custom_instructions": "",
+                "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
                 "workspace_dir": "",
             },
         )
@@ -385,9 +392,11 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                     "weather": {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"},
                 },
                 "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
+                "daily_brief_enabled": False,
+                "brief_instructions": "Short morning schedule only.",
                 "triage_enabled": False,
                 "triage_mode": "full",
-                "custom_instructions": "Prioritize flight alerts.",
+                "triage_instructions": "Prioritize flight alerts.",
             },
         )
         self.assertEqual(resp.status_code, 200)
@@ -408,9 +417,35 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             settings["quiet_hours"],
             {"enabled": True, "start": "22:30", "end": "06:30"},
         )
+        self.assertFalse(settings["daily_brief_enabled"])
+        self.assertEqual(settings["brief_instructions"], "Short morning schedule only.")
         self.assertFalse(settings["triage_enabled"])
         self.assertEqual(settings["triage_mode"], "full")
-        self.assertEqual(settings["custom_instructions"], "Prioritize flight alerts.")
+        self.assertEqual(settings["triage_instructions"], "Prioritize flight alerts.")
+        self.assertNotIn("custom_instructions", settings)
+
+        # Explicitly clearing instructions to "" is allowed; None resets to default.
+        resp_clear = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"brief_instructions": "", "triage_instructions": ""},
+        )
+        self.assertEqual(resp_clear.status_code, 200)
+        self.assertEqual(resp_clear.json()["route"]["settings"]["brief_instructions"], "")
+        self.assertEqual(resp_clear.json()["route"]["settings"]["triage_instructions"], "")
+
+        resp_reset = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"brief_instructions": None, "triage_instructions": None},
+        )
+        self.assertEqual(resp_reset.status_code, 200)
+        self.assertEqual(
+            resp_reset.json()["route"]["settings"]["brief_instructions"],
+            DEFAULT_BRIEF_INSTRUCTIONS,
+        )
+        self.assertEqual(
+            resp_reset.json()["route"]["settings"]["triage_instructions"],
+            DEFAULT_TRIAGE_INSTRUCTIONS,
+        )
 
         # Switch triage_mode back to 'light' and set workspace_dir
         resp_light = self.client.put(
@@ -428,12 +463,16 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         bad_payloads = [
             {"quiet_hours": {"enabled": True, "start": "25:00", "end": "07:00"}},
             {"quiet_hours": {"enabled": True, "start": "23:00", "end": "7:00"}},
+            {"daily_brief_enabled": "yes"},
+            {"brief_instructions": 123},
+            {"brief_instructions": "x" * 2001},
             {"triage_enabled": "yes"},
             {"triage_mode": "invalid"},
             {"triage_mode": 123},
             {"workspace_dir": 123},
             {"workspace_dir": "x" * 1025},
-            {"custom_instructions": "x" * 2001},
+            {"triage_instructions": 123},
+            {"triage_instructions": "x" * 2001},
             {"source_configs": {"gmail": {"max_results": 0}}},
             {"source_configs": {"gmail": {"max_results": 500}}},
             {"source_configs": {"googlecalendar": {"lookahead_hours": 0}}},
