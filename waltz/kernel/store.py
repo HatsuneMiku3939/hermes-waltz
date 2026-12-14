@@ -790,7 +790,7 @@ class WaltzStore:
 
     @staticmethod
     def _row_to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
-        raw_trace = row["trace_json"] if "trace_json" in row.keys() else "{}"
+        raw_trace = dict(row).get("trace_json") or "{}"
         return {
             "id": row["id"],
             "route_id": row["route_id"],
