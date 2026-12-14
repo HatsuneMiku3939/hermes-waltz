@@ -24,6 +24,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_CUSTOM_INSTRUCTIONS = 2000
+const RUNS_PAGE_SIZE = 20
 
 const CSS = `
 .hw-page {
@@ -375,6 +376,22 @@ const CSS = `
   background: var(--ui-surface-background);
 }
 
+.hw-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .hw-runs-table {
   width: 100%;
   border-collapse: collapse;
@@ -398,6 +415,139 @@ const CSS = `
   color: var(--ui-text-secondary);
   background: var(--ui-surface-secondary);
   white-space: nowrap;
+}
+
+.hw-run-row {
+  cursor: pointer;
+}
+
+.hw-run-row:hover {
+  background: var(--ui-surface-secondary);
+}
+
+.hw-run-row-selected {
+  background: var(--ui-surface-secondary);
+}
+
+.hw-run-chevron {
+  display: inline-block;
+  width: 14px;
+  margin-right: 6px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-run-detail-cell {
+  padding: 0;
+  background: var(--ui-surface-secondary);
+}
+
+.hw-inspector {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-inspector-block {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-inspector-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-secondary);
+}
+
+.hw-inspector-kv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ui-text-primary);
+}
+
+.hw-inspector-reason {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-primary);
+  word-break: break-word;
+}
+
+.hw-inspector-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-inspector-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  font-size: 12px;
+}
+
+.hw-inspector-item-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hw-inspector-item-title {
+  font-weight: 500;
+  color: var(--ui-text-primary);
+  word-break: break-word;
+}
+
+.hw-inspector-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-inspector-pre {
+  margin: 4px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  color: var(--ui-text-primary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .hw-error-list {
@@ -572,8 +722,24 @@ function decisionVariant(decision) {
   if (value === 'DELIVERED' || value === 'NOTIFIED') {
     return 'default'
   }
-  if (value === 'DELIVERY_FAILED' || value === 'ERROR' || value === 'FAILED') {
+  if (
+    value === 'DELIVERY_FAILED' ||
+    value === 'TRIAGE_ERROR' ||
+    value === 'ERROR' ||
+    value === 'FAILED'
+  ) {
     return 'destructive'
+  }
+  return 'secondary'
+}
+
+function itemStatusVariant(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'changed') {
+    return 'default'
+  }
+  if (value === 'historical_absorbed') {
+    return 'outline'
   }
   return 'secondary'
 }
@@ -723,11 +889,367 @@ function OperatorDocsPanel({ ctx, onClose }) {
   })
 }
 
-function RouteCard({ ctx, entry, availableSources, onRefresh }) {
+function RunInspectorPanel({ detail, loading, error, onRetry }) {
+  const [showPayload, setShowPayload] = useState(false)
+
+  if (loading) {
+    return jsx('div', {
+      className: 'hw-inspector',
+      children: jsx('span', { className: 'hw-hint', children: 'Loading run trace…' }),
+    })
+  }
+
+  if (error) {
+    return jsxs('div', {
+      className: 'hw-inspector',
+      children: [
+        jsxs('div', {
+          className: 'hw-status-bar',
+          children: [
+            jsx('span', { className: 'hw-status-err', role: 'alert', children: error }),
+            jsx(Button, {
+              type: 'button',
+              size: 'sm',
+              variant: 'outline',
+              onClick: onRetry,
+              children: 'Retry',
+            }),
+          ],
+        }),
+      ],
+    })
+  }
+
+  const trace = detail && detail.trace && typeof detail.trace === 'object' ? detail.trace : null
+  const hasTrace = Boolean(trace && Object.keys(trace).length > 0)
+  const sourceErrors = detail && Array.isArray(detail.source_errors) ? detail.source_errors : []
+
+  if (!hasTrace) {
+    return jsxs('div', {
+      className: 'hw-inspector',
+      children: [
+        jsx('p', {
+          className: 'hw-hint',
+          children:
+            'No trace details are available for this run (recorded before v0.3.1 or without trace capture).',
+        }),
+        sourceErrors.length > 0
+          ? jsxs('div', {
+              className: 'hw-inspector-block',
+              children: [
+                jsx('h4', { className: 'hw-inspector-title', children: 'Source Errors' }),
+                jsx('ul', {
+                  className: 'hw-error-list',
+                  children: sourceErrors.map((errItem, idx) =>
+                    jsx('li', { children: formatSourceError(errItem) }, `empty-err-${idx}`)
+                  ),
+                }),
+              ],
+            })
+          : null,
+      ],
+    })
+  }
+
+  const triage = trace.triage && typeof trace.triage === 'object' ? trace.triage : {}
+  const delivery = trace.delivery && typeof trace.delivery === 'object' ? trace.delivery : {}
+  const items = Array.isArray(trace.items) ? trace.items : []
+  const fetchedCount =
+    typeof trace.fetched_count === 'number' ? trace.fetched_count : items.length
+  const sourcesPolled = Array.isArray(trace.sources_polled) ? trace.sources_polled : []
+  const dueTimers = Array.isArray(trace.due_timers) ? trace.due_timers : []
+  const selectedIds = Array.isArray(triage.selected_item_ids) ? triage.selected_item_ids : []
+
+  return jsxs('div', {
+    className: 'hw-inspector',
+    children: [
+      /* Decision & Triage */
+      jsxs('div', {
+        className: 'hw-inspector-block',
+        children: [
+          jsxs('div', {
+            className: 'hw-inspector-head',
+            children: [
+              jsx('h4', { className: 'hw-inspector-title', children: 'Decision & Triage' }),
+              jsx(Badge, {
+                variant: decisionVariant(detail.decision),
+                children: detail.decision || 'unknown',
+              }),
+            ],
+          }),
+          triage.ran
+            ? jsxs('div', {
+                className: 'hw-inspector-kv',
+                children: [
+                  jsxs('span', {
+                    children: [
+                      jsx('span', { className: 'hw-meta-label', children: 'Triage: ' }),
+                      'ran',
+                    ],
+                  }),
+                  jsxs('span', {
+                    children: [
+                      jsx('span', { className: 'hw-meta-label', children: 'Notify: ' }),
+                      triage.notify === null || triage.notify === undefined
+                        ? 'error'
+                        : triage.notify
+                          ? 'true'
+                          : 'false',
+                    ],
+                  }),
+                  triage.urgency
+                    ? jsxs('span', {
+                        children: [
+                          jsx('span', { className: 'hw-meta-label', children: 'Urgency: ' }),
+                          jsx(Badge, { variant: 'secondary', children: String(triage.urgency) }),
+                        ],
+                      })
+                    : null,
+                ],
+              })
+            : jsxs('div', {
+                className: 'hw-inspector-kv',
+                children: [
+                  jsx('span', {
+                    className: 'hw-meta-label',
+                    children: 'Triage skipped:',
+                  }),
+                  jsx(Badge, {
+                    variant: 'outline',
+                    children: triage.skipped_reason || 'skipped',
+                  }),
+                ],
+              }),
+          triage.reason
+            ? jsxs('p', {
+                className: 'hw-inspector-reason',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Reason: ' }),
+                  String(triage.reason),
+                ],
+              })
+            : null,
+          selectedIds.length > 0
+            ? jsxs('div', {
+                className: 'hw-inspector-kv',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Selected items:' }),
+                  ...selectedIds.map((id, idx) =>
+                    jsx(
+                      'code',
+                      { className: 'hw-mono hw-code-pill', children: String(id) },
+                      `sel-${idx}-${id}`
+                    )
+                  ),
+                ],
+              })
+            : null,
+        ],
+      }),
+
+      /* Fetched Inbox Items */
+      jsxs('div', {
+        className: 'hw-inspector-block',
+        children: [
+          jsxs('div', {
+            className: 'hw-inspector-head',
+            children: [
+              jsx('h4', {
+                className: 'hw-inspector-title',
+                children: `Fetched Inbox Items (${fetchedCount})`,
+              }),
+              sourcesPolled.length > 0
+                ? jsx('span', {
+                    className: 'hw-hint',
+                    children: `Sources: ${sourcesPolled.join(', ')}`,
+                  })
+                : null,
+            ],
+          }),
+          items.length === 0
+            ? jsx('span', { className: 'hw-hint', children: 'No Inbox items fetched during this run.' })
+            : jsxs('div', {
+                className: 'hw-inspector-items',
+                children: [
+                  ...items.map((item, idx) =>
+                    jsxs(
+                      'div',
+                      {
+                        className: 'hw-inspector-item',
+                        children: [
+                          jsxs('div', {
+                            className: 'hw-inspector-item-main',
+                            children: [
+                              jsx(Badge, {
+                                variant: itemStatusVariant(item.status),
+                                children: item.status || 'unknown',
+                              }),
+                              jsx(Badge, {
+                                variant: 'outline',
+                                children: item.source || 'source',
+                              }),
+                              jsx('span', {
+                                className: 'hw-inspector-item-title',
+                                children: item.title || item.item_id || '(untitled)',
+                              }),
+                              item.unread === true
+                                ? jsx(Badge, { variant: 'default', children: 'unread' })
+                                : null,
+                            ],
+                          }),
+                          jsxs('div', {
+                            className: 'hw-inspector-item-meta',
+                            children: [
+                              item.timestamp
+                                ? jsx('span', { children: formatTimestamp(item.timestamp) })
+                                : null,
+                              item.snapshot_hash
+                                ? jsx('code', {
+                                    className: 'hw-mono',
+                                    children: String(item.snapshot_hash),
+                                  })
+                                : null,
+                            ],
+                          }),
+                        ],
+                      },
+                      `${item.source || 'src'}-${item.item_id || idx}-${idx}`
+                    )
+                  ),
+                  fetchedCount > items.length
+                    ? jsx('span', {
+                        className: 'hw-hint',
+                        children: `Showing first ${items.length} of ${fetchedCount} fetched items.`,
+                      })
+                    : null,
+                ],
+              }),
+        ],
+      }),
+
+      /* Due Timers (if non-empty) */
+      dueTimers.length > 0
+        ? jsxs('div', {
+            className: 'hw-inspector-block',
+            children: [
+              jsx('h4', {
+                className: 'hw-inspector-title',
+                children: `Due Timers (${dueTimers.length})`,
+              }),
+              jsx('div', {
+                className: 'hw-inspector-items',
+                children: dueTimers.map((timer, idx) =>
+                  jsxs(
+                    'div',
+                    {
+                      className: 'hw-inspector-item',
+                      children: [
+                        jsx('span', {
+                          className: 'hw-inspector-item-title',
+                          children: timer.title || timer.id,
+                        }),
+                        jsxs('div', {
+                          className: 'hw-inspector-item-meta',
+                          children: [
+                            jsx('span', { children: `Due: ${formatTimestamp(timer.due_at)}` }),
+                            jsx('code', { className: 'hw-mono', children: String(timer.id) }),
+                          ],
+                        }),
+                      ],
+                    },
+                    `timer-${timer.id || idx}`
+                  )
+                ),
+              }),
+            ],
+          })
+        : null,
+
+      /* Source Errors (if non-empty) */
+      sourceErrors.length > 0
+        ? jsxs('div', {
+            className: 'hw-inspector-block',
+            children: [
+              jsx('h4', {
+                className: 'hw-inspector-title',
+                children: `Source Errors (${sourceErrors.length})`,
+              }),
+              jsx('ul', {
+                className: 'hw-error-list',
+                children: sourceErrors.map((errItem, idx) =>
+                  jsx('li', { children: formatSourceError(errItem) }, `detail-err-${idx}`)
+                ),
+              }),
+            ],
+          })
+        : null,
+
+      /* Delivery */
+      jsxs('div', {
+        className: 'hw-inspector-block',
+        children: [
+          jsxs('div', {
+            className: 'hw-inspector-head',
+            children: [
+              jsx('h4', { className: 'hw-inspector-title', children: 'Delivery' }),
+              delivery.payload_preview
+                ? jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    onClick: () => setShowPayload((prev) => !prev),
+                    children: showPayload ? 'Hide Payload Preview' : 'Show Payload Preview',
+                  })
+                : null,
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-inspector-kv',
+            children: [
+              jsxs('span', {
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Attempted: ' }),
+                  delivery.attempted ? 'yes' : 'no',
+                ],
+              }),
+              jsxs('span', {
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Delivered: ' }),
+                  delivery.delivered ? 'yes' : 'no',
+                ],
+              }),
+              delivery.digest_hash
+                ? jsxs('span', {
+                    children: [
+                      jsx('span', { className: 'hw-meta-label', children: 'Digest: ' }),
+                      jsx('code', {
+                        className: 'hw-mono hw-code-pill',
+                        children: String(delivery.digest_hash),
+                      }),
+                    ],
+                  })
+                : null,
+            ],
+          }),
+          showPayload && delivery.payload_preview
+            ? jsx('pre', {
+                className: 'hw-inspector-pre',
+                children: String(delivery.payload_preview),
+              })
+            : null,
+        ],
+      }),
+    ],
+  })
+}
+
+function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
   const route = entry.route || {}
   const routeId = route.route_id || ''
   const activeTimers = Array.isArray(entry.active_timers) ? entry.active_timers : []
-  const recentRuns = Array.isArray(entry.recent_runs) ? entry.recent_runs : []
+  const initialRuns = Array.isArray(entry.recent_runs) ? entry.recent_runs : []
+  const initialTotalRuns =
+    typeof entry.total_runs === 'number' ? entry.total_runs : initialRuns.length
   const routeSourceErrors = Array.isArray(entry.source_errors) ? entry.source_errors : []
   const trackedCount = Number(entry.tracked_events_count || 0)
   const pendingManualWake = Boolean(route.pending_manual_wake)
@@ -756,9 +1278,107 @@ function RouteCard({ ctx, entry, availableSources, onRefresh }) {
   const [cancellingTimerId, setCancellingTimerId] = useState(null)
   const [timerFeedback, setTimerFeedback] = useState(null)
 
+  const [runsPage, setRunsPage] = useState(initialRuns)
+  const [runsTotal, setRunsTotal] = useState(initialTotalRuns)
+  const [runsOffset, setRunsOffset] = useState(0)
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState(null)
+
+  const [expandedRunId, setExpandedRunId] = useState(null)
+  const [runDetails, setRunDetails] = useState({})
+  const [loadingRunId, setLoadingRunId] = useState(null)
+  const [runDetailErrors, setRunDetailErrors] = useState({})
+
   useEffect(() => {
     setDraft(initialDraft(route))
   }, [syncKey])
+
+  const fetchRunsPage = useCallback(
+    async (targetOffset) => {
+      if (!routeId) {
+        return
+      }
+      setRunsLoading(true)
+      setRunsError(null)
+      try {
+        const data = await ctx.rest(
+          '/routes/' +
+            encodeURIComponent(routeId) +
+            '/runs?limit=' +
+            String(RUNS_PAGE_SIZE) +
+            '&offset=' +
+            String(targetOffset)
+        )
+        const items = data && Array.isArray(data.runs) ? data.runs : []
+        const total = data && typeof data.total === 'number' ? data.total : items.length
+        const nextOffset = data && typeof data.offset === 'number' ? data.offset : targetOffset
+        setRunsPage(items)
+        setRunsTotal(total)
+        setRunsOffset(nextOffset)
+      } catch (err) {
+        setRunsError(errorMessage(err, 'Failed to load wake runs.'))
+      } finally {
+        setRunsLoading(false)
+      }
+    },
+    [ctx, routeId]
+  )
+
+  useEffect(() => {
+    setRunDetails({})
+    setRunDetailErrors({})
+    setExpandedRunId(null)
+    if (refreshNonce <= 1 && runsOffset === 0 && initialTotalRuns <= initialRuns.length) {
+      setRunsPage(initialRuns)
+      setRunsTotal(initialTotalRuns)
+      setRunsError(null)
+      return
+    }
+    void fetchRunsPage(runsOffset)
+  }, [refreshNonce])
+
+  const handleChangeRunsPage = (nextOffset) => {
+    const safeOffset = Math.max(0, nextOffset)
+    setExpandedRunId(null)
+    void fetchRunsPage(safeOffset)
+  }
+
+  const fetchRunDetail = useCallback(
+    async (runId) => {
+      setLoadingRunId(runId)
+      setRunDetailErrors((prev) => {
+        const next = Object.assign({}, prev)
+        delete next[runId]
+        return next
+      })
+      try {
+        const detail = await ctx.rest(
+          '/routes/' + encodeURIComponent(routeId) + '/runs/' + encodeURIComponent(String(runId))
+        )
+        setRunDetails((prev) => Object.assign({}, prev, { [runId]: detail }))
+      } catch (err) {
+        setRunDetailErrors((prev) =>
+          Object.assign({}, prev, {
+            [runId]: errorMessage(err, 'Failed to load run trace.'),
+          })
+        )
+      } finally {
+        setLoadingRunId((prev) => (prev === runId ? null : prev))
+      }
+    },
+    [ctx, routeId]
+  )
+
+  const handleToggleRun = (runId) => {
+    if (expandedRunId === runId) {
+      setExpandedRunId(null)
+      return
+    }
+    setExpandedRunId(runId)
+    if (!runDetails[runId]) {
+      void fetchRunDetail(runId)
+    }
+  }
 
   const updateDraft = (patch) => {
     setSaveFeedback(null)
@@ -1662,10 +2282,27 @@ function RouteCard({ ctx, entry, availableSources, onRefresh }) {
                     className: 'hw-section-title',
                     children: 'Recent Wake Runs & Source Errors',
                   }),
-                  jsx(Badge, { variant: 'secondary', children: String(recentRuns.length) }),
+                  jsx(Badge, { variant: 'secondary', children: String(runsTotal) }),
                 ],
               }),
-              recentRuns.length === 0
+              runsError
+                ? jsxs('div', {
+                    className: 'hw-status-bar',
+                    role: 'alert',
+                    children: [
+                      jsx('span', { className: 'hw-status-err', children: runsError }),
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: runsLoading,
+                        onClick: () => void fetchRunsPage(runsOffset),
+                        children: 'Retry',
+                      }),
+                    ],
+                  })
+                : null,
+              runsTotal === 0 && runsPage.length === 0
                 ? jsx('p', { className: 'hw-hint', children: 'No wake runs recorded yet.' })
                 : jsx('div', {
                     className: 'hw-runs-table-wrap',
@@ -1685,46 +2322,118 @@ function RouteCard({ ctx, entry, availableSources, onRefresh }) {
                           }),
                         }),
                         jsx('tbody', {
-                          children: recentRuns.map((run) => {
+                          children: runsPage.flatMap((run) => {
                             const errs = Array.isArray(run.source_errors) ? run.source_errors : []
-                            return jsxs(
-                              'tr',
-                              {
-                                children: [
-                                  jsx('td', { children: run.trigger || 'poll' }),
-                                  jsx('td', {
-                                    children: jsx(Badge, {
-                                      variant: decisionVariant(run.decision),
-                                      children: run.decision || 'unknown',
+                            const isExpanded = expandedRunId === run.id
+                            const rows = [
+                              jsxs(
+                                'tr',
+                                {
+                                  className: isExpanded
+                                    ? 'hw-run-row hw-run-row-selected'
+                                    : 'hw-run-row',
+                                  onClick: () => handleToggleRun(run.id),
+                                  title: 'Click to inspect run trace',
+                                  children: [
+                                    jsxs('td', {
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-run-chevron',
+                                          'aria-hidden': 'true',
+                                          children: isExpanded ? '▾' : '▸',
+                                        }),
+                                        run.trigger || 'poll',
+                                      ],
                                     }),
-                                  }),
-                                  jsx('td', { children: String(run.changed_events ?? 0) }),
-                                  jsx('td', { children: String(run.due_timers ?? 0) }),
-                                  jsx('td', { children: formatTimestamp(run.finished_at) }),
-                                  jsx('td', {
-                                    children:
-                                      errs.length === 0
-                                        ? '—'
-                                        : jsx('ul', {
-                                            className: 'hw-error-list',
-                                            children: errs.map((errItem, idx) =>
-                                              jsx(
-                                                'li',
-                                                { children: formatSourceError(errItem) },
-                                                `${run.id}-err-${idx}`
-                                              )
-                                            ),
-                                          }),
-                                  }),
-                                ],
-                              },
-                              String(run.id)
-                            )
+                                    jsx('td', {
+                                      children: jsx(Badge, {
+                                        variant: decisionVariant(run.decision),
+                                        children: run.decision || 'unknown',
+                                      }),
+                                    }),
+                                    jsx('td', { children: String(run.changed_events ?? 0) }),
+                                    jsx('td', { children: String(run.due_timers ?? 0) }),
+                                    jsx('td', { children: formatTimestamp(run.finished_at) }),
+                                    jsx('td', {
+                                      children:
+                                        errs.length === 0
+                                          ? '—'
+                                          : jsx('ul', {
+                                              className: 'hw-error-list',
+                                              children: errs.map((errItem, idx) =>
+                                                jsx(
+                                                  'li',
+                                                  { children: formatSourceError(errItem) },
+                                                  `${run.id}-err-${idx}`
+                                                )
+                                              ),
+                                            }),
+                                    }),
+                                  ],
+                                },
+                                String(run.id)
+                              ),
+                            ]
+                            if (isExpanded) {
+                              rows.push(
+                                jsx(
+                                  'tr',
+                                  {
+                                    children: jsx('td', {
+                                      colSpan: 6,
+                                      className: 'hw-run-detail-cell',
+                                      children: jsx(RunInspectorPanel, {
+                                        detail: runDetails[run.id] || null,
+                                        loading: loadingRunId === run.id,
+                                        error: runDetailErrors[run.id] || null,
+                                        onRetry: () => void fetchRunDetail(run.id),
+                                      }),
+                                    }),
+                                  },
+                                  `${run.id}-detail`
+                                )
+                              )
+                            }
+                            return rows
                           }),
                         }),
                       ],
                     }),
                   }),
+              runsTotal > 0
+                ? jsxs('div', {
+                    className: 'hw-pagination',
+                    children: [
+                      jsx('span', {
+                        children:
+                          runsPage.length > 0
+                            ? `Showing ${runsOffset + 1}–${runsOffset + runsPage.length} of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`
+                            : `Showing 0 of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`,
+                      }),
+                      jsxs('div', {
+                        className: 'hw-pagination-actions',
+                        children: [
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'outline',
+                            disabled: runsLoading || runsOffset <= 0,
+                            onClick: () => handleChangeRunsPage(runsOffset - RUNS_PAGE_SIZE),
+                            children: 'Prev',
+                          }),
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'outline',
+                            disabled: runsLoading || runsOffset + runsPage.length >= runsTotal,
+                            onClick: () => handleChangeRunsPage(runsOffset + RUNS_PAGE_SIZE),
+                            children: 'Next',
+                          }),
+                        ],
+                      }),
+                    ],
+                  })
+                : null,
             ],
           }),
         ],
@@ -1739,6 +2448,7 @@ function WaltzPage({ ctx }) {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(null)
   const [showDocs, setShowDocs] = useState(false)
+  const [refreshNonce, setRefreshNonce] = useState(0)
 
   useEffect(() => {
     installStyles()
@@ -1755,6 +2465,7 @@ function WaltzPage({ ctx }) {
       try {
         const data = await ctx.rest('/overview')
         setOverview(data)
+        setRefreshNonce((prev) => prev + 1)
       } catch (err) {
         setError(errorMessage(err, 'Failed to load Hermes Waltz overview.'))
       } finally {
@@ -1888,6 +2599,7 @@ function WaltzPage({ ctx }) {
                     entry,
                     availableSources,
                     onRefresh: () => loadOverview(false),
+                    refreshNonce,
                   },
                   entry.route && entry.route.route_id ? entry.route.route_id : 'route'
                 )

@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS runs (
     changed_events INTEGER NOT NULL,
     due_timers INTEGER NOT NULL,
     decision TEXT NOT NULL,
-    source_errors_json TEXT NOT NULL
+    source_errors_json TEXT NOT NULL,
+    trace_json TEXT NOT NULL DEFAULT '{}'
 );
 """
 
@@ -129,6 +130,11 @@ class WaltzStore:
             self._conn.execute(
                 "ALTER TABLE routes ADD COLUMN pending_manual_wake INTEGER NOT NULL DEFAULT 0"
             )
+        run_columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if "trace_json" not in run_columns:
+            self._conn.execute("ALTER TABLE runs ADD COLUMN trace_json TEXT NOT NULL DEFAULT '{}'")
 
     def __enter__(self) -> WaltzStore:
         return self
@@ -296,6 +302,7 @@ class WaltzStore:
         now_iso: str,
         *,
         seeded_at: datetime | None = None,
+        statuses_out: dict[tuple[str, str], str] | None = None,
     ) -> list[InboxItem]:
         """Upsert polled InboxItems and return those whose snapshot_hash is unseen."""
         deduped: dict[tuple[str, str], InboxItem] = {}
@@ -365,8 +372,13 @@ class WaltzStore:
                             reported_hash,
                         ),
                     )
-                    if not is_historical:
+                    if is_historical:
+                        if statuses_out is not None:
+                            statuses_out[(item.source, item.item_id)] = "historical_absorbed"
+                    else:
                         changed.append(item)
+                        if statuses_out is not None:
+                            statuses_out[(item.source, item.item_id)] = "changed"
                 else:
                     self._conn.execute(
                         """
@@ -392,6 +404,10 @@ class WaltzStore:
                         and item.snapshot_hash != row["triaged_silent_hash"]
                     ):
                         changed.append(item)
+                        if statuses_out is not None:
+                            statuses_out[(item.source, item.item_id)] = "changed"
+                    elif statuses_out is not None:
+                        statuses_out[(item.source, item.item_id)] = "unchanged"
 
         return changed
 
@@ -613,11 +629,13 @@ class WaltzStore:
         due_timers: int,
         decision: str,
         source_errors: list[SourceError] | tuple[SourceError, ...],
+        trace: dict[str, Any] | None = None,
     ) -> int:
         """Persist a wake run record and return its row ID."""
         errors_json = json.dumps(
             [{"source": err.source, "error": err.error} for err in source_errors]
         )
+        trace_json = json.dumps(trace or {}, sort_keys=True, ensure_ascii=False, default=str)
         with self._lock, self._conn:
             cursor = self._conn.execute(
                 """
@@ -629,9 +647,10 @@ class WaltzStore:
                     changed_events,
                     due_timers,
                     decision,
-                    source_errors_json
+                    source_errors_json,
+                    trace_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     route_id,
@@ -642,9 +661,35 @@ class WaltzStore:
                     due_timers,
                     decision,
                     errors_json,
+                    trace_json,
                 ),
             )
         return int(cursor.lastrowid or 0)
+
+    def get_run_detail(self, route_id: str, run_id: int) -> dict[str, Any] | None:
+        """Return full details including parsed trace for a single wake run."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE route_id = ? AND id = ?
+                """,
+                (route_id, run_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "route_id": row["route_id"],
+            "trigger": row["trigger"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "changed_events": row["changed_events"],
+            "due_timers": row["due_timers"],
+            "decision": row["decision"],
+            "source_errors": json.loads(row["source_errors_json"]),
+            "trace": self._parse_trace_json(row["trace_json"]),
+        }
 
     def get_last_run_at(
         self,
@@ -679,6 +724,32 @@ class WaltzStore:
             return None
         return parse_utc_timestamp(row["finished_at"])
 
+    def list_runs(
+        self,
+        route_id: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return a paginated slice of runs (newest first) and total run count for route_id."""
+        with self._lock:
+            count_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM runs WHERE route_id = ?",
+                (route_id,),
+            ).fetchone()
+            total = int(count_row["cnt"]) if count_row else 0
+            run_rows = self._conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE route_id = ?
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (route_id, limit, offset),
+            ).fetchall()
+
+        return [self._row_to_run_summary(row) for row in run_rows], total
+
     def route_status(self, route_id: str, *, recent_runs_limit: int = 10) -> dict[str, Any]:
         """Return durable status for a route: config, active timers, recent runs, and errors."""
         meta = self.get_route_meta(route_id)
@@ -687,35 +758,11 @@ class WaltzStore:
 
         active_timers = self.list_timers(route_id, status="pending")
         with self._lock:
-            run_rows = self._conn.execute(
-                """
-                SELECT * FROM runs
-                WHERE route_id = ?
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (route_id, recent_runs_limit),
-            ).fetchall()
+            recent_runs, total_runs = self.list_runs(route_id, limit=recent_runs_limit, offset=0)
             event_count_row = self._conn.execute(
                 "SELECT COUNT(*) AS cnt FROM inbox_events WHERE route_id = ?",
                 (route_id,),
             ).fetchone()
-
-        recent_runs: list[dict[str, Any]] = []
-        for row in run_rows:
-            recent_runs.append(
-                {
-                    "id": row["id"],
-                    "route_id": row["route_id"],
-                    "trigger": row["trigger"],
-                    "started_at": row["started_at"],
-                    "finished_at": row["finished_at"],
-                    "changed_events": row["changed_events"],
-                    "due_timers": row["due_timers"],
-                    "decision": row["decision"],
-                    "source_errors": json.loads(row["source_errors_json"]),
-                }
-            )
 
         latest_errors = recent_runs[0]["source_errors"] if recent_runs else []
 
@@ -736,9 +783,36 @@ class WaltzStore:
                 for timer in active_timers
             ],
             "recent_runs": recent_runs,
+            "total_runs": total_runs,
             "source_errors": latest_errors,
             "tracked_events_count": int(event_count_row["cnt"]) if event_count_row else 0,
         }
+
+    @staticmethod
+    def _row_to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
+        raw_trace = row["trace_json"] if "trace_json" in row.keys() else "{}"
+        return {
+            "id": row["id"],
+            "route_id": row["route_id"],
+            "trigger": row["trigger"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "changed_events": row["changed_events"],
+            "due_timers": row["due_timers"],
+            "decision": row["decision"],
+            "source_errors": json.loads(row["source_errors_json"]),
+            "has_trace": bool(raw_trace and raw_trace.strip() not in ("", "{}")),
+        }
+
+    @staticmethod
+    def _parse_trace_json(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, str) or not raw.strip():
+            return {}
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
 
     @staticmethod
     def _parse_settings_json(raw: Any) -> dict[str, Any]:

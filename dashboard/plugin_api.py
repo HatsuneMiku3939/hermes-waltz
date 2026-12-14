@@ -497,6 +497,52 @@ class WaltzDashboardService:
 
         return {"ok": True, "cancelled": cancelled}
 
+    def list_runs(
+        self,
+        route_id: str,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Return paginated wake runs for an existing route."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise ValueError("'limit' must be an integer between 1 and 100.")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("'offset' must be an integer >= 0.")
+
+        path = self._resolve_db_path()
+        if path is None or not path.is_file():
+            raise LookupError(f"Unknown route: {route_id}")
+
+        with WaltzStore(path) as store:
+            if store.get_route(route_id) is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            items, total = store.list_runs(route_id, limit=limit, offset=offset)
+
+        return {
+            "route_id": route_id,
+            "runs": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": (offset + len(items)) < total,
+        }
+
+    def get_run_detail(self, route_id: str, run_id: int) -> dict[str, Any]:
+        """Return detailed run record including trace, raising LookupError if not found."""
+        path = self._resolve_db_path()
+        if path is None or not path.is_file():
+            raise LookupError(f"Unknown route or run: {route_id}/{run_id}")
+
+        with WaltzStore(path) as store:
+            if store.get_route(route_id) is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            detail = store.get_run_detail(route_id, run_id)
+
+        if detail is None:
+            raise LookupError(f"Unknown run: {run_id}")
+        return detail
+
 
 _default_service = WaltzDashboardService()
 
@@ -565,6 +611,22 @@ def create_router(service: WaltzDashboardService | None = None) -> Any:
     @api_router.delete("/routes/{route_id}/timers/{timer_id}")
     def delete_timer(route_id: str, timer_id: str) -> dict[str, Any]:
         return svc.cancel_timer(route_id, timer_id)
+
+    @api_router.get("/routes/{route_id}/runs")
+    def get_route_runs(route_id: str, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        try:
+            return svc.list_runs(route_id, limit=limit, offset=offset)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.get("/routes/{route_id}/runs/{run_id}")
+    def get_run_detail(route_id: str, run_id: int) -> dict[str, Any]:
+        try:
+            return svc.get_run_detail(route_id, run_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return api_router
 

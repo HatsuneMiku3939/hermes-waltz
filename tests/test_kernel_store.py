@@ -369,6 +369,163 @@ class TestWaltzStore(unittest.TestCase):
                 assert meta_cleared is not None
                 self.assertFalse(meta_cleared["pending_manual_wake"])
 
+    def test_legacy_runs_table_auto_migrates_trace_json_and_get_run_detail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_runs.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE routes (
+                        route_id TEXT PRIMARY KEY,
+                        session_key TEXT NOT NULL,
+                        sources_json TEXT NOT NULL,
+                        poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                        daily_brief_time TEXT,
+                        timezone TEXT NOT NULL DEFAULT 'UTC',
+                        last_daily_brief_date TEXT,
+                        seeded_at TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE runs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        route_id TEXT NOT NULL,
+                        trigger TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        finished_at TEXT NOT NULL,
+                        changed_events INTEGER NOT NULL,
+                        due_timers INTEGER NOT NULL,
+                        decision TEXT NOT NULL,
+                        source_errors_json TEXT NOT NULL
+                    );
+                    INSERT INTO routes (
+                        route_id, session_key, sources_json, updated_at
+                    ) VALUES ('personal', 'discord:1', '["gmail"]', '2026-12-14T00:00:00+00:00');
+                    INSERT INTO runs (
+                        route_id, trigger, started_at, finished_at,
+                        changed_events, due_timers, decision, source_errors_json
+                    ) VALUES (
+                        'personal', 'poll', '2026-12-14T08:00:00+00:00',
+                        '2026-12-14T08:00:01+00:00', 0, 0, 'SILENT', '[]'
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with WaltzStore(db_path) as store:
+                # Legacy run migrated with empty trace_json -> has_trace is False.
+                legacy_detail = store.get_run_detail("personal", 1)
+                self.assertIsNotNone(legacy_detail)
+                assert legacy_detail is not None
+                self.assertEqual(legacy_detail["decision"], "SILENT")
+                self.assertEqual(legacy_detail["trace"], {})
+
+                # New run with trace -> has_trace is True and get_run_detail parses it.
+                sample_trace = {
+                    "sources_polled": ["gmail"],
+                    "fetched_count": 1,
+                    "triage": {"ran": True, "notify": False, "reason": "newsletter"},
+                }
+                new_id = store.record_run(
+                    "personal",
+                    trigger="poll",
+                    started_at="2026-12-14T09:00:00+00:00",
+                    finished_at="2026-12-14T09:00:02+00:00",
+                    changed_events=1,
+                    due_timers=0,
+                    decision="TRIAGED_SILENT",
+                    source_errors=[],
+                    trace=sample_trace,
+                )
+
+                detail = store.get_run_detail("personal", new_id)
+                self.assertIsNotNone(detail)
+                assert detail is not None
+                self.assertEqual(detail["id"], new_id)
+                self.assertEqual(detail["trace"], sample_trace)
+
+                # Unknown route or run_id -> None.
+                self.assertIsNone(store.get_run_detail("personal", 9999))
+                self.assertIsNone(store.get_run_detail("other-route", new_id))
+
+                # route_status exposes id, has_trace, and total_runs.
+                status = store.route_status("personal")
+                self.assertEqual(status["total_runs"], 2)
+                runs_by_id = {run["id"]: run for run in status["recent_runs"]}
+                self.assertFalse(runs_by_id[1]["has_trace"])
+                self.assertTrue(runs_by_id[new_id]["has_trace"])
+
+    def test_list_runs_pagination_and_route_status_total_runs(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-14T10:00:00+00:00"
+            store.upsert_route(
+                RouteConfig(route_id="personal", session_key="sess-p"),
+                now,
+            )
+            store.upsert_route(
+                RouteConfig(route_id="other", session_key="sess-o"),
+                now,
+            )
+            # Record 5 runs for "personal" and 1 for "other".
+            personal_ids: list[int] = []
+            for idx in range(5):
+                run_id = store.record_run(
+                    "personal",
+                    trigger="poll",
+                    started_at=f"2026-12-14T10:0{idx}:00+00:00",
+                    finished_at=f"2026-12-14T10:0{idx}:01+00:00",
+                    changed_events=idx,
+                    due_timers=0,
+                    decision="SILENT" if idx % 2 == 0 else "DELIVERED",
+                    source_errors=[],
+                    trace={"fetched_count": idx} if idx == 4 else None,
+                )
+                personal_ids.append(run_id)
+
+            store.record_run(
+                "other",
+                trigger="poll",
+                started_at=now,
+                finished_at=now,
+                changed_events=0,
+                due_timers=0,
+                decision="SILENT",
+                source_errors=[],
+            )
+
+            # Page 1: newest 2 runs
+            page1, total1 = store.list_runs("personal", limit=2, offset=0)
+            self.assertEqual(total1, 5)
+            self.assertEqual([r["id"] for r in page1], [personal_ids[4], personal_ids[3]])
+            self.assertTrue(page1[0]["has_trace"])
+            self.assertFalse(page1[1]["has_trace"])
+
+            # Page 2: next 2 runs
+            page2, total2 = store.list_runs("personal", limit=2, offset=2)
+            self.assertEqual(total2, 5)
+            self.assertEqual([r["id"] for r in page2], [personal_ids[2], personal_ids[1]])
+
+            # Page 3: final 1 run
+            page3, total3 = store.list_runs("personal", limit=2, offset=4)
+            self.assertEqual(total3, 5)
+            self.assertEqual([r["id"] for r in page3], [personal_ids[0]])
+
+            # Past end: empty slice, total still 5
+            page4, total4 = store.list_runs("personal", limit=2, offset=10)
+            self.assertEqual(total4, 5)
+            self.assertEqual(page4, [])
+
+            # route_status includes total_runs even when recent_runs_limit truncates recent_runs
+            status = store.route_status("personal", recent_runs_limit=2)
+            self.assertEqual(status["total_runs"], 5)
+            self.assertEqual(len(status["recent_runs"]), 2)
+            self.assertEqual(
+                [r["id"] for r in status["recent_runs"]],
+                [personal_ids[4], personal_ids[3]],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

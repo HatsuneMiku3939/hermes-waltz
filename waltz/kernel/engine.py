@@ -29,6 +29,18 @@ from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_times
 
 _UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
+_MAX_TRACE_ITEMS = 50
+_MAX_PAYLOAD_PREVIEW_CHARS = 600
+
+
+def _extract_item_title(item: InboxItem) -> str:
+    """Return a compact display title for an InboxItem without raw body dumps."""
+    meta = item.metadata or {}
+    for key in ("title", "subject", "summary", "label"):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:160]
+    return item.item_id[:160]
 
 
 def _escape_untrusted_text(text: str) -> str:
@@ -177,6 +189,10 @@ class WaltzKernel:
             started_iso = format_utc_timestamp(started_dt)
 
             # Stage 2: Ingest & Diff (error-isolated sources)
+            adapters = self._sources_by_route.get(route_id, [])
+            sources_polled = [
+                getattr(adapter, "name", type(adapter).__name__) for adapter in adapters
+            ]
             polled_items, source_errors = self._poll_sources(route_id)
             seeded_at_dt: datetime | None = None
             if not seed:
@@ -187,13 +203,57 @@ class WaltzKernel:
                         seeded_at_dt = parse_utc_timestamp(raw_seeded_at.strip())
                     except ValueError:
                         seeded_at_dt = None
+            item_statuses: dict[tuple[str, str], str] = {}
             changed_items = self._store.upsert_and_diff_events(
                 route_id,
                 polled_items,
                 started_iso,
                 seeded_at=seeded_at_dt,
+                statuses_out=item_statuses,
             )
             due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
+
+            trace: dict[str, Any] = {
+                "sources_polled": sources_polled,
+                "fetched_count": len(polled_items),
+                "items": [
+                    {
+                        "source": item.source,
+                        "item_id": item.item_id,
+                        "kind": item.kind,
+                        "title": _extract_item_title(item),
+                        "status": (
+                            "seeded"
+                            if seed
+                            else item_statuses.get((item.source, item.item_id), "unchanged")
+                        ),
+                        "snapshot_hash": item.snapshot_hash,
+                        "timestamp": str(
+                            item.metadata.get("timestamp") or item.metadata.get("start") or ""
+                        ),
+                        "unread": item.metadata.get("unread"),
+                    }
+                    for item in polled_items[:_MAX_TRACE_ITEMS]
+                ],
+                "due_timers": [
+                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
+                    for timer in due_timers
+                ],
+                "triage": {
+                    "ran": False,
+                    "skipped_reason": None,
+                    "notify": None,
+                    "urgency": None,
+                    "reason": None,
+                    "selected_item_ids": [],
+                },
+                "delivery": {
+                    "attempted": False,
+                    "delivered": False,
+                    "digest_hash": None,
+                    "payload_preview": None,
+                },
+            }
 
             # Stage 3: Quiet Gate & Two-Stage Triage Filter
             if seed:
@@ -213,6 +273,7 @@ class WaltzKernel:
                                 local_now.date().isoformat(),
                                 finished_iso,
                             )
+                trace["triage"]["skipped_reason"] = "seed"
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
@@ -222,6 +283,7 @@ class WaltzKernel:
                     due_timers=0,
                     decision="SEEDED",
                     source_errors=source_errors,
+                    trace=trace,
                 )
                 return WakeResult(
                     route_id=route_id,
@@ -236,6 +298,7 @@ class WaltzKernel:
             effective_force_brief = force_brief or trigger == "daily_brief"
             if not changed_items and not due_timers and not effective_force_brief:
                 finished_iso = format_utc_timestamp(self._now_utc())
+                trace["triage"]["skipped_reason"] = "no_changes"
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
@@ -245,6 +308,7 @@ class WaltzKernel:
                     due_timers=0,
                     decision="SILENT",
                     source_errors=source_errors,
+                    trace=trace,
                 )
                 return WakeResult(
                     route_id=route_id,
@@ -267,8 +331,16 @@ class WaltzKernel:
                         changed_items,
                         context_summary,
                     )
-                except Exception:
+                except Exception as exc:
                     finished_iso = format_utc_timestamp(self._now_utc())
+                    trace["triage"] = {
+                        "ran": True,
+                        "skipped_reason": None,
+                        "notify": None,
+                        "urgency": None,
+                        "reason": f"{type(exc).__name__}: {exc}",
+                        "selected_item_ids": [],
+                    }
                     self._store.record_run(
                         route_id,
                         trigger=trigger,
@@ -278,6 +350,7 @@ class WaltzKernel:
                         due_timers=len(due_timers),
                         decision="TRIAGE_ERROR",
                         source_errors=source_errors,
+                        trace=trace,
                     )
                     return WakeResult(
                         route_id=route_id,
@@ -288,6 +361,22 @@ class WaltzKernel:
                         delivered=False,
                         source_errors=tuple(source_errors),
                     )
+                selected_item_ids = list(
+                    getattr(triage_decision, "selected_item_ids", None)
+                    or (
+                        [item.item_id for item in changed_items]
+                        if triage_decision.should_notify
+                        else []
+                    )
+                )
+                trace["triage"] = {
+                    "ran": True,
+                    "skipped_reason": None,
+                    "notify": triage_decision.should_notify,
+                    "urgency": triage_decision.urgency,
+                    "reason": triage_decision.reason,
+                    "selected_item_ids": selected_item_ids,
+                }
                 if not triage_decision.should_notify:
                     finished_iso = format_utc_timestamp(self._now_utc())
                     self._store.mark_events_triaged_silent(route_id, changed_items)
@@ -300,6 +389,7 @@ class WaltzKernel:
                         due_timers=len(due_timers),
                         decision="TRIAGED_SILENT",
                         source_errors=source_errors,
+                        trace=trace,
                     )
                     return WakeResult(
                         route_id=route_id,
@@ -311,6 +401,12 @@ class WaltzKernel:
                         source_errors=tuple(source_errors),
                         triage_decision=triage_decision,
                     )
+            elif effective_force_brief or bool(due_timers):
+                trace["triage"]["skipped_reason"] = "bypass_trigger"
+            elif not triage_enabled:
+                trace["triage"]["skipped_reason"] = "triage_disabled"
+            else:
+                trace["triage"]["skipped_reason"] = "no_filter"
 
             # Stage 4: Synthesize (untrusted envelope + idempotent digest)
             local_date = started_dt.astimezone(ZoneInfo(route.timezone or "UTC")).date().isoformat()
@@ -325,6 +421,7 @@ class WaltzKernel:
 
             if self._store.has_outbox_digest(route_id, digest_hash):
                 finished_iso = format_utc_timestamp(self._now_utc())
+                trace["delivery"]["digest_hash"] = digest_hash
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
@@ -334,6 +431,7 @@ class WaltzKernel:
                     due_timers=len(due_timers),
                     decision="SILENT_DUPLICATE_DIGEST",
                     source_errors=source_errors,
+                    trace=trace,
                 )
                 return WakeResult(
                     route_id=route_id,
@@ -361,6 +459,12 @@ class WaltzKernel:
             # Stage 5: Emit & Commit (atomic commit only after deliver() returns True)
             delivered = self._deliver(route.session_key, payload)
             finished_iso = format_utc_timestamp(self._now_utc())
+            trace["delivery"] = {
+                "attempted": True,
+                "delivered": delivered,
+                "digest_hash": digest_hash,
+                "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
+            }
 
             if delivered:
                 daily_brief_date = local_date if trigger == "daily_brief" else None
@@ -382,6 +486,7 @@ class WaltzKernel:
                     due_timers=len(due_timers),
                     decision="DELIVERED",
                     source_errors=source_errors,
+                    trace=trace,
                 )
                 return WakeResult(
                     route_id=route_id,
@@ -404,6 +509,7 @@ class WaltzKernel:
                 due_timers=len(due_timers),
                 decision="DELIVERY_FAILED",
                 source_errors=source_errors,
+                trace=trace,
             )
             return WakeResult(
                 route_id=route_id,
