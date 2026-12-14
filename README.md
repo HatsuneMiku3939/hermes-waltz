@@ -1,141 +1,374 @@
 # Hermes Waltz
 
-An open-source, proactive always-on personal assistant plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+**A quiet-by-default, always-on personal assistant plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).**
 
-Hermes Waltz pairs a deterministic SQLite workflow and scheduler kernel with customizable read-only Inbox sources and Hermes's native multi-channel gateway. Instead of streaming noisy polling updates, it stays quiet when nothing matters and speaks only when a daily brief is due, a user-requested follow-up fires, or a cross-source context switch warrants interrupting you.
+Hermes Waltz turns Hermes into a proactive companion that watches your live Inbox sources, stays completely silent when nothing matters, and speaks into your chosen channel only when a daily brief is due, a follow-up timer fires, or something newly changed genuinely deserves your attention.
 
-## Overview
+Talk to it in Discord, Telegram, Hermes Webapp, or CLI. Let it brief your morning, catch schedule shifts, quietly clean up FYI noise in the background, and remember one-shot follow-ups across restarts and session compactions.
 
-- **Always-on rhythm (3 core scenes):**
-  1. **Scheduled Daily Briefs** — Morning or wall-clock summaries delivered once per calendar day in the route's timezone (`daily_brief_time`).
-  2. **Context-Switch Alerts** — Cross-source notifications when something newly changed in your Inbox sources warrants attention (for example, an upcoming calendar change or weather shift).
-  3. **One-Shot Follow-Up Reminders** — User-scheduled reminders (`waltz_followup`) backed by durable SQLite timers so they survive session compaction or restarts.
-- **Level 1 Read-Only v0.1 Scope:** Polls read-only Inbox sources, maintains local SQLite state, and delivers proactive briefings into your bound chat stream. External writes and interactive approval gates (Levels 2–4) are deferred to v0.2.
-- **Route Mapping (`Inbox -> Outbox`):** Named routes (such as `personal` and `work`) bind any combination of Inbox sources to a target Hermes `session_key` (Discord, Telegram, Hermes Web, or CLI). **No Inbox source is mandatory** — you can run with Google Calendar, Gmail, zero-credential Open-Meteo weather, custom adapters, or follow-up timers alone.
-- **Two-Stage Triage Filter (Two Configurable Modes):**
-  1. **Deterministic SQLite Diff (zero LLM cost):** Stable-field `snapshot_hash` comparison eliminates unchanged items silently.
-  2. **Configurable Semantic Triage (`triage_mode`: `light` | `full`):** Only newly changed Inbox items are evaluated for notification; low-priority items are recorded as `triaged_silent` so they are never re-classified on subsequent ticks. Explicit `daily_brief` and `followup` triggers bypass the triage filter.
-     - **`light` (default):** Fast, low-cost `ctx.llm.complete_structured` call automatically enriched with a compact excerpt of `$HERMES_HOME/memories/USER.md` and `MEMORY.md` (capped to 2,500 chars, skipped gracefully if absent), persisted to the unified SQLite `triage_results` ledger.
-     - **`full`:** Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q` (with access to full memory, `AGENTS.md`, skills, and workspace context) and records its structured decision directly into the SQLite `triage_results` ledger via the schema-enforced **`waltz_record_triage`** tool (with secondary JSON stdout fallback and fail-closed error handling). Both `light` and `full` modes share the same SQLite write → read triage ledger path.
+**Hermes provides the intelligence, channels, and approvals.**  
+**Your workspace provides the memory, skills, and context.**  
+**Waltz provides the quiet, always-on rhythm.**
 
-## Installation & Required Hermes Config
+---
 
-### 1. Install the Plugin
+## Why Hermes Waltz?
 
-Clone or copy this repository into `~/.hermes/plugins/hermes-waltz`:
+Most "proactive" agent setups fall into one of two traps: either they spam your chat on every cron tick, or they rebuild a second agent loop beside the one you already trust.
 
-```bash
-git clone <your-repo-url> ~/.hermes/plugins/hermes-waltz
+Hermes Waltz does neither.
+
+It separates **deterministic polling and state tracking** (pure Python + SQLite) from **semantic judgment and conversation** (Hermes Agent), and delivers everything into the single continuous chat stream you already use.
+
+```text
+  Google Calendar     Gmail     Custom Connectors     Follow-Up Timers
+         │              │               │                     │
+         └──────────────┴───────────────┴─────────────────────┘
+                                        │
+                                        ▼
+                            ┌───────────────────────┐
+                            │     Waltz Kernel      │
+                            │   (SQLite WAL SSOT)   │
+                            │                       │
+                            │  diff / dedup / hash  │
+                            │  quiet hours / timers │
+                            └───────────┬───────────┘
+                                        │
+                         nothing changed │ changed / due
+                                        ▼
+                              ┌───────────────────┐
+                              │  Triage (optional)│
+                              │  light  │  full   │
+                              └────┬─────────┬────┘
+                     noise / FYI   │         │ worth interrupting
+                                   ▼         ▼
+                               SILENT    Hermes Gateway
+                             (optional   (ctx.inject_message)
+                              cleanup)         │
+                                               ▼
+                                    Your Bound Channel
+                               (Discord / Telegram / Web / CLI)
 ```
 
-Hermes Agent `>=0.22.6` discovers the plugin via [`plugin.yaml`](plugin.yaml) and registers the bundled operator skill in [`skills/hermes-waltz/`](skills/hermes-waltz/SKILL.md).
+Waltz handles the deterministic machinery around proactive wake-ups:
 
-### 2. Required `~/.hermes/config.yaml` Entries
+- baseline seeding on first bind (no historical alert flood)
+- stable-field snapshot hashing and sliding-window protection
+- quiet hours and once-per-day local-timezone daily briefs
+- durable one-shot follow-up timers
+- two-mode semantic triage (`light` and `full`) backed by a unified SQLite triage ledger
+- atomic delivery commit and automatic retry on transient failure
+- run-by-run trace inspection in the Hermes Webapp sidebar
 
-Add the following settings to your Hermes `config.yaml`:
+**Hermes remains the agent.**
+
+---
+
+## One rhythm, three moments
+
+Hermes Waltz is organized around three moments where an always-on assistant actually helps.
+
+### 1. Daily Brief
+
+Start the day with a concise summary anchored on your live schedule, unread mail, and pending follow-ups — once per local calendar day, with an independent on/off toggle and customizable `brief_instructions`.
+
+```text
+07:10 Asia/Tokyo (daily_brief)
+       │
+       ▼
+  Waltz Kernel ──▶ Hermes Gateway ──▶ Your Bound Channel
+                                       "Good morning! Today's schedule: ..."
+```
+
+### 2. Context-Switch Alerts (Quiet by Default)
+
+Between briefings, Waltz polls your configured Inbox sources on a schedule.
+
+- **Nothing changed:** `SILENT` — zero LLM calls, zero tokens, zero messages.
+- **New item arrived:** Evaluated by your chosen triage mode (`light` or `full`) against your `triage_instructions`.
+- **Worth interrupting:** Delivered directly into your bound chat stream so you can reply naturally in the same session.
+
+### 3. One-Shot Follow-Ups
+
+Ask Hermes to check back later — even days later — and Waltz stores a durable SQLite timer that survives restarts and chat compaction.
+
+```text
+you:
+  Remind me in 48 hours to check whether the venue replied.
+
+Hermes (waltz_followup):
+  Scheduled a follow-up timer for Dec 17 at 09:00.
+
+... 48 hours later ...
+
+Hermes (woken by Waltz):
+  Follow-up due: check whether the venue replied. Want me to search Gmail now?
+```
+
+---
+
+## What this looks like in practice
+
+### Bind once, talk naturally
+
+Start a conversation in the channel you want Waltz to speak into, then bind a route:
+
+```text
+you:
+  Bind this channel as my "personal" Waltz route with googlecalendar and gmail,
+  polling every 10 minutes with a 07:30 Asia/Tokyo daily brief.
+
+Hermes (waltz_bind):
+  Bound route "personal" to this session and completed a silent baseline seed
+  (13 existing items recorded; no alert flood).
+```
+
+Later, ask about state or change settings directly in conversation — no config file editing required:
+
+```text
+you:
+  What follow-ups are still pending?
+
+Hermes (waltz_status):
+  You have 1 active follow-up timer ("Check venue reply", due tomorrow 09:00).
+  Last 5 polls were SILENT with zero source errors.
+
+you:
+  Turn on quiet hours from 23:00 to 07:00 and switch triage to full mode.
+
+Hermes (waltz_configure):
+  Updated route "personal" in SQLite. Changes apply on the next tick.
+```
+
+### Quiet background housekeeping in `full` triage mode
+
+Waltz supports two per-route triage modes, both writing to the same SQLite `triage_results` ledger:
+
+- **`light` (default):** Fast, low-cost `ctx.llm.complete_structured` classification enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`. No tools run.
+- **`full`:** Invokes the full Hermes Agent harness in your bound session's workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) with access to your memories, `AGENTS.md`, skills, and tools. Guided strictly by your `triage_instructions` and workspace skills (never by untrusted external excerpts), Hermes can quietly handle routine FYI mail — such as marking newsletters read or archiving noise — call the schema-enforced `waltz_record_triage` tool with `notify: false`, and keep your channel completely calm.
+
+```text
+New promotional / FYI email
+          │
+          ▼
+   Waltz diff detects change
+          │
+          ▼
+   Full triage (bound workspace harness)
+          ├── follows user triage_instructions & workspace skills
+          ├── archives / marks read (under Hermes approval policy)
+          └── calls waltz_record_triage(notify=false)
+          │
+          ▼
+   TRIAGED_SILENT — inbox cleaned, channel stays quiet
+```
+
+### Route multiple streams cleanly
+
+Each route maps its own combination of Inbox sources, schedule, quiet hours, triage mode, and instructions to its own bound channel:
+
+```text
+googlecalendar + gmail        ──▶ route "personal" ──▶ Discord #personal (or DM)
+Linear + GitHub connectors    ──▶ route "work"     ──▶ Discord #work (or Telegram)
+```
+
+No Inbox source is mandatory. You can run with pre-built connectors (`googlecalendar`, `gmail`), arbitrary read-only **Custom Connectors**, or follow-up timers alone.
+
+---
+
+## Native Webapp Sidebar & Run Trace Inspector
+
+Hermes Waltz ships a zero-build native **Hermes Gateway Webapp / Desktop** sidebar plugin (`desktop/plugin.js`) alongside a classic Dashboard tab (`dashboard/dist/index.js`), both backed by `/api/plugins/hermes-waltz/*` (`dashboard/plugin_api.py`).
+
+Open **`Waltz`** in the left sidebar (or press `⌘K` → `Open Hermes Waltz`) to manage everything live without redeploying or restarting:
+
+- **Schedule & Lifecycle:** `poll_interval_sec`, `timezone`, **Wake Now** button (durably queued for the next tick), and two-step route deletion.
+- **Inbox Sources & Source Config:** Toggle pre-built `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON) and `gmail` (`query`, `max_results`, `extra_params` JSON).
+- **Custom Connectors:** Attach any read-only Hermes connector tool (`connectors__<app>__<ACTION>`) with JSON `params` and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
+- **Quiet Hours:** Local-timezone `start` / `end` (`HH:MM`, supporting overnight ranges such as `23:00`–`07:00`).
+- **Daily Brief:** Independent `daily_brief_enabled` toggle, `daily_brief_time` (`HH:MM`), and `brief_instructions` (pre-populated default, up to 10,000 chars).
+- **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `workspace_dir` (auto-captured on `waltz_bind`), and `triage_instructions` (pre-populated default, up to 10,000 chars).
+- **Active Follow-Up Timers:** View, add, or cancel one-shot timers.
+- **Paginated Recent Wake Runs & Clickable Run Trace Inspector:** Browse wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, and `reason` (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
+- **Operator Skill Viewer:** Inspect the bundled [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md) directly inside the Webapp.
+
+Every edit writes to `waltz.db` and is picked up automatically by `waltz-scheduler` on its next tick.
+
+---
+
+## Built on Hermes, not around it
+
+Hermes Waltz deliberately keeps its boundary thin:
+
+| Owned by Hermes Agent | Owned by Hermes Waltz |
+| --- | --- |
+| Reasoning, models, memory, skills, and tools | Deterministic SQLite state (`routes`, `inbox_events`, `timers`, `outbox`, `runs`, `triage_results`) |
+| Messaging platforms (Discord, Telegram, Web, CLI) and native thread/channel UX | Periodic scheduling, quiet hours, baseline seeding, and diff deduplication |
+| Hosted connectors and OAuth credentials | Read-only source adapters and `Custom Connectors` |
+| Execution approvals and safety prompts for each bound channel | Two-mode triage orchestration and durable delivery retries |
+
+Waltz does **not** invent a second approval state machine or custom per-platform chat UI. When a channel wakes up or `full` triage acts in your workspace, execution follows **your bound channel's active Hermes approval policy**.
+
+---
+
+## What Hermes Waltz is not
+
+- **Not a standalone agent framework:** It does not implement its own chat loop, model router, or memory store.
+- **Not a duplicate approval engine:** Approvals belong to Hermes and the bound channel's session policy.
+- **Not a multi-tenant SaaS platform:** It assumes a self-hosted Hermes Agent profile serving a single operator.
+- **Not a noisy polling feed:** If nothing changed, staying silent is the primary feature.
+
+---
+
+## Installation & Quick Start
+
+### Requirements
+
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent) `>= 0.22.6` (Python 3.11+)
+- Any connected Hermes messaging channel (Discord, Telegram, Webapp, or CLI)
+- Optional: Hermes hosted connectors (such as `googlecalendar` and `gmail`) connected via `manage_connections`
+
+### 1. Install the Plugin & Webapp Sidebar
+
+Clone this repository into your Hermes plugins directory and install the Webapp sidebar renderer:
+
+```bash
+git clone https://github.com/HatsuneMiku3939/hermes-waltz.git ~/.hermes/plugins/hermes-waltz
+mkdir -p ~/.hermes/desktop-plugins/hermes-waltz
+cp ~/.hermes/plugins/hermes-waltz/desktop/plugin.js ~/.hermes/desktop-plugins/hermes-waltz/plugin.js
+```
+
+*(If you want the Webapp sidebar to load enabled by default without an extra opt-in toggle, keep `desktop/plugin.js` in `~/.hermes/desktop-plugins/hermes-waltz/plugin.js` and omit `desktop/` from `~/.hermes/plugins/hermes-waltz/`.)*
+
+### 2. Enable & Configure Hermes
+
+Enable the plugin and grant gateway message injection:
+
+```bash
+hermes plugins enable hermes-waltz
+hermes config set plugins.entries.hermes-waltz.allow_gateway_injection true
+```
+
+Ensure `plugins.isolation: in_process` is active in `~/.hermes/config.yaml` while connector-backed Inbox sources rely on in-process connector dispatch (until upstream `ctx.call_connector` lands):
 
 ```yaml
 plugins:
-  # Required in v0.1 so connector-backed Inbox sources (googlecalendar, gmail)
-  # can invoke Hermes hosted connectors until upstream ctx.call_connector lands.
   isolation: in_process
-
   entries:
     hermes-waltz:
       enabled: true
-      # Required so Waltz can deliver proactive briefs and follow-ups into
-      # your bound channel via ctx.inject_message.
       allow_gateway_injection: true
-      config:
-        tick_interval_sec: 30
-        routes:
-          personal:
-            sources:
-              - googlecalendar
-              - gmail
-              - type: weather
-                latitude: 35.6762
-                longitude: 139.6503
-                label: Tokyo
-            poll_interval_sec: 600
-            daily_brief_time: "08:00"
-            timezone: "Asia/Tokyo"
-          work:
-            # No Inbox source is mandatory; mix and match sources per route.
-            sources:
-              - type: googlecalendar
-                calendar_id: primary
-                lookahead_hours: 12
-            poll_interval_sec: 900
-            daily_brief_time: "09:00"
-            timezone: "UTC"
 ```
 
+Verify the installation and restart the gateway:
+
+```bash
+hermes plugins doctor hermes-waltz
+hermes gateway restart
+```
+
+You can also inspect or edit plugin-level defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`) with:
+
+```bash
+hermes plugins config hermes-waltz
+```
+
+### 3. Bind Your First Route
+
 > [!NOTE]
-> Under Hermes `SessionAuthority`, `ctx.inject_message` can continue an existing conversation, not open a brand-new one. Send at least one human message in your target channel before binding a route.
+> Under Hermes `SessionAuthority`, `ctx.inject_message` continues an existing conversation rather than opening a brand-new one. Send at least one message in your target channel before binding.
 
-## Quick Start (Onboarding)
+In your chosen channel, ask Hermes to bind a route (for example, *"Bind this channel as my `personal` Waltz route with `googlecalendar` and `gmail`, daily brief at `08:00` `Asia/Tokyo`"*). Waltz performs a silent baseline seed immediately so existing items never flood your chat.
 
-1. **Start a conversation in your chosen main channel** (Discord, Telegram, Hermes Web, or CLI) by sending at least one message.
-2. **Bind the route** by invoking `waltz_bind` (or asking Hermes to bind your `personal` Waltz route to this channel). `waltz_bind` saves the channel's `session_key` and performs a **silent baseline seed** so pre-existing emails and calendar items do not flood your chat.
-3. **Inspect durable state** anytime with `waltz_status` to view active timers, recent wake runs, tracked event counts, and any per-source errors.
-4. **Schedule a one-shot follow-up** with `waltz_followup` (using `delay_minutes` or an ISO-8601 UTC `due_at` timestamp).
-5. **Run a manual check** with `waltz_wake_now` (pass `force_brief: true` to bypass triage and emit a briefing immediately).
-6. **Configure routes conversationally** with `waltz_configure` to update schedule settings, per-source configs (including `extra_params`), **Connector Sources** (`custom_sources`), quiet hours, or custom triage instructions live without restarting.
+---
 
-## Dashboard UI, Webapp Sidebar & Settings
+## Tools & Bundled Skill
 
-Hermes Waltz exposes three native Hermes configuration and operator surfaces:
+Hermes Waltz registers **6 tools** and **1 bundled operator skill** (`hermes-waltz:operator` from [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md)):
 
-- **Hermes Gateway Webapp / Desktop Sidebar (`Waltz` via [`desktop/plugin.js`](desktop/plugin.js)):** Registers **`Waltz`** directly in the Hermes left sidebar (`SIDEBAR_NAV_AREA` at `/hermes-waltz`) and command palette (`Open Hermes Waltz`). From this panel you can inspect every bound route, trigger **Wake Now** (queued durably for the next scheduler tick), manage **Active Follow-up Timers**, review **Recent Wake Runs & Source Errors** with a clickable, paginated **Run Trace Inspector** (including **Fetched** item counts, triage reasoning, and delivery previews), open the collapsible **Operator Skill (`SKILL.md`)** viewer, and edit all per-route settings live:
-  - **Core schedule:** `poll_interval_sec` and IANA `timezone`.
-  - **Inbox Sources & Per-Source Config:** toggle `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON), `gmail` (`query`, `max_results`, `extra_params` JSON), `weather` (`label`, `latitude`, `longitude`), or custom sources.
-  - **Connector Sources:** view, add, edit, and remove generic read-only Hermes connector sources (`custom_sources`) with tool parameter JSON and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
-  - **Quiet Hours:** enable/disable local quiet hours with `start` (`HH:MM`) and `end` (`HH:MM`).
-  - **Daily Brief:** toggle scheduled daily briefs (`daily_brief_enabled`), set `daily_brief_time` (`HH:MM`), and customize `brief_instructions` (up to 2,000 characters, pre-populated with a default).
-  - **Triage:** toggle LLM triage (`triage_enabled`), choose per-route **`triage_mode`** (`light` via `ctx.llm` + Hermes memory vs `full` via `hermes chat -q` harness), configure `workspace_dir`, and customize `triage_instructions` (up to 2,000 characters, pre-populated with a default).
-- **Classic Hermes Web Dashboard (`Waltz` tab at `/hermes-waltz`):** Backed by the same `/api/plugins/hermes-waltz/*` API (`dashboard/plugin_api.py` and `dashboard/dist/index.js`). All edits persist directly to SQLite `waltz.db` and are picked up by the running `waltz-scheduler` on its next tick without restarting the gateway.
-- **Plugin-level defaults (`hermes plugins config hermes-waltz`):** `plugin.yaml` declares a `config_schema` for `tick_interval_sec`, `default_poll_interval_sec`, and `default_timezone`, allowing you to inspect and edit plugin defaults natively via `hermes plugins config hermes-waltz` or the Plugins settings panel.
+| Tool | Purpose |
+| --- | --- |
+| `waltz_bind` | Bind a named route (`personal`, `work`, ...) to the current session, capture `workspace_dir`, and run a silent baseline seed |
+| `waltz_configure` | Live-edit any route setting from chat (sources, `extra_params`, `custom_sources`, quiet hours, daily brief, triage mode/instructions) |
+| `waltz_status` | Read durable SQLite state (active timers, recent runs, tracked events, source errors) |
+| `waltz_followup` | Schedule a durable one-shot follow-up timer (`delay_minutes` or ISO-8601 UTC `due_at`) |
+| `waltz_wake_now` | Trigger an immediate check (with optional `force_brief: true`) |
+| `waltz_record_triage` | Schema-enforced internal tool called by `full` triage runs to record decisions directly into SQLite |
 
-### Bundled Operator Skill (`hermes-waltz`)
+---
 
-Hermes automatically discovers the bundled operator skill in [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md). Invoke or reference `hermes-waltz` (or ask Hermes to bind/inspect Waltz routes, schedule follow-ups, or explain `[hermes-waltz]` proactive alerts) so the agent follows Waltz's durable SQLite status-lookup workflow, treats `<untrusted_external_excerpt>` strictly as data, and stays within read-only safety boundaries. You can also read `SKILL.md` directly inside the Webapp `Waltz` sidebar via the **Operator Skill (SKILL.md)** toggle.
+## Architecture
 
-## Architecture & Development
+Hermes Waltz is structured into four cleanly separated layers:
 
-Hermes Waltz is organized into four layers with a strict isolation boundary:
+```text
+hermes-waltz/
+├── waltz/
+│   ├── kernel/          # Pure Python stdlib + SQLite WAL (ZERO hermes_cli / gateway imports)
+│   ├── sources/         # Read-only Inbox adapters (googlecalendar, gmail, generic connector)
+│   └── hermes_adapter/  # Hermes PluginContext bridge, tools, delivery, and two-mode triage
+├── dashboard/           # FastAPI backend (/api/plugins/hermes-waltz/*) + classic dashboard UI
+├── desktop/             # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop
+├── skills/hermes-waltz/ # Single lean SKILL.md operator guide
+├── docs/                # Product requirements (prd/), design docs (design/), exec-plans/
+└── tests/               # 102 offline unit & FastAPI TestClient tests
+```
 
-- `waltz/kernel/` — Pure Python 3.11+ & SQLite (`WAL` mode) workflow engine, scheduler, and store (`zero` imports from `hermes_cli` or `gateway`).
-- `waltz/sources/` — Customizable read-only Inbox source adapters (`googlecalendar`, `gmail`, `weather`) and `SourceRegistry`.
-- `waltz/hermes_adapter/` — Hermes `PluginContext` integration (`ConnectorPort`, `FilterPort`, `DeliveryAdapter`, `WaltzPluginRuntime`, and `waltz_*` tools).
-- `skills/hermes-waltz/` — Bundled `SKILL.md` operator guidance for Hermes.
+`waltz/kernel/` has an AST-enforced boundary in CI guaranteeing zero imports from `hermes_cli`, `gateway`, or `fastapi`.
 
 ### Documentation
 
+- [Documentation Index](docs/README.md)
+- [Product & User Experience (`docs/prd/001-product.md`)](docs/prd/001-product.md)
+- [Settings UI & Operator Controls (`docs/prd/002-settings-ui.md`)](docs/prd/002-settings-ui.md)
 - [Design Principles (`docs/design/000-principles.md`)](docs/design/000-principles.md)
 - [Kernel & Plugin Architecture (`docs/design/001-architecture.md`)](docs/design/001-architecture.md)
-- [Product Requirements (`docs/prd/001-product.md`)](docs/prd/001-product.md)
-- [v0.1 MVP Execution Plan (`docs/exec-plans/completed/2026-12-v01-mvp.md`)](docs/exec-plans/completed/2026-12-v01-mvp.md)
 
-### Local Verification Commands
+---
 
-Run offline unit tests:
+## Design principles
+
+- **The model decides meaning. The runtime decides correctness.**  
+  SQLite owns deduplication, timers, quiet hours, triage ledgers, and delivery commits. The LLM decides whether a change matters and how to summarize it.
+- **Quiet is the default.**  
+  Zero changes means zero LLM calls and zero messages. Transient triage failures record `TRIAGE_ERROR` and retry cleanly instead of silently dropping items.
+- **Deterministic polling stays read-only.**  
+  Built-in sources and Custom Connectors enforce read-only tool verbs at save time and poll time. External text is always wrapped in `<untrusted_external_excerpt>` so prompt injections inside emails or events are never treated as instructions.
+- **Delegate channel UX and approvals to Hermes.**  
+  Do not rebuild Discord/Telegram formatting or a duplicate approval state machine when Hermes already provides them natively for the bound session.
+- **Zero-redeploy configuration.**  
+  Adjusting queries (`extra_params`), adding Custom Connectors, or tuning brief/triage instructions never requires editing Python or restarting the gateway.
+
+---
+
+## Development & Verification
+
+Run the offline test suite (102 tests):
 
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-Run Ruff lint, formatting, and the `waltz/kernel/` boundary check:
+Run lint, formatting, JS syntax, and the `waltz/kernel/` boundary check:
 
 ```bash
 ruff check .
 ruff format --check .
-python3 -c "import ast, pathlib, sys; bad=[f'{p}:{n.lineno}' for p in pathlib.Path('waltz/kernel').rglob('*.py') for n in ast.walk(ast.parse(p.read_text())) if (isinstance(n, ast.Import) and any(a.name.split('.')[0] in ('hermes_cli','gateway') for a in n.names)) or (isinstance(n, ast.ImportFrom) and n.module and n.module.split('.')[0] in ('hermes_cli','gateway'))]; sys.exit('\n'.join(bad)) if bad else print('OK')"
+node --input-type=module --check < desktop/plugin.js
+node --check dashboard/dist/index.js
+hermes plugins validate .
 ```
 
-## Known v0.1 Limitations & Roadmap
+### Known Upstream Hermes Dependencies
 
-- **Read-Only Level 1 Only:** v0.1 does not execute external writes (sending emails, creating calendar events, modifying tickets). Level 2–4 external write execution and interactive approval gates are planned for v0.2.
-- **Planned Upstream Hermes Enhancements:**
-  - `ctx.call_connector` / `ctx.call_mcp` support so connector-backed Inbox sources can run under `plugins.isolation: host` instead of requiring `plugins.isolation: in_process`.
-  - Declarative `capabilities:` consent flow for `allow_gateway_injection` during plugin installation.
+Hermes Waltz currently relies on two private Hermes internals isolated inside `waltz/hermes_adapter/` and will migrate to official `PluginContext` APIs as they land upstream in `NousResearch/hermes-agent`:
+
+- Background connector dispatch (`tools.connectors.dispatch.dispatch_connector_call` → proposed `ctx.call_connector` + `connectors.read` capability for `plugins.isolation: host`)
+- Lazy session key lookup (`gateway.session_context.bound_session_key` → proposed `ctx.session_key()`)
+- Declarative capability consent for `allow_gateway_injection` and lease-free background `ctx.fork_session(session_key=...)`
+
+---
+
+## License
+
+MIT
