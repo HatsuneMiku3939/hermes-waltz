@@ -1,0 +1,606 @@
+"""Hermes plugin runtime, background scheduler loop, and waltz_* tool registration."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
+from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
+from waltz.hermes_adapter.filter_port import HermesTriageFilter
+from waltz.kernel.engine import WaltzKernel
+from waltz.kernel.models import RouteConfig, WakeResult
+from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.scheduler import WaltzScheduler
+from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
+from waltz.sources.connector_port import ConnectorPort
+from waltz.sources.registry import SourceRegistry
+
+logger = logging.getLogger(__name__)
+
+_WALTZ_BIND_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Logical route identifier (default: 'personal').",
+            "default": "personal",
+        },
+        "session_key": {
+            "type": "string",
+            "description": (
+                "Optional explicit Hermes session_key override. "
+                "Defaults to the current chat session."
+            ),
+        },
+        "sources": {
+            "type": "array",
+            "description": (
+                "Optional list of Inbox source names or spec objects "
+                "(e.g. ['googlecalendar', 'gmail'])."
+            ),
+            "items": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+        },
+        "poll_interval_sec": {
+            "type": "integer",
+            "description": "Periodic poll interval in seconds (default: 600).",
+            "minimum": 0,
+        },
+        "daily_brief_time": {
+            "type": ["string", "null"],
+            "description": "Optional daily brief wall-clock time in HH:MM format.",
+        },
+        "timezone": {
+            "type": "string",
+            "description": "IANA timezone name for daily briefs (default: 'UTC').",
+        },
+        "seed": {
+            "type": "boolean",
+            "description": (
+                "When true (default), silently seeds existing items so binding "
+                "does not flood the channel with historical alerts."
+            ),
+            "default": True,
+        },
+    },
+    "additionalProperties": False,
+}
+
+_WALTZ_STATUS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Optional route_id to inspect. Omit to inspect all registered routes.",
+        },
+    },
+    "additionalProperties": False,
+}
+
+_WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Target route_id (default: 'personal').",
+            "default": "personal",
+        },
+        "title": {
+            "type": "string",
+            "description": "Short human-readable description of the follow-up reminder.",
+        },
+        "due_at": {
+            "type": "string",
+            "description": "ISO-8601 UTC timestamp when the follow-up should fire.",
+        },
+        "delay_minutes": {
+            "type": "number",
+            "description": "Alternative to due_at: minutes from now until the follow-up fires.",
+            "minimum": 0,
+        },
+        "payload": {
+            "type": "object",
+            "description": "Optional structured metadata attached to the follow-up timer.",
+        },
+    },
+    "required": ["title"],
+    "additionalProperties": False,
+}
+
+_WALTZ_WAKE_NOW_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Route identifier to wake immediately (default: 'personal').",
+            "default": "personal",
+        },
+        "force_brief": {
+            "type": "boolean",
+            "description": "If true, bypass triage and force a briefing delivery.",
+            "default": False,
+        },
+    },
+    "additionalProperties": False,
+}
+
+
+def _json_dumps(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _wake_result_to_dict(result: WakeResult) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "route_id": result.route_id,
+        "trigger": result.trigger,
+        "decision": result.decision,
+        "changed_events": result.changed_events,
+        "due_timers": result.due_timers,
+        "delivered": result.delivered,
+        "digest_hash": result.digest_hash,
+        "source_errors": [
+            {"source": err.source, "error": err.error} for err in result.source_errors
+        ],
+    }
+    if result.triage_decision is not None:
+        data["triage_decision"] = {
+            "should_notify": result.triage_decision.should_notify,
+            "urgency": result.triage_decision.urgency,
+            "reason": result.triage_decision.reason,
+            "brief_hint": result.triage_decision.brief_hint,
+        }
+    return data
+
+
+def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    normalized: dict[str, dict[str, Any]] = {}
+    for route_id, entry in raw.items():
+        if isinstance(route_id, str) and route_id.strip() and isinstance(entry, dict):
+            normalized[route_id.strip()] = dict(entry)
+    return normalized
+
+
+def _resolve_bound_session_key() -> str | None:
+    try:
+        from gateway.session_context import bound_session_key
+    except Exception:
+        return None
+    try:
+        key = bound_session_key()
+    except Exception:
+        return None
+    if isinstance(key, str) and key.strip():
+        return key.strip()
+    return None
+
+
+class WaltzPluginRuntime:
+    """Owns the Waltz Kernel, SQLite store, scheduler task, and tool handlers."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        clock: Clock | None = None,
+        connector: ConnectorPort | None = None,
+        registry: SourceRegistry | None = None,
+    ) -> None:
+        self.ctx = ctx
+        self.clock: Clock = clock or SystemClock()
+
+        data_dir = Path(ctx.state.data_dir)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = data_dir / "waltz.db"
+        self.store = WaltzStore(self.db_path)
+
+        owner_home = ctx.get_config("owner_home", None) or os.environ.get("HERMES_HOME")
+        self.connector: ConnectorPort = connector or HermesConnectorAdapter(
+            owner_home=owner_home,
+        )
+        self.registry = registry or SourceRegistry()
+
+        llm = getattr(ctx, "llm", None)
+        self.filter_port = HermesTriageFilter(llm) if llm is not None else None
+        self.delivery_adapter = HermesDeliveryAdapter(ctx)
+
+        self.kernel = WaltzKernel(
+            self.store,
+            filter_port=self.filter_port,
+            delivery_adapter=self.delivery_adapter,
+            clock=self.clock,
+        )
+        self.scheduler = WaltzScheduler(self.store, clock=self.clock)
+
+        self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
+        raw_tick = ctx.get_config("tick_interval_sec", 30.0)
+        self._tick_interval_sec = max(1.0, float(raw_tick))
+        self._scheduler_task: asyncio.Task[Any] | None = None
+        self._stopped = False
+
+        self._init_configured_sources()
+
+    def _init_configured_sources(self) -> None:
+        configured_ids: set[str] = set()
+        for route_id, cfg in self._routes_config.items():
+            specs = cfg.get("sources") or []
+            try:
+                self._configure_route_sources(route_id, specs)
+                configured_ids.add(route_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to initialize configured sources for route %s: %s",
+                    route_id,
+                    exc,
+                )
+
+        for route in self.store.list_routes():
+            if route.route_id in configured_ids:
+                continue
+            try:
+                self._configure_route_sources(route.route_id, list(route.sources))
+            except Exception as exc:
+                logger.warning(
+                    "Failed to restore persisted sources for route %s: %s",
+                    route.route_id,
+                    exc,
+                )
+
+    def _configure_route_sources(
+        self,
+        route_id: str,
+        source_specs: list[Any],
+    ) -> tuple[str, ...]:
+        adapters = self.registry.build_many(
+            source_specs,
+            connector=self.connector,
+            clock=self.clock,
+        )
+        self.kernel.register_sources(route_id, adapters)
+        return tuple(adapter.name for adapter in adapters)
+
+    def register_tools(self) -> None:
+        """Register the four Level 1 read-only/state waltz_* tools."""
+        self.ctx.register_tool(
+            name="waltz_bind",
+            toolset="waltz",
+            schema=_WALTZ_BIND_SCHEMA,
+            handler=self.handle_bind,
+            description=(
+                "Bind a Waltz route to the current chat channel and perform a "
+                "silent baseline seed."
+            ),
+            emoji="🔗",
+        )
+        self.ctx.register_tool(
+            name="waltz_status",
+            toolset="waltz",
+            schema=_WALTZ_STATUS_SCHEMA,
+            handler=self.handle_status,
+            description=(
+                "Inspect durable Waltz SQLite state (active timers, recent runs, "
+                "source errors, tracked events) for one or all routes."
+            ),
+            emoji="📊",
+        )
+        self.ctx.register_tool(
+            name="waltz_followup",
+            toolset="waltz",
+            schema=_WALTZ_FOLLOWUP_SCHEMA,
+            handler=self.handle_followup,
+            description="Schedule a one-shot follow-up reminder timer on a Waltz route.",
+            emoji="⏰",
+        )
+        self.ctx.register_tool(
+            name="waltz_wake_now",
+            toolset="waltz",
+            schema=_WALTZ_WAKE_NOW_SCHEMA,
+            handler=self.handle_wake_now,
+            description="Run an immediate manual wake cycle for a bound Waltz route.",
+            emoji="🔔",
+        )
+
+    def start_scheduler(self) -> None:
+        """Spawn the background asyncio scheduler loop if an event loop is running."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            logger.debug("No running event loop; skipping Waltz background scheduler task.")
+            return
+        self._scheduler_task = self.ctx.spawn_task(
+            self.run_scheduler_loop(),
+            name="waltz-scheduler",
+        )
+
+    async def run_scheduler_tick(self) -> list[WakeResult]:
+        """Run one scheduler tick, executing all due wakes off the event loop thread."""
+        results: list[WakeResult] = []
+        wakes = self.scheduler.due_wakes()
+        for wake in wakes:
+            try:
+                result = await asyncio.to_thread(
+                    self.kernel.wake_route,
+                    wake.route_id,
+                    trigger=wake.trigger,
+                    force_brief=wake.force_brief,
+                )
+                results.append(result)
+            except Exception as exc:
+                logger.warning(
+                    "Waltz scheduled wake failed for route %s (%s): %s",
+                    wake.route_id,
+                    wake.trigger,
+                    exc,
+                )
+        return results
+
+    async def run_scheduler_loop(self) -> None:
+        """Periodically check due wakes until cancelled or closed."""
+        try:
+            while not self._stopped:
+                await self.run_scheduler_tick()
+                await asyncio.sleep(self._tick_interval_sec)
+        except asyncio.CancelledError:
+            logger.debug("Waltz background scheduler loop cancelled.")
+
+    def close(self) -> None:
+        """Cancel the background scheduler task and close the SQLite store."""
+        self._stopped = True
+        task = self._scheduler_task
+        self._scheduler_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        self.store.close()
+
+    def handle_bind(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_bind."""
+        del kwargs
+        raw_route_id = args.get("route_id", "personal")
+        route_id = str(raw_route_id).strip() or "personal"
+
+        explicit_session = args.get("session_key")
+        session_key = (
+            explicit_session.strip()
+            if isinstance(explicit_session, str) and explicit_session.strip()
+            else _resolve_bound_session_key()
+        )
+        if not session_key:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "SESSION_KEY_REQUIRED",
+                    "message": (
+                        "Could not resolve a bound session_key from the current chat. "
+                        "Invoke waltz_bind inside a bound channel or pass session_key explicitly."
+                    ),
+                }
+            )
+
+        route_defaults = self._routes_config.get(route_id, {})
+        existing = self.store.get_route(route_id)
+
+        if "sources" in args and args["sources"] is not None:
+            source_specs = list(args["sources"])
+        elif "sources" in route_defaults:
+            source_specs = list(route_defaults["sources"])
+        elif existing is not None:
+            source_specs = list(existing.sources)
+        else:
+            source_specs = []
+
+        try:
+            source_names = self._configure_route_sources(route_id, source_specs)
+        except Exception as exc:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_SOURCE_CONFIG",
+                    "message": str(exc),
+                }
+            )
+
+        poll_interval_sec = int(
+            args.get(
+                "poll_interval_sec",
+                route_defaults.get(
+                    "poll_interval_sec",
+                    existing.poll_interval_sec if existing is not None else 600,
+                ),
+            )
+        )
+        if "daily_brief_time" in args:
+            daily_brief_time = args["daily_brief_time"]
+        elif "daily_brief_time" in route_defaults:
+            daily_brief_time = route_defaults["daily_brief_time"]
+        elif existing is not None:
+            daily_brief_time = existing.daily_brief_time
+        else:
+            daily_brief_time = None
+
+        timezone = str(
+            args.get(
+                "timezone",
+                route_defaults.get(
+                    "timezone",
+                    existing.timezone if existing is not None else "UTC",
+                ),
+            )
+            or "UTC"
+        )
+        seed = bool(args.get("seed", True))
+
+        config = RouteConfig(
+            route_id=route_id,
+            session_key=session_key,
+            sources=source_names,
+            poll_interval_sec=poll_interval_sec,
+            daily_brief_time=daily_brief_time,
+            timezone=timezone,
+        )
+        wake_result = self.kernel.bind_route(config, seed=seed)
+        return _json_dumps(
+            {
+                "ok": True,
+                "route_id": route_id,
+                "session_key": session_key,
+                "sources": list(source_names),
+                "poll_interval_sec": poll_interval_sec,
+                "daily_brief_time": daily_brief_time,
+                "timezone": timezone,
+                "wake": _wake_result_to_dict(wake_result),
+            }
+        )
+
+    def handle_status(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_status."""
+        del kwargs
+        route_id = args.get("route_id")
+        if isinstance(route_id, str) and route_id.strip():
+            key = route_id.strip()
+            try:
+                status = self.kernel.route_status(key)
+            except KeyError:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "UNKNOWN_ROUTE",
+                        "message": f"Route '{key}' is not bound.",
+                    }
+                )
+            return _json_dumps({"ok": True, **status})
+
+        routes_status = {
+            route.route_id: self.kernel.route_status(route.route_id)
+            for route in self.store.list_routes()
+        }
+        return _json_dumps({"ok": True, "routes": routes_status})
+
+    def handle_followup(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_followup."""
+        del kwargs
+        route_id = str(args.get("route_id", "personal")).strip() or "personal"
+        title = str(args.get("title", "")).strip()
+        if not title:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "Follow-up 'title' must be a non-empty string.",
+                }
+            )
+
+        raw_due_at = args.get("due_at")
+        raw_delay = args.get("delay_minutes")
+        if isinstance(raw_due_at, str) and raw_due_at.strip():
+            try:
+                resolved_due_at = format_utc_timestamp(parse_utc_timestamp(raw_due_at.strip()))
+            except ValueError as exc:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "INVALID_ARGUMENT",
+                        "message": f"Invalid ISO-8601 due_at timestamp: {exc}",
+                    }
+                )
+        elif raw_delay is not None:
+            try:
+                delay_min = float(raw_delay)
+            except (TypeError, ValueError):
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "INVALID_ARGUMENT",
+                        "message": "delay_minutes must be a non-negative number.",
+                    }
+                )
+            if delay_min < 0:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "INVALID_ARGUMENT",
+                        "message": "delay_minutes must be a non-negative number.",
+                    }
+                )
+            resolved_due_at = format_utc_timestamp(
+                self.clock.now_utc() + timedelta(minutes=delay_min)
+            )
+        else:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "Provide either 'due_at' or 'delay_minutes'.",
+                }
+            )
+
+        payload = args.get("payload")
+        if payload is not None and not isinstance(payload, dict):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "Optional 'payload' must be a JSON object.",
+                }
+            )
+
+        try:
+            timer_id = self.kernel.add_followup(
+                route_id,
+                title,
+                resolved_due_at,
+                payload=payload,
+            )
+        except KeyError:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "UNKNOWN_ROUTE",
+                    "message": f"Route '{route_id}' is not bound. Run waltz_bind first.",
+                }
+            )
+
+        return _json_dumps(
+            {
+                "ok": True,
+                "timer_id": timer_id,
+                "route_id": route_id,
+                "due_at": resolved_due_at,
+                "title": title,
+            }
+        )
+
+    def handle_wake_now(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_wake_now."""
+        del kwargs
+        route_id = str(args.get("route_id", "personal")).strip() or "personal"
+        force_brief = bool(args.get("force_brief", False))
+        try:
+            result = self.kernel.wake_route(
+                route_id,
+                trigger="manual",
+                force_brief=force_brief,
+            )
+        except KeyError:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "UNKNOWN_ROUTE",
+                    "message": f"Route '{route_id}' is not bound. Run waltz_bind first.",
+                }
+            )
+        return _json_dumps({"ok": True, **_wake_result_to_dict(result)})
+
+
+def register(ctx: Any) -> WaltzPluginRuntime:
+    """Hermes plugin entrypoint: wire Waltz runtime, tools, scheduler, and cleanup."""
+    runtime = WaltzPluginRuntime(ctx)
+    runtime.register_tools()
+    ctx.on_unload(runtime.close)
+    runtime.start_scheduler()
+    return runtime

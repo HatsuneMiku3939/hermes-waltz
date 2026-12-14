@@ -18,7 +18,7 @@ External write execution and interactive approval gates for Level 2–4 actions 
 - [x] (2026-12-14 10:25Z) Initialized repository structure, canonical docs (`docs/prd/001-product.md`, `docs/design/001-architecture.md`), Ruff linter config, and GitHub Actions CI.
 - [x] (2026-12-14 11:24Z) Milestone 1: Implement pure Python + SQLite Waltz Kernel (`waltz/kernel/`) and offline unit tests.
 - [x] (2026-12-14 11:37Z) Milestone 2: Implement customizable read-only Inbox sources (`waltz/sources/`) and the isolated `ConnectorAdapter`.
-- [ ] Milestone 3: Implement Hermes plugin adapter (`waltz/hermes_adapter/`, `plugin.yaml`, `__init__.py`), two-stage `TriageFilter`, and bundled operator skills (`skills/hermes-waltz/SKILL.md` and `OPERATOR.md`).
+- [x] (2026-12-14 11:45Z) Milestone 3: Implement Hermes plugin adapter (`waltz/hermes_adapter/`, `plugin.yaml`, `__init__.py`), two-stage `TriageFilter`, and bundled operator skills (`skills/hermes-waltz/SKILL.md` and `OPERATOR.md`).
 - [ ] Milestone 4: Complete local end-to-end verification, `README.md` setup instructions, and full CI pass.
 
 ## Surprises & Discoveries
