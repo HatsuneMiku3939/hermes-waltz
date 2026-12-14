@@ -9,6 +9,7 @@ from typing import Any
 
 from waltz.kernel.models import InboxItem, compute_snapshot_hash
 from waltz.sources import (
+    DEFAULT_GMAIL_QUERY,
     GMAIL_FETCH_EMAILS_TOOL,
     GOOGLECALENDAR_EVENTS_LIST_TOOL,
     READONLY_CONNECTOR_ALLOWLIST,
@@ -232,6 +233,47 @@ class TestGmailSource(unittest.TestCase):
         tool_name, args, _ = conn1.calls[0]
         self.assertEqual(tool_name, GMAIL_FETCH_EMAILS_TOOL)
         self.assertEqual(args, {"user_id": "me", "max_results": 5, "query": "in:inbox"})
+
+    def test_default_query_and_explicit_opt_out(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        ok_resp = {"response": {"successful": True, "data": {"messages": []}}}
+
+        conn_default = StubConnector(ok_resp)
+        _, err_default = GmailSource(conn_default, clock=clock).poll()
+        self.assertIsNone(err_default)
+        self.assertEqual(
+            conn_default.calls[0][1],
+            {"user_id": "me", "max_results": 10, "query": DEFAULT_GMAIL_QUERY},
+        )
+        self.assertEqual(DEFAULT_GMAIL_QUERY, "in:inbox is:unread")
+
+        conn_none = StubConnector(ok_resp)
+        _, err_none = GmailSource(conn_none, clock=clock, query=None).poll()
+        self.assertIsNone(err_none)
+        self.assertEqual(conn_none.calls[0][1], {"user_id": "me", "max_results": 10})
+        self.assertNotIn("query", conn_none.calls[0][1])
+
+        conn_empty = StubConnector(ok_resp)
+        _, err_empty = GmailSource(conn_empty, clock=clock, query="").poll()
+        self.assertIsNone(err_empty)
+        self.assertEqual(conn_empty.calls[0][1], {"user_id": "me", "max_results": 10})
+        self.assertNotIn("query", conn_empty.calls[0][1])
+
+        # Verify SourceRegistry respects default query and explicit opt-out.
+        registry = SourceRegistry()
+        conn_reg_default = StubConnector(ok_resp)
+        registry.build("gmail", connector=conn_reg_default, clock=clock).poll()
+        self.assertEqual(conn_reg_default.calls[0][1]["query"], DEFAULT_GMAIL_QUERY)
+
+        conn_reg_empty = StubConnector(ok_resp)
+        registry.build({"type": "gmail", "query": ""}, connector=conn_reg_empty, clock=clock).poll()
+        self.assertNotIn("query", conn_reg_empty.calls[0][1])
+
+        conn_reg_none = StubConnector(ok_resp)
+        registry.build(
+            {"type": "gmail", "query": None}, connector=conn_reg_none, clock=clock
+        ).poll()
+        self.assertNotIn("query", conn_reg_none.calls[0][1])
 
     def test_error_isolation(self) -> None:
         conn_err = StubConnector(

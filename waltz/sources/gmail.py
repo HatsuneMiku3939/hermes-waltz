@@ -14,6 +14,7 @@ from waltz.sources.connector_port import (
     normalize_connector_tool_name,
 )
 
+DEFAULT_GMAIL_QUERY = "in:inbox is:unread"
 GMAIL_FETCH_EMAILS_TOOL = normalize_connector_tool_name("gmail", "FETCH_EMAILS")
 MAX_SNIPPET_LENGTH = 200
 
@@ -44,7 +45,7 @@ class GmailSource:
         clock: Clock | None = None,
         user_id: str = "me",
         max_results: int = 10,
-        query: str | None = None,
+        query: str | None = DEFAULT_GMAIL_QUERY,
         *,
         name: str = "gmail",
     ) -> None:
