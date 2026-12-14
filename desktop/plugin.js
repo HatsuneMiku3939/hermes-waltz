@@ -23,7 +23,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
-const MAX_INSTRUCTIONS = 2000
+const MAX_INSTRUCTIONS = 10000
 const MAX_WORKSPACE_DIR = 1024
 const RUNS_PAGE_SIZE = 20
 const DEFAULT_BRIEF_INSTRUCTIONS =

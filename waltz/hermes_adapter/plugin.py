@@ -179,7 +179,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
         "brief_instructions": {
             "type": ["string", "null"],
             "description": (
-                "Instructions for scheduled daily briefs (max 2000 chars; pass null to reset to "
+                "Instructions for scheduled daily briefs (max 10,000 chars; pass null to reset to "
                 "default or empty string to clear)."
             ),
         },
@@ -230,7 +230,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
         "triage_instructions": {
             "type": ["string", "null"],
             "description": (
-                "Instructions for triage classification and non-brief alerts (max 2000 chars; "
+                "Instructions for triage classification and non-brief alerts (max 10,000 chars; "
                 "pass null to reset to default or empty string to clear)."
             ),
         },

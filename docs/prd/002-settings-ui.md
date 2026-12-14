@@ -63,7 +63,7 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 
 - **`daily_brief_enabled`**: Boolean toggle (default `true`) controlling whether scheduled daily briefs fire when `daily_brief_time` is due.
 - **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
-- **`brief_instructions`**: Route-specific natural-language briefing rules (up to 2,000 chars, pre-populated with a sensible default) injected into delivered `daily_brief` `[hermes-waltz]` payloads.
+- **`brief_instructions`**: Route-specific natural-language briefing rules (up to 10,000 chars, pre-populated with a sensible default) injected into delivered `daily_brief` `[hermes-waltz]` payloads.
 
 ### 6. Triage
 
@@ -72,7 +72,7 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
   - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
   - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, workspace-aware judgment, and permitted background housekeeping under the bound session's Hermes approval policy (fail-closed on timeout/error/invalid JSON).
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
-- **`triage_instructions`**: Route-specific natural-language triage rules (up to 2,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
+- **`triage_instructions`**: Route-specific natural-language triage rules (up to 10,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
 
 ## Observability & Debugging
 
