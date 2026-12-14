@@ -92,9 +92,7 @@ def _make_item(source: str, item_id: str, version: str, subject: str) -> InboxIt
         source=source,
         item_id=item_id,
         kind="message",
-        snapshot_hash=compute_snapshot_hash(
-            {"source": source, "id": item_id, "version": version}
-        ),
+        snapshot_hash=compute_snapshot_hash({"source": source, "id": item_id, "version": version}),
         metadata={"subject": subject, "version": version},
     )
 

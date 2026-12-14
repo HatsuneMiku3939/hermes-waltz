@@ -400,9 +400,7 @@ class WaltzStore:
 
     def get_due_timers(self, route_id: str, now_utc: datetime) -> list[TimerRecord]:
         """Return all pending timers for route_id whose due_at <= now_utc."""
-        utc_now = (
-            now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
-        )
+        utc_now = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
         pending = self.list_timers(route_id, status="pending")
         return [timer for timer in pending if parse_utc_timestamp(timer.due_at) <= utc_now]
 

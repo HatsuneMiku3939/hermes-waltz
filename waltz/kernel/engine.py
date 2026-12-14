@@ -65,8 +65,7 @@ class WaltzKernel:
     ) -> None:
         self._store = store
         self._sources_by_route: dict[str, list[SourceAdapter]] = {
-            route_id: list(adapters)
-            for route_id, adapters in (sources_by_route or {}).items()
+            route_id: list(adapters) for route_id, adapters in (sources_by_route or {}).items()
         }
         self._filter_port = filter_port
         self._delivery_adapter = delivery_adapter
