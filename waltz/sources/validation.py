@@ -153,9 +153,7 @@ def validate_brief_instructions(raw_instructions: Any) -> str:
     if not isinstance(raw_instructions, str):
         raise ValueError("'brief_instructions' must be a string.")
     if len(raw_instructions) > MAX_INSTRUCTIONS_LEN:
-        raise ValueError(
-            f"'brief_instructions' must be at most {MAX_INSTRUCTIONS_LEN} characters."
-        )
+        raise ValueError(f"'brief_instructions' must be at most {MAX_INSTRUCTIONS_LEN} characters.")
     return raw_instructions
 
 
