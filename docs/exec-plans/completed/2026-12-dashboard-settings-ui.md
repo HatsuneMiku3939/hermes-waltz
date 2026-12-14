@@ -23,10 +23,10 @@ Changes made in the Dashboard UI persist directly to the canonical SQLite `waltz
 ## Surprises & Discoveries
 
 - Observation: Hermes Dashboard plugins mount `dashboard/plugin_api.py`'s FastAPI `router` automatically at `/api/plugins/<name>/` and expose React, hooks, and UI primitives (`Card`, `CardHeader`, `CardTitle`, `CardContent`, `Badge`, `Button`, `Input`, `cn`) via `window.__HERMES_PLUGIN_SDK__`, registering the page component with `window.__HERMES_PLUGINS__.register(name, Component)`.
-  Evidence: Inspected `/home/filepang/.hermes/plugins/memory-wiki/dashboard/manifest.json`, `dist/index.js`, and `/home/filepang/.hermes/plugins/whiteboard/dashboard/plugin_api.py`.
+  Evidence: Inspected `~/.hermes/plugins/memory-wiki/dashboard/manifest.json`, `dist/index.js`, and `~/.hermes/plugins/whiteboard/dashboard/plugin_api.py`.
 
 - Observation: `WaltzPluginRuntime` stores `waltz.db` under `ctx.state.data_dir` (for example, `$HERMES_HOME/plugin-data/agent-plugin-hermes-waltz-<hash>/waltz.db`), whereas `dashboard/plugin_api.py` runs inside the dashboard web server without receiving `ctx`.
-  Evidence: Live gateway created `/home/filepang/.hermes/plugin-data/agent-plugin-hermes-waltz-23f35c25/waltz.db`. To guarantee both the gateway runtime and `dashboard/plugin_api.py` always open the exact same SQLite database without hardcoding a hash, `WaltzPluginRuntime` should record the active DB path (or use a deterministic `$HERMES_HOME/plugin-data/hermes-waltz/waltz.db` / pointer file, with automatic fallback to scanning `agent-plugin-hermes-waltz-*/waltz.db`).
+  Evidence: Live gateway created `~/.hermes/plugin-data/agent-plugin-hermes-waltz-<hash>/waltz.db`. To guarantee both the gateway runtime and `dashboard/plugin_api.py` always open the exact same SQLite database without hardcoding a hash, `WaltzPluginRuntime` should record the active DB path (or use a deterministic `$HERMES_HOME/plugin-data/hermes-waltz/waltz.db` / pointer file, with automatic fallback to scanning `agent-plugin-hermes-waltz-*/waltz.db`).
 
 ## Decision Log
 
@@ -108,7 +108,7 @@ Update `.github/workflows/ci.yml` to run `node --check dashboard/dist/index.js` 
 
 ## Concrete Steps
 
-Create a dedicated task worktree per milestone under `/home/filepang/workspaces/39claw/kb/worktrees/hermes-waltz/<task>` and run:
+Create a dedicated task worktree per milestone under `<workspace>/worktrees/hermes-waltz/<task>` and run:
 
     python3 -m py_compile $(find waltz tests dashboard -name '*.py' 2>/dev/null) __init__.py
     PYTHONPATH=. python3 -m unittest discover -s tests -p "test_*.py" -v
