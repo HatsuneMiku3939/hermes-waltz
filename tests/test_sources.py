@@ -145,7 +145,9 @@ class TestGoogleCalendarSource(unittest.TestCase):
 
         # Changing a stable field (summary) must produce a different snapshot_hash.
         changed_event = {**base_event, "summary": "Dentist Appointment (Moved)"}
-        conn3 = StubConnector({"response": {"successful": True, "data": {"items": [changed_event]}}})
+        conn3 = StubConnector(
+            {"response": {"successful": True, "data": {"items": [changed_event]}}}
+        )
         items3, err3 = GoogleCalendarSource(conn3, clock=clock).poll()
         self.assertIsNone(err3)
         self.assertNotEqual(items1[0].snapshot_hash, items3[0].snapshot_hash)
@@ -204,7 +206,9 @@ class TestGmailSource(unittest.TestCase):
             "labelIds": ["INBOX"],
         }
 
-        conn1 = StubConnector({"response": {"successful": True, "data": {"messages": [msg_unread]}}})
+        conn1 = StubConnector(
+            {"response": {"successful": True, "data": {"messages": [msg_unread]}}}
+        )
         conn2 = StubConnector(
             {"response": {"successful": True, "data": {"messages": [msg_same_reordered_labels]}}}
         )
