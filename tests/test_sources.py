@@ -1,0 +1,393 @@
+"""Offline unit tests for waltz.sources."""
+
+from __future__ import annotations
+
+import unittest
+import urllib.error
+from datetime import UTC, datetime
+from typing import Any
+
+from waltz.kernel.models import InboxItem, compute_snapshot_hash
+from waltz.sources import (
+    GMAIL_FETCH_EMAILS_TOOL,
+    GOOGLECALENDAR_EVENTS_LIST_TOOL,
+    READONLY_CONNECTOR_ALLOWLIST,
+    GmailSource,
+    GoogleCalendarSource,
+    OpenMeteoWeatherSource,
+    SourceRegistry,
+    enforce_readonly_allowlist,
+    normalize_connector_tool_name,
+)
+
+
+class FakeClock:
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def now_utc(self) -> datetime:
+        return self.current
+
+
+class StubConnector:
+    def __init__(
+        self,
+        response: dict[str, Any] | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.response = response or {}
+        self.error = error
+        self.calls: list[tuple[str, dict[str, Any], str]] = []
+
+    def call_readonly(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        call_id: str,
+    ) -> dict[str, Any]:
+        self.calls.append((tool_name, arguments, call_id))
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+class TestConnectorPortHelpers(unittest.TestCase):
+    def test_normalize_connector_tool_name_strips_redundant_prefix(self) -> None:
+        self.assertEqual(
+            normalize_connector_tool_name("gmail", "GMAIL_FETCH_EMAILS"),
+            "connectors__gmail__FETCH_EMAILS",
+        )
+        self.assertEqual(
+            normalize_connector_tool_name("gmail", "FETCH_EMAILS"),
+            "connectors__gmail__FETCH_EMAILS",
+        )
+        self.assertEqual(
+            normalize_connector_tool_name("googlecalendar", "GOOGLECALENDAR_EVENTS_LIST"),
+            "connectors__googlecalendar__EVENTS_LIST",
+        )
+        self.assertEqual(
+            normalize_connector_tool_name("gmail", "connectors__gmail__GMAIL_FETCH_EMAILS"),
+            "connectors__gmail__FETCH_EMAILS",
+        )
+
+    def test_normalize_connector_tool_name_rejects_empty_inputs(self) -> None:
+        with self.assertRaises(ValueError):
+            normalize_connector_tool_name("", "FETCH_EMAILS")
+        with self.assertRaises(ValueError):
+            normalize_connector_tool_name("gmail", "   ")
+        with self.assertRaises(ValueError):
+            normalize_connector_tool_name("gmail", "GMAIL_")
+
+    def test_enforce_readonly_allowlist_allows_readonly_and_blocks_writes(self) -> None:
+        for tool in READONLY_CONNECTOR_ALLOWLIST:
+            self.assertIsNone(enforce_readonly_allowlist(tool))
+
+        denied_send = enforce_readonly_allowlist("connectors__gmail__SEND_EMAIL")
+        self.assertIsNotNone(denied_send)
+        assert denied_send is not None
+        self.assertEqual(denied_send["error"]["code"], "POLICY_DENIED")
+
+        denied_create = enforce_readonly_allowlist("connectors__googlecalendar__CREATE_EVENT")
+        self.assertIsNotNone(denied_create)
+        assert denied_create is not None
+        self.assertEqual(denied_create["error"]["code"], "POLICY_DENIED")
+
+
+class TestGoogleCalendarSource(unittest.TestCase):
+    def test_stable_hashing_ignores_volatile_metadata(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        base_event = {
+            "id": "evt-1",
+            "updated": "2026-12-14T08:00:00Z",
+            "status": "confirmed",
+            "summary": "Dentist Appointment",
+            "location": "Shibuya Clinic",
+            "start": {"dateTime": "2026-12-14T15:00:00+09:00"},
+            "end": {"dateTime": "2026-12-14T16:00:00+09:00"},
+            "etag": '"etag-v1"',
+            "htmlLink": "https://calendar.google.com/event?eid=1",
+        }
+        mutated_volatile = {
+            **base_event,
+            "etag": '"etag-v2-volatile"',
+            "htmlLink": "https://calendar.google.com/event?eid=999",
+            "sequence": 42,
+        }
+
+        conn1 = StubConnector({"response": {"successful": True, "data": {"items": [base_event]}}})
+        conn2 = StubConnector(
+            {"response": {"successful": True, "data": {"items": [mutated_volatile]}}}
+        )
+
+        src1 = GoogleCalendarSource(conn1, clock=clock, lookahead_hours=12, max_results=5)
+        src2 = GoogleCalendarSource(conn2, clock=clock, lookahead_hours=12, max_results=5)
+
+        items1, err1 = src1.poll()
+        items2, err2 = src2.poll()
+
+        self.assertIsNone(err1)
+        self.assertIsNone(err2)
+        self.assertEqual(len(items1), 1)
+        self.assertEqual(len(items2), 1)
+        self.assertEqual(items1[0].snapshot_hash, items2[0].snapshot_hash)
+        self.assertEqual(items1[0].kind, "calendar_event")
+        self.assertEqual(items1[0].source, "googlecalendar")
+        self.assertTrue(items1[0].metadata["has_location"])
+        self.assertEqual(items1[0].metadata["summary"], "Dentist Appointment")
+
+        tool_name, args, _ = conn1.calls[0]
+        self.assertEqual(tool_name, GOOGLECALENDAR_EVENTS_LIST_TOOL)
+        self.assertEqual(args["calendarId"], "primary")
+        self.assertEqual(args["timeMin"], "2026-12-14T09:00:00Z")
+        self.assertEqual(args["timeMax"], "2026-12-14T21:00:00Z")
+        self.assertEqual(args["maxResults"], 5)
+
+        # Changing a stable field (summary) must produce a different snapshot_hash.
+        changed_event = {**base_event, "summary": "Dentist Appointment (Moved)"}
+        conn3 = StubConnector({"response": {"successful": True, "data": {"items": [changed_event]}}})
+        items3, err3 = GoogleCalendarSource(conn3, clock=clock).poll()
+        self.assertIsNone(err3)
+        self.assertNotEqual(items1[0].snapshot_hash, items3[0].snapshot_hash)
+
+    def test_handles_connection_required_error_cleanly(self) -> None:
+        conn = StubConnector(
+            {
+                "error": {
+                    "code": "CONNECTION_REQUIRED",
+                    "message": "Google Calendar is not connected.",
+                }
+            }
+        )
+        items, err = GoogleCalendarSource(conn).poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("CONNECTION_REQUIRED", err)
+
+    def test_handles_exception_cleanly(self) -> None:
+        conn = StubConnector(error=RuntimeError("network down"))
+        items, err = GoogleCalendarSource(conn).poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("RuntimeError", err)
+        self.assertIn("network down", err)
+
+
+class TestGmailSource(unittest.TestCase):
+    def test_stable_hashing_snippet_truncation_and_unread_detection(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        long_preview = "A" * 350
+        msg_unread = {
+            "messageId": "msg-100",
+            "threadId": "thr-10",
+            "labelIds": ["UNREAD", "INBOX"],
+            "messageTimestamp": "2026-12-14T08:45:00Z",
+            "subject": "Flight Confirmation",
+            "sender": "airlines@example.com",
+            "preview": long_preview,
+            "historyId": "11111",
+        }
+        msg_same_reordered_labels = {
+            "id": "msg-100",
+            "threadId": "thr-10",
+            "labelIds": ["INBOX", "UNREAD"],
+            "messageTimestamp": "2026-12-14T08:45:00Z",
+            "subject": "Flight Confirmation",
+            "sender": "airlines@example.com",
+            "snippet": "Different volatile snippet",
+            "historyId": "99999",
+        }
+        msg_read = {
+            **msg_unread,
+            "labelIds": ["INBOX"],
+        }
+
+        conn1 = StubConnector({"response": {"successful": True, "data": {"messages": [msg_unread]}}})
+        conn2 = StubConnector(
+            {"response": {"successful": True, "data": {"messages": [msg_same_reordered_labels]}}}
+        )
+        conn3 = StubConnector({"response": {"successful": True, "data": {"messages": [msg_read]}}})
+
+        items1, err1 = GmailSource(conn1, clock=clock, query="in:inbox", max_results=5).poll()
+        items2, err2 = GmailSource(conn2, clock=clock).poll()
+        items3, err3 = GmailSource(conn3, clock=clock).poll()
+
+        self.assertIsNone(err1)
+        self.assertIsNone(err2)
+        self.assertIsNone(err3)
+
+        self.assertEqual(items1[0].snapshot_hash, items2[0].snapshot_hash)
+        self.assertNotEqual(items1[0].snapshot_hash, items3[0].snapshot_hash)
+        self.assertEqual(items1[0].kind, "email_message")
+        self.assertTrue(items1[0].metadata["unread"])
+        self.assertFalse(items3[0].metadata["unread"])
+        self.assertEqual(len(items1[0].metadata["snippet"]), 200)
+
+        tool_name, args, _ = conn1.calls[0]
+        self.assertEqual(tool_name, GMAIL_FETCH_EMAILS_TOOL)
+        self.assertEqual(args, {"user_id": "me", "max_results": 5, "query": "in:inbox"})
+
+    def test_error_isolation(self) -> None:
+        conn_err = StubConnector(
+            {"error": {"code": "PROVIDER_ERROR", "message": "profile not set up"}}
+        )
+        items, err = GmailSource(conn_err).poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("PROVIDER_ERROR", err)
+
+        conn_exc = StubConnector(error=TimeoutError("connector timed out"))
+        items2, err2 = GmailSource(conn_exc).poll()
+        self.assertEqual(items2, [])
+        self.assertIsNotNone(err2)
+        assert err2 is not None
+        self.assertIn("TimeoutError", err2)
+
+
+class TestOpenMeteoWeatherSource(unittest.TestCase):
+    def test_condition_bucketing_suppresses_jitter_and_detects_precipitation(self) -> None:
+        captured_urls: list[str] = []
+
+        def make_stub(payload: dict[str, Any]):
+            def _stub(url: str) -> dict[str, Any]:
+                captured_urls.append(url)
+                return payload
+
+            return _stub
+
+        clear_a = {
+            "current": {"temperature_2m": 21.1, "precipitation": 0.0, "weather_code": 1},
+            "hourly": {"precipitation_probability": [5, 12, 14, 10, 8, 5]},
+        }
+        clear_b_minor_jitter = {
+            "current": {"temperature_2m": 21.4, "precipitation": 0.0, "weather_code": 1},
+            "hourly": {"precipitation_probability": [8, 15, 19, 11, 9, 4]},
+        }
+        rain_starting = {
+            "current": {"temperature_2m": 21.2, "precipitation": 1.4, "weather_code": 61},
+            "hourly": {"precipitation_probability": [80, 75, 60, 40, 20, 10]},
+        }
+
+        src_a = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(clear_a))
+        src_b = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(clear_b_minor_jitter))
+        src_rain = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(rain_starting))
+
+        items_a, err_a = src_a.poll()
+        items_b, err_b = src_b.poll()
+        items_rain, err_rain = src_rain.poll()
+
+        self.assertIsNone(err_a)
+        self.assertIsNone(err_b)
+        self.assertIsNone(err_rain)
+        self.assertEqual(len(items_a), 1)
+        self.assertEqual(items_a[0].item_id, "35.68,139.65")
+        self.assertEqual(items_a[0].kind, "weather_forecast")
+        self.assertIn("forecast_hours=6", captured_urls[0])
+        self.assertIn("timezone=UTC", captured_urls[0])
+
+        # Minor temperature/probability jitter within the same buckets keeps the same hash.
+        self.assertEqual(items_a[0].snapshot_hash, items_b[0].snapshot_hash)
+        # Precipitation change produces a new hash.
+        self.assertNotEqual(items_a[0].snapshot_hash, items_rain[0].snapshot_hash)
+        self.assertFalse(items_a[0].metadata["is_precipitating"])
+        self.assertTrue(items_rain[0].metadata["is_precipitating"])
+        self.assertEqual(items_rain[0].metadata["max_precip_prob_bucket"], 80)
+
+    def test_handles_http_and_parse_errors_cleanly(self) -> None:
+        def failing_http(_url: str) -> dict[str, Any]:
+            raise urllib.error.URLError("connection refused")
+
+        items, err = OpenMeteoWeatherSource(35.68, 139.77, http_get=failing_http).poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("URLError", err)
+
+        items_bad, err_bad = OpenMeteoWeatherSource(
+            35.68, 139.77, http_get=lambda _url: {"unexpected": True}
+        ).poll()
+        self.assertEqual(items_bad, [])
+        self.assertIsNotNone(err_bad)
+        assert err_bad is not None
+        self.assertIn("INVALID_RESPONSE", err_bad)
+
+
+class TestSourceRegistry(unittest.TestCase):
+    def test_empty_source_list_is_valid(self) -> None:
+        registry = SourceRegistry()
+        self.assertEqual(registry.available_types(), ("gmail", "googlecalendar", "weather"))
+        self.assertEqual(registry.build_many([]), [])
+
+    def test_builds_builtin_sources_from_string_and_dict_specs(self) -> None:
+        registry = SourceRegistry()
+        conn = StubConnector()
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+
+        sources = registry.build_many(
+            [
+                "googlecalendar",
+                {"type": "gmail", "name": "work-mail", "query": "is:unread", "max_results": 5},
+                {"type": "weather", "latitude": 37.77, "longitude": -122.42, "label": "SF"},
+            ],
+            connector=conn,
+            clock=clock,
+        )
+        self.assertEqual([s.name for s in sources], ["googlecalendar", "work-mail", "weather"])
+        self.assertIsInstance(sources[0], GoogleCalendarSource)
+        self.assertIsInstance(sources[1], GmailSource)
+        self.assertIsInstance(sources[2], OpenMeteoWeatherSource)
+
+    def test_raises_clear_errors_for_missing_connector_or_unknown_type(self) -> None:
+        registry = SourceRegistry()
+        with self.assertRaises(ValueError) as ctx_cal:
+            registry.build("googlecalendar")
+        self.assertIn("ConnectorPort", str(ctx_cal.exception))
+
+        with self.assertRaises(ValueError) as ctx_gmail:
+            registry.build({"type": "gmail"})
+        self.assertIn("ConnectorPort", str(ctx_gmail.exception))
+
+        with self.assertRaises(ValueError) as ctx_unknown:
+            registry.build("nonexistent")
+        self.assertIn("Unknown source type", str(ctx_unknown.exception))
+
+    def test_supports_registering_custom_source_adapter(self) -> None:
+        class CustomWebhookSource:
+            def __init__(self, name: str, tag: str) -> None:
+                self.name = name
+                self.tag = tag
+
+            def poll(self) -> tuple[list[InboxItem], str | None]:
+                return [
+                    InboxItem(
+                        source=self.name,
+                        item_id="hook-1",
+                        kind="webhook_event",
+                        snapshot_hash=compute_snapshot_hash({"id": "hook-1", "tag": self.tag}),
+                        metadata={"tag": self.tag},
+                    )
+                ], None
+
+        registry = SourceRegistry()
+        registry.register(
+            "webhook",
+            lambda cfg, _conn, _clock: CustomWebhookSource(
+                name=str(cfg.get("name", "webhook")),
+                tag=str(cfg.get("tag", "default")),
+            ),
+        )
+        self.assertIn("webhook", registry.available_types())
+
+        adapter = registry.build({"type": "webhook", "name": "ci-hooks", "tag": "deploy"})
+        items, err = adapter.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].source, "ci-hooks")
+        self.assertEqual(items[0].metadata["tag"], "deploy")
+
+
+if __name__ == "__main__":
+    unittest.main()
