@@ -304,9 +304,7 @@ class HermesTriageFilter:
                 schema_name="waltz_triage",
                 max_tokens=self._max_tokens,
                 timeout=(
-                    float(triage_timeout_sec)
-                    if triage_timeout_sec is not None
-                    else self._timeout
+                    float(triage_timeout_sec) if triage_timeout_sec is not None else self._timeout
                 ),
                 purpose="waltz_triage",
             )
@@ -351,9 +349,7 @@ class HermesTriageFilter:
         triage_timeout_sec: int | float | None = None,
     ) -> TriageDecision:
         effective_timeout = (
-            float(triage_timeout_sec)
-            if triage_timeout_sec is not None
-            else self._full_timeout_sec
+            float(triage_timeout_sec) if triage_timeout_sec is not None else self._full_timeout_sec
         )
         prompt = self._build_full_prompt(
             route_id,
@@ -378,9 +374,7 @@ class HermesTriageFilter:
                 cwd=cwd,
             )
         except subprocess.TimeoutExpired as exc:
-            detail = _sanitize_error_detail(
-                f"hermes chat timed out after {effective_timeout}s"
-            )
+            detail = _sanitize_error_detail(f"hermes chat timed out after {effective_timeout}s")
             logger.warning(
                 "HermesTriageFilter full mode timed out for route %s after %ss: %s",
                 route_id,
