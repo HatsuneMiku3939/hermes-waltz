@@ -24,6 +24,11 @@ _VALID_FULL_URGENCIES = frozenset({"high", "medium", "normal", "low"})
 _DEFAULT_MEMORY_MAX_CHARS = 2500
 _MEMORY_FILES = ("USER.md", "MEMORY.md")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+_SECRET_TOKEN_RE = re.compile(
+    r"(?i)(?:bearer\s+[A-Za-z0-9._\-~+/]+=*|"
+    r"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{12,}|"
+    r"xox[baprs]-[A-Za-z0-9\-]{10,}))"
+)
 
 TRIAGE_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -89,14 +94,15 @@ def _format_untrusted_item(item: InboxItem) -> str:
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted(payload)}\n{_UNTRUSTED_CLOSE}"
 
 
-def _fail_safe_decision(reason: str = "triage_parse_or_llm_error") -> TriageDecision:
-    return TriageDecision(
-        should_notify=False,
-        urgency="low",
-        reason=reason,
-        brief_hint="",
-        selected_item_ids=(),
-    )
+def _sanitize_error_detail(detail: str, *, max_chars: int = 300) -> str:
+    """Collapse an error message to a single line, redact obvious tokens, and cap length."""
+    collapsed = " ".join(str(detail or "").split())
+    redacted = _SECRET_TOKEN_RE.sub("[REDACTED]", collapsed)
+    if len(redacted) <= max_chars:
+        return redacted
+    if max_chars <= 3:
+        return redacted[:max_chars]
+    return redacted[: max_chars - 3].rstrip() + "..."
 
 
 def _load_hermes_memory_context(
@@ -216,7 +222,7 @@ class HermesTriageFilter:
         triage_mode: str = DEFAULT_TRIAGE_MODE,
         workspace_dir: str = "",
     ) -> TriageDecision:
-        """Classify changed Inbox items and fail closed on LLM, subprocess, or schema errors."""
+        """Classify changed Inbox items; raise RuntimeError on LLM, subprocess, or schema errors."""
         if not items:
             return TriageDecision(
                 should_notify=False,
@@ -252,7 +258,7 @@ class HermesTriageFilter:
     ) -> TriageDecision:
         if self._llm is None:
             logger.warning("HermesTriageFilter light mode has no LLM client for route %s", route_id)
-            return _fail_safe_decision()
+            raise RuntimeError("light mode has no LLM client")
 
         memory_context = _load_hermes_memory_context(self._hermes_home)
         user_content = self._build_prompt(
@@ -273,18 +279,28 @@ class HermesTriageFilter:
                 purpose="waltz_triage",
             )
         except Exception as exc:
-            logger.warning("HermesTriageFilter LLM call failed for route %s: %s", route_id, exc)
-            return _fail_safe_decision()
+            detail = _sanitize_error_detail(f"LLM call failed ({type(exc).__name__}): {exc}")
+            logger.warning("HermesTriageFilter LLM call failed for route %s: %s", route_id, detail)
+            raise RuntimeError(detail) from exc
 
         data = self._extract_dict(response)
         if data is None:
+            raw_text = getattr(response, "text", None)
+            detail = _sanitize_error_detail(
+                f"unparseable LLM output: {raw_text}"
+                if isinstance(raw_text, str) and raw_text.strip()
+                else "unparseable LLM output"
+            )
             logger.warning("HermesTriageFilter received unparseable output for route %s", route_id)
-            return _fail_safe_decision()
+            raise RuntimeError(detail)
 
         decision = self._validate_decision(data)
         if decision is None:
+            detail = _sanitize_error_detail(
+                f"invalid triage JSON schema: keys={sorted(data.keys())}"
+            )
             logger.warning("HermesTriageFilter received invalid schema for route %s", route_id)
-            return _fail_safe_decision()
+            raise RuntimeError(detail)
 
         return decision
 
@@ -319,48 +335,67 @@ class HermesTriageFilter:
                 cwd=cwd,
             )
         except subprocess.TimeoutExpired as exc:
+            detail = _sanitize_error_detail(
+                f"hermes chat timed out after {self._full_timeout_sec}s"
+            )
             logger.warning(
                 "HermesTriageFilter full mode timed out for route %s after %ss: %s",
                 route_id,
                 self._full_timeout_sec,
                 exc,
             )
-            return _fail_safe_decision("triage_full_timeout")
+            raise RuntimeError(detail) from exc
         except Exception as exc:
+            detail = _sanitize_error_detail(
+                f"full mode subprocess failed ({type(exc).__name__}): {exc}"
+            )
             logger.warning(
                 "HermesTriageFilter full mode subprocess failed for route %s: %s",
                 route_id,
-                exc,
+                detail,
             )
-            return _fail_safe_decision("triage_full_subprocess_error")
+            raise RuntimeError(detail) from exc
 
         returncode = getattr(proc, "returncode", None)
         if returncode != 0:
-            stderr = str(getattr(proc, "stderr", "") or "").strip()[:300]
+            stderr = _sanitize_error_detail(str(getattr(proc, "stderr", "") or ""))
+            detail = _sanitize_error_detail(
+                f"hermes chat exited with code {returncode}: {stderr}"
+                if stderr
+                else f"hermes chat exited with code {returncode}"
+            )
             logger.warning(
                 "HermesTriageFilter full mode exited with code %s for route %s: %s",
                 returncode,
                 route_id,
                 stderr,
             )
-            return _fail_safe_decision("triage_full_nonzero_exit")
+            raise RuntimeError(detail)
 
         stdout = str(getattr(proc, "stdout", "") or "")
         data = _extract_final_json_object(stdout)
         if data is None:
+            detail = _sanitize_error_detail(
+                f"unparseable full mode output: {stdout}"
+                if stdout.strip()
+                else "empty full mode output"
+            )
             logger.warning(
                 "HermesTriageFilter full mode received unparseable output for route %s",
                 route_id,
             )
-            return _fail_safe_decision("triage_full_parse_error")
+            raise RuntimeError(detail)
 
         decision = self._validate_full_decision(data)
         if decision is None:
+            detail = _sanitize_error_detail(
+                f"invalid full mode JSON schema: keys={sorted(data.keys())}"
+            )
             logger.warning(
                 "HermesTriageFilter full mode received invalid schema for route %s",
                 route_id,
             )
-            return _fail_safe_decision("triage_full_invalid_schema")
+            raise RuntimeError(detail)
 
         return decision
 
