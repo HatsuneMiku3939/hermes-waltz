@@ -1,0 +1,657 @@
+"""SQLite single-source-of-truth store for the Waltz Kernel."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from waltz.kernel.models import InboxItem, RouteConfig, SourceError, TimerRecord
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS routes (
+    route_id TEXT PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    sources_json TEXT NOT NULL,
+    poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+    daily_brief_time TEXT,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    last_daily_brief_date TEXT,
+    seeded_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inbox_events (
+    route_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    snapshot_hash TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    reported_hash TEXT,
+    triaged_silent_hash TEXT,
+    PRIMARY KEY (route_id, source, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS timers (
+    id TEXT PRIMARY KEY,
+    route_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    route_id TEXT NOT NULL,
+    digest_hash TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (route_id, digest_hash)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    route_id TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    changed_events INTEGER NOT NULL,
+    due_timers INTEGER NOT NULL,
+    decision TEXT NOT NULL,
+    source_errors_json TEXT NOT NULL
+);
+"""
+
+
+def parse_utc_timestamp(value: str) -> datetime:
+    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def format_utc_timestamp(dt: datetime) -> str:
+    """Format a datetime as an ISO-8601 UTC string."""
+    utc_dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return utc_dt.isoformat()
+
+
+class WaltzStore:
+    """Thread-safe, route-scoped SQLite store for Waltz Kernel state."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self._db_path = str(db_path)
+        if self._db_path != ":memory:":
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._initialize()
+
+    def _initialize(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+            self._conn.executescript(_SCHEMA_SQL)
+            self._conn.commit()
+
+    def __enter__(self) -> WaltzStore:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        with self._lock:
+            self._conn.close()
+
+    def upsert_route(self, config: RouteConfig, now_iso: str) -> None:
+        """Insert or update a route while preserving seeded_at and last_daily_brief_date."""
+        sources_json = json.dumps(list(config.sources))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO routes (
+                    route_id,
+                    session_key,
+                    sources_json,
+                    poll_interval_sec,
+                    daily_brief_time,
+                    timezone,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(route_id) DO UPDATE SET
+                    session_key = excluded.session_key,
+                    sources_json = excluded.sources_json,
+                    poll_interval_sec = excluded.poll_interval_sec,
+                    daily_brief_time = excluded.daily_brief_time,
+                    timezone = excluded.timezone,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    config.route_id,
+                    config.session_key,
+                    sources_json,
+                    config.poll_interval_sec,
+                    config.daily_brief_time,
+                    config.timezone,
+                    now_iso,
+                ),
+            )
+
+    def get_route(self, route_id: str) -> RouteConfig | None:
+        """Return the RouteConfig for route_id, or None if not registered."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM routes WHERE route_id = ?",
+                (route_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_route_config(row)
+
+    def get_route_meta(self, route_id: str) -> dict[str, Any] | None:
+        """Return full route metadata including seeded_at and last_daily_brief_date."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM routes WHERE route_id = ?",
+                (route_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "route_id": row["route_id"],
+            "session_key": row["session_key"],
+            "sources": json.loads(row["sources_json"]),
+            "poll_interval_sec": row["poll_interval_sec"],
+            "daily_brief_time": row["daily_brief_time"],
+            "timezone": row["timezone"],
+            "last_daily_brief_date": row["last_daily_brief_date"],
+            "seeded_at": row["seeded_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_routes(self) -> list[RouteConfig]:
+        """Return all registered routes ordered by route_id."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM routes ORDER BY route_id ASC").fetchall()
+        return [self._row_to_route_config(row) for row in rows]
+
+    def mark_seeded(self, route_id: str, seeded_at: str) -> None:
+        """Record the baseline seed timestamp for a route."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET seeded_at = ?, updated_at = ?
+                WHERE route_id = ?
+                """,
+                (seeded_at, seeded_at, route_id),
+            )
+
+    def update_last_daily_brief_date(
+        self,
+        route_id: str,
+        local_date: str,
+        updated_at: str,
+    ) -> None:
+        """Record the local calendar date (YYYY-MM-DD) of the latest delivered daily brief."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET last_daily_brief_date = ?, updated_at = ?
+                WHERE route_id = ?
+                """,
+                (local_date, updated_at, route_id),
+            )
+
+    def upsert_and_diff_events(
+        self,
+        route_id: str,
+        items: list[InboxItem],
+        now_iso: str,
+    ) -> list[InboxItem]:
+        """Upsert polled InboxItems and return those whose snapshot_hash is unseen."""
+        deduped: dict[tuple[str, str], InboxItem] = {}
+        for item in items:
+            deduped[(item.source, item.item_id)] = item
+
+        changed: list[InboxItem] = []
+        with self._lock, self._conn:
+            for item in deduped.values():
+                metadata_json = json.dumps(item.metadata, sort_keys=True, default=str)
+                row = self._conn.execute(
+                    """
+                    SELECT reported_hash, triaged_silent_hash
+                    FROM inbox_events
+                    WHERE route_id = ? AND source = ? AND item_id = ?
+                    """,
+                    (route_id, item.source, item.item_id),
+                ).fetchone()
+
+                if row is None:
+                    self._conn.execute(
+                        """
+                        INSERT INTO inbox_events (
+                            route_id,
+                            source,
+                            item_id,
+                            snapshot_hash,
+                            kind,
+                            metadata_json,
+                            first_seen_at,
+                            last_seen_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            route_id,
+                            item.source,
+                            item.item_id,
+                            item.snapshot_hash,
+                            item.kind,
+                            metadata_json,
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                    changed.append(item)
+                else:
+                    self._conn.execute(
+                        """
+                        UPDATE inbox_events
+                        SET snapshot_hash = ?,
+                            kind = ?,
+                            metadata_json = ?,
+                            last_seen_at = ?
+                        WHERE route_id = ? AND source = ? AND item_id = ?
+                        """,
+                        (
+                            item.snapshot_hash,
+                            item.kind,
+                            metadata_json,
+                            now_iso,
+                            route_id,
+                            item.source,
+                            item.item_id,
+                        ),
+                    )
+                    if (
+                        item.snapshot_hash != row["reported_hash"]
+                        and item.snapshot_hash != row["triaged_silent_hash"]
+                    ):
+                        changed.append(item)
+
+        return changed
+
+    def mark_events_reported(self, route_id: str, items: list[InboxItem]) -> None:
+        """Mark each item's current snapshot_hash as reported."""
+        if not items:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                UPDATE inbox_events
+                SET reported_hash = ?
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+            )
+
+    def mark_events_triaged_silent(self, route_id: str, items: list[InboxItem]) -> None:
+        """Mark each item's current snapshot_hash as triaged silent."""
+        if not items:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                UPDATE inbox_events
+                SET triaged_silent_hash = ?
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+            )
+
+    def add_timer(
+        self,
+        route_id: str,
+        kind: str,
+        due_at: str,
+        title: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        created_at: str,
+        timer_id: str | None = None,
+    ) -> TimerRecord:
+        """Create and persist a pending timer for a route."""
+        resolved_id = timer_id or uuid.uuid4().hex
+        resolved_payload = dict(payload) if payload is not None else {}
+        payload_json = json.dumps(resolved_payload, sort_keys=True, default=str)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO timers (
+                    id,
+                    route_id,
+                    kind,
+                    due_at,
+                    title,
+                    payload_json,
+                    status,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    resolved_id,
+                    route_id,
+                    kind,
+                    due_at,
+                    title,
+                    payload_json,
+                    created_at,
+                ),
+            )
+        return TimerRecord(
+            id=resolved_id,
+            route_id=route_id,
+            kind=kind,
+            due_at=due_at,
+            title=title,
+            payload=resolved_payload,
+            status="pending",
+            created_at=created_at,
+            completed_at=None,
+        )
+
+    def list_timers(self, route_id: str, *, status: str | None = None) -> list[TimerRecord]:
+        """List timers for a route, optionally filtered by status."""
+        with self._lock:
+            if status is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM timers WHERE route_id = ? ORDER BY due_at ASC, id ASC",
+                    (route_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM timers
+                    WHERE route_id = ? AND status = ?
+                    ORDER BY due_at ASC, id ASC
+                    """,
+                    (route_id, status),
+                ).fetchall()
+        return [self._row_to_timer(row) for row in rows]
+
+    def get_due_timers(self, route_id: str, now_utc: datetime) -> list[TimerRecord]:
+        """Return all pending timers for route_id whose due_at <= now_utc."""
+        utc_now = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+        pending = self.list_timers(route_id, status="pending")
+        return [timer for timer in pending if parse_utc_timestamp(timer.due_at) <= utc_now]
+
+    def complete_timers(self, route_id: str, timer_ids: list[str], completed_at: str) -> None:
+        """Mark the given timer IDs as done."""
+        if not timer_ids:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                UPDATE timers
+                SET status = 'done', completed_at = ?
+                WHERE route_id = ? AND id = ?
+                """,
+                [(completed_at, route_id, timer_id) for timer_id in timer_ids],
+            )
+
+    def has_outbox_digest(self, route_id: str, digest_hash: str) -> bool:
+        """Return True if (route_id, digest_hash) has already been committed to outbox."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM outbox WHERE route_id = ? AND digest_hash = ?",
+                (route_id, digest_hash),
+            ).fetchone()
+        return row is not None
+
+    def insert_outbox(
+        self,
+        route_id: str,
+        digest_hash: str,
+        summary: str,
+        created_at: str,
+    ) -> bool:
+        """Idempotently insert an outbox digest row; return True if newly inserted."""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO outbox (route_id, digest_hash, summary, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (route_id, digest_hash, summary, created_at),
+            )
+        return cursor.rowcount > 0
+
+    def commit_delivery(
+        self,
+        route_id: str,
+        *,
+        items: list[InboxItem],
+        timer_ids: list[str],
+        digest_hash: str,
+        summary: str,
+        now_iso: str,
+        daily_brief_date: str | None = None,
+    ) -> None:
+        """Atomically commit reported hashes, completed timers, outbox digest, and brief date."""
+        with self._lock, self._conn:
+            if items:
+                self._conn.executemany(
+                    """
+                    UPDATE inbox_events
+                    SET reported_hash = ?
+                    WHERE route_id = ? AND source = ? AND item_id = ?
+                    """,
+                    [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+                )
+            if timer_ids:
+                self._conn.executemany(
+                    """
+                    UPDATE timers
+                    SET status = 'done', completed_at = ?
+                    WHERE route_id = ? AND id = ?
+                    """,
+                    [(now_iso, route_id, timer_id) for timer_id in timer_ids],
+                )
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO outbox (route_id, digest_hash, summary, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (route_id, digest_hash, summary, now_iso),
+            )
+            if daily_brief_date is not None:
+                self._conn.execute(
+                    """
+                    UPDATE routes
+                    SET last_daily_brief_date = ?, updated_at = ?
+                    WHERE route_id = ?
+                    """,
+                    (daily_brief_date, now_iso, route_id),
+                )
+
+    def record_run(
+        self,
+        route_id: str,
+        *,
+        trigger: str,
+        started_at: str,
+        finished_at: str,
+        changed_events: int,
+        due_timers: int,
+        decision: str,
+        source_errors: list[SourceError] | tuple[SourceError, ...],
+    ) -> int:
+        """Persist a wake run record and return its row ID."""
+        errors_json = json.dumps(
+            [{"source": err.source, "error": err.error} for err in source_errors]
+        )
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO runs (
+                    route_id,
+                    trigger,
+                    started_at,
+                    finished_at,
+                    changed_events,
+                    due_timers,
+                    decision,
+                    source_errors_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    route_id,
+                    trigger,
+                    started_at,
+                    finished_at,
+                    changed_events,
+                    due_timers,
+                    decision,
+                    errors_json,
+                ),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def get_last_run_at(
+        self,
+        route_id: str,
+        *,
+        triggers: tuple[str, ...] | None = None,
+    ) -> datetime | None:
+        """Return the finished_at UTC datetime of the latest run for route_id."""
+        with self._lock:
+            if triggers:
+                placeholders = ", ".join("?" for _ in triggers)
+                row = self._conn.execute(
+                    f"""
+                    SELECT finished_at FROM runs
+                    WHERE route_id = ? AND trigger IN ({placeholders})
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (route_id, *triggers),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT finished_at FROM runs
+                    WHERE route_id = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (route_id,),
+                ).fetchone()
+        if row is None:
+            return None
+        return parse_utc_timestamp(row["finished_at"])
+
+    def route_status(self, route_id: str, *, recent_runs_limit: int = 10) -> dict[str, Any]:
+        """Return durable status for a route: config, active timers, recent runs, and errors."""
+        meta = self.get_route_meta(route_id)
+        if meta is None:
+            raise KeyError(f"Unknown route: {route_id}")
+
+        active_timers = self.list_timers(route_id, status="pending")
+        with self._lock:
+            run_rows = self._conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE route_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (route_id, recent_runs_limit),
+            ).fetchall()
+            event_count_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM inbox_events WHERE route_id = ?",
+                (route_id,),
+            ).fetchone()
+
+        recent_runs: list[dict[str, Any]] = []
+        for row in run_rows:
+            recent_runs.append(
+                {
+                    "id": row["id"],
+                    "route_id": row["route_id"],
+                    "trigger": row["trigger"],
+                    "started_at": row["started_at"],
+                    "finished_at": row["finished_at"],
+                    "changed_events": row["changed_events"],
+                    "due_timers": row["due_timers"],
+                    "decision": row["decision"],
+                    "source_errors": json.loads(row["source_errors_json"]),
+                }
+            )
+
+        latest_errors = recent_runs[0]["source_errors"] if recent_runs else []
+
+        return {
+            "route": meta,
+            "active_timers": [
+                {
+                    "id": timer.id,
+                    "route_id": timer.route_id,
+                    "kind": timer.kind,
+                    "due_at": timer.due_at,
+                    "title": timer.title,
+                    "payload": timer.payload,
+                    "status": timer.status,
+                    "created_at": timer.created_at,
+                    "completed_at": timer.completed_at,
+                }
+                for timer in active_timers
+            ],
+            "recent_runs": recent_runs,
+            "source_errors": latest_errors,
+            "tracked_events_count": int(event_count_row["cnt"]) if event_count_row else 0,
+        }
+
+    @staticmethod
+    def _row_to_route_config(row: sqlite3.Row) -> RouteConfig:
+        return RouteConfig(
+            route_id=row["route_id"],
+            session_key=row["session_key"],
+            sources=tuple(json.loads(row["sources_json"])),
+            poll_interval_sec=int(row["poll_interval_sec"]),
+            daily_brief_time=row["daily_brief_time"],
+            timezone=row["timezone"],
+        )
+
+    @staticmethod
+    def _row_to_timer(row: sqlite3.Row) -> TimerRecord:
+        return TimerRecord(
+            id=row["id"],
+            route_id=row["route_id"],
+            kind=row["kind"],
+            due_at=row["due_at"],
+            title=row["title"],
+            payload=json.loads(row["payload_json"]),
+            status=row["status"],
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
+        )

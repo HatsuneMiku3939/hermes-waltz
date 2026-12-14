@@ -1,0 +1,205 @@
+"""Offline unit tests for waltz.kernel.store and waltz.kernel.models."""
+
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+
+from waltz.kernel.models import (
+    InboxItem,
+    RouteConfig,
+    SourceError,
+    compute_snapshot_hash,
+)
+from waltz.kernel.store import WaltzStore, format_utc_timestamp
+
+
+class TestSnapshotHash(unittest.TestCase):
+    def test_deterministic_16_char_lowercase_hex(self) -> None:
+        h1 = compute_snapshot_hash({"b": 2, "a": 1, "nested": {"y": True, "x": "ok"}})
+        h2 = compute_snapshot_hash({"nested": {"x": "ok", "y": True}, "a": 1, "b": 2})
+        self.assertEqual(h1, h2)
+        self.assertEqual(len(h1), 16)
+        self.assertEqual(h1, h1.lower())
+        int(h1, 16)
+
+    def test_distinct_fields_produce_distinct_hashes(self) -> None:
+        h1 = compute_snapshot_hash({"id": "evt-1", "updated": "2026-12-14T10:00:00Z"})
+        h2 = compute_snapshot_hash({"id": "evt-1", "updated": "2026-12-14T10:05:00Z"})
+        self.assertNotEqual(h1, h2)
+
+
+class TestWaltzStore(unittest.TestCase):
+    def test_schema_and_wal_mode_on_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "state" / "waltz.db"
+            with WaltzStore(db_path) as store:
+                self.assertTrue(db_path.exists())
+                # Verify WAL mode and all five canonical tables directly via sqlite3.
+                conn = sqlite3.connect(str(db_path))
+                try:
+                    mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+                    self.assertEqual(mode.lower(), "wal")
+                    tables = {
+                        row[0]
+                        for row in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                    self.assertTrue(
+                        {"routes", "inbox_events", "timers", "outbox", "runs"}.issubset(tables)
+                    )
+                finally:
+                    conn.close()
+                # Confirm store is usable before context exit.
+                self.assertEqual(store.list_routes(), [])
+
+    def test_route_upsert_preserves_seed_and_daily_brief_date(self) -> None:
+        with WaltzStore(":memory:") as store:
+            t0 = "2026-12-14T09:00:00+00:00"
+            t1 = "2026-12-14T10:00:00+00:00"
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:channel:1",
+                sources=("gmail", "googlecalendar"),
+                poll_interval_sec=300,
+                daily_brief_time="08:00",
+                timezone="Asia/Tokyo",
+            )
+            store.upsert_route(cfg, t0)
+            store.mark_seeded("personal", t0)
+            store.update_last_daily_brief_date("personal", "2026-12-14", t0)
+
+            updated_cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:channel:2",
+                sources=("gmail",),
+                poll_interval_sec=600,
+                daily_brief_time="09:00",
+                timezone="UTC",
+            )
+            store.upsert_route(updated_cfg, t1)
+
+            loaded = store.get_route("personal")
+            self.assertEqual(loaded, updated_cfg)
+            meta = store.get_route_meta("personal")
+            self.assertIsNotNone(meta)
+            assert meta is not None
+            self.assertEqual(meta["seeded_at"], t0)
+            self.assertEqual(meta["last_daily_brief_date"], "2026-12-14")
+
+    def test_event_diff_reported_and_triaged_silent_transitions(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-14T09:00:00+00:00"
+            item_v1 = InboxItem(
+                source="gmail",
+                item_id="msg-1",
+                kind="email",
+                snapshot_hash=compute_snapshot_hash({"id": "msg-1", "v": 1}),
+                metadata={"subject": "Hello"},
+            )
+            # First time seen -> changed.
+            changed = store.upsert_and_diff_events("personal", [item_v1], now)
+            self.assertEqual(changed, [item_v1])
+
+            # Still uncommitted -> remains changed on next diff.
+            changed_again = store.upsert_and_diff_events("personal", [item_v1], now)
+            self.assertEqual(changed_again, [item_v1])
+
+            # Marked triaged silent -> suppressed for same hash.
+            store.mark_events_triaged_silent("personal", [item_v1])
+            self.assertEqual(store.upsert_and_diff_events("personal", [item_v1], now), [])
+
+            # Snapshot hash changes -> detected as changed again.
+            item_v2 = InboxItem(
+                source="gmail",
+                item_id="msg-1",
+                kind="email",
+                snapshot_hash=compute_snapshot_hash({"id": "msg-1", "v": 2}),
+                metadata={"subject": "Hello (updated)"},
+            )
+            self.assertEqual(store.upsert_and_diff_events("personal", [item_v2], now), [item_v2])
+
+            # Marked reported -> suppressed for same hash.
+            store.mark_events_reported("personal", [item_v2])
+            self.assertEqual(store.upsert_and_diff_events("personal", [item_v2], now), [])
+
+    def test_timers_due_filtering_and_completion(self) -> None:
+        with WaltzStore(":memory:") as store:
+            created = "2026-12-14T08:00:00+00:00"
+            t_due = store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T09:00:00Z",
+                title="Check flight status",
+                payload={"flight": "NH101"},
+                created_at=created,
+            )
+            t_future = store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T12:00:00+00:00",
+                title="Afternoon check",
+                created_at=created,
+            )
+
+            now = datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC)
+            due = store.get_due_timers("personal", now)
+            self.assertEqual([t.id for t in due], [t_due.id])
+
+            store.complete_timers("personal", [t_due.id], format_utc_timestamp(now))
+            self.assertEqual(store.get_due_timers("personal", now), [])
+            pending = store.list_timers("personal", status="pending")
+            self.assertEqual([t.id for t in pending], [t_future.id])
+
+    def test_outbox_idempotency_and_route_status(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-14T10:00:00+00:00"
+            store.upsert_route(
+                RouteConfig(route_id="personal", session_key="sess-p"),
+                now,
+            )
+            store.upsert_route(
+                RouteConfig(route_id="work", session_key="sess-w"),
+                now,
+            )
+
+            self.assertTrue(store.insert_outbox("personal", "abc123", "summary 1", now))
+            self.assertFalse(store.insert_outbox("personal", "abc123", "summary 1", now))
+            self.assertTrue(store.has_outbox_digest("personal", "abc123"))
+            self.assertFalse(store.has_outbox_digest("work", "abc123"))
+            self.assertTrue(store.insert_outbox("work", "abc123", "summary work", now))
+
+            store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T11:00:00+00:00",
+                title="Follow up",
+                created_at=now,
+            )
+            store.record_run(
+                "personal",
+                trigger="poll",
+                started_at=now,
+                finished_at=now,
+                changed_events=1,
+                due_timers=0,
+                decision="DELIVERED",
+                source_errors=[SourceError(source="gmail", error="CONNECTION_REQUIRED")],
+            )
+
+            status = store.route_status("personal")
+            self.assertEqual(status["route"]["route_id"], "personal")
+            self.assertEqual(len(status["active_timers"]), 1)
+            self.assertEqual(len(status["recent_runs"]), 1)
+            self.assertEqual(
+                status["source_errors"],
+                [{"source": "gmail", "error": "CONNECTION_REQUIRED"}],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

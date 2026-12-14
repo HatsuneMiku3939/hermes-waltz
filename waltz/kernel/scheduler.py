@@ -1,0 +1,123 @@
+"""Pure deterministic scheduler for per-route polls, daily briefs, and follow-up timers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.store import WaltzStore, parse_utc_timestamp
+
+
+@dataclass(frozen=True)
+class ScheduledWake:
+    """A due wake action computed by WaltzScheduler for a single route."""
+
+    route_id: str
+    trigger: str
+    force_brief: bool = False
+
+
+def _parse_hhmm(value: str) -> tuple[int, int]:
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid HH:MM daily_brief_time: {value!r}")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Out-of-range HH:MM daily_brief_time: {value!r}")
+    return hour, minute
+
+
+class WaltzScheduler:
+    """Computes which registered routes are due to wake at a given UTC instant."""
+
+    def __init__(self, store: WaltzStore, clock: Clock | None = None) -> None:
+        self._store = store
+        self._clock: Clock = clock or SystemClock()
+
+    def _resolve_now(self, now: datetime | None) -> datetime:
+        current = self._clock.now_utc() if now is None else now
+        if current.tzinfo is None:
+            return current.replace(tzinfo=UTC)
+        return current.astimezone(UTC)
+
+    def is_poll_due(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's periodic poll interval has elapsed."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+
+        interval_sec = int(meta["poll_interval_sec"])
+        if interval_sec <= 0:
+            return False
+
+        current = self._resolve_now(now)
+        last_run = self._store.get_last_run_at(route_id, triggers=("poll", "seed"))
+        if last_run is None:
+            seeded_at = meta.get("seeded_at")
+            if seeded_at is None:
+                return True
+            last_run = parse_utc_timestamp(seeded_at)
+
+        return current >= last_run + timedelta(seconds=interval_sec)
+
+    def is_daily_brief_due(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's daily brief time has passed today and not yet fired."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+
+        brief_time = meta.get("daily_brief_time")
+        if not brief_time:
+            return False
+
+        target_hour, target_minute = _parse_hhmm(brief_time)
+        current = self._resolve_now(now)
+        tz = ZoneInfo(meta["timezone"] or "UTC")
+        local_now = current.astimezone(tz)
+        local_date = local_now.date().isoformat()
+
+        if meta.get("last_daily_brief_date") == local_date:
+            return False
+
+        return (local_now.hour, local_now.minute) >= (target_hour, target_minute)
+
+    def has_due_timers(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when at least one pending timer for route_id is due."""
+        current = self._resolve_now(now)
+        return bool(self._store.get_due_timers(route_id, current))
+
+    def due_wakes(self, now: datetime | None = None) -> list[ScheduledWake]:
+        """Return at most one prioritized ScheduledWake per registered route."""
+        current = self._resolve_now(now)
+        wakes: list[ScheduledWake] = []
+
+        for route in self._store.list_routes():
+            route_id = route.route_id
+            if self.is_daily_brief_due(route_id, current):
+                wakes.append(
+                    ScheduledWake(
+                        route_id=route_id,
+                        trigger="daily_brief",
+                        force_brief=True,
+                    )
+                )
+            elif self.has_due_timers(route_id, current):
+                wakes.append(
+                    ScheduledWake(
+                        route_id=route_id,
+                        trigger="followup",
+                        force_brief=False,
+                    )
+                )
+            elif self.is_poll_due(route_id, current):
+                wakes.append(
+                    ScheduledWake(
+                        route_id=route_id,
+                        trigger="poll",
+                        force_brief=False,
+                    )
+                )
+
+        return wakes
