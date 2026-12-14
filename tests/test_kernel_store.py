@@ -303,6 +303,72 @@ class TestWaltzStore(unittest.TestCase):
             self.assertEqual(cancelled[0].status, "cancelled")
             self.assertEqual(cancelled[0].completed_at, cancelled_at)
 
+    def test_legacy_db_auto_migrates_settings_and_manual_wake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_waltz.db"
+            # Create a legacy routes table WITHOUT settings_json or pending_manual_wake.
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE routes (
+                        route_id TEXT PRIMARY KEY,
+                        session_key TEXT NOT NULL,
+                        sources_json TEXT NOT NULL,
+                        poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                        daily_brief_time TEXT,
+                        timezone TEXT NOT NULL DEFAULT 'UTC',
+                        last_daily_brief_date TEXT,
+                        seeded_at TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO routes (
+                        route_id, session_key, sources_json, poll_interval_sec,
+                        daily_brief_time, timezone, last_daily_brief_date, seeded_at, updated_at
+                    ) VALUES (
+                        'legacy', 'telegram:dm:99', '["gmail"]', 300,
+                        '08:00', 'Asia/Tokyo', '2026-12-13', '2026-12-12T00:00:00+00:00',
+                        '2026-12-13T00:00:00+00:00'
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with WaltzStore(db_path) as store:
+                route = store.get_route("legacy")
+                self.assertIsNotNone(route)
+                assert route is not None
+                self.assertEqual(route.session_key, "telegram:dm:99")
+                self.assertEqual(route.sources, ("gmail",))
+                self.assertEqual(route.poll_interval_sec, 300)
+                self.assertTrue(route.settings["triage_enabled"])
+                self.assertEqual(route.settings["source_configs"], {})
+                self.assertEqual(
+                    route.settings["quiet_hours"],
+                    {"enabled": False, "start": "23:00", "end": "07:00"},
+                )
+                self.assertEqual(route.settings["custom_instructions"], "")
+
+                meta = store.get_route_meta("legacy")
+                assert meta is not None
+                self.assertFalse(meta["pending_manual_wake"])
+                self.assertEqual(meta["seeded_at"], "2026-12-12T00:00:00+00:00")
+                self.assertEqual(meta["last_daily_brief_date"], "2026-12-13")
+
+                # Manual wake request & atomic consume.
+                self.assertFalse(store.request_manual_wake("missing"))
+                self.assertTrue(store.request_manual_wake("legacy"))
+                meta_queued = store.get_route_meta("legacy")
+                assert meta_queued is not None
+                self.assertTrue(meta_queued["pending_manual_wake"])
+                self.assertTrue(store.consume_manual_wake("legacy"))
+                self.assertFalse(store.consume_manual_wake("legacy"))
+                meta_cleared = store.get_route_meta("legacy")
+                assert meta_cleared is not None
+                self.assertFalse(meta_cleared["pending_manual_wake"])
+
 
 if __name__ == "__main__":
     unittest.main()

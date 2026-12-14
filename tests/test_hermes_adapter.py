@@ -118,6 +118,7 @@ class StubPluginContext:
         self.allow_gateway_injection = allow_gateway_injection
         self.inject_error = inject_error
         self.tools: dict[str, dict[str, Any]] = {}
+        self.skills: dict[str, dict[str, Any]] = {}
         self.unload_callbacks: list[Callable[[], None]] = []
         self.injected_messages: list[dict[str, Any]] = []
         self.spawned_tasks: list[asyncio.Task[Any]] = []
@@ -150,6 +151,20 @@ class StubPluginContext:
             "handler": handler,
             "description": description,
             "emoji": emoji,
+        }
+
+    def register_skill(
+        self,
+        name: str,
+        path: Path,
+        description: str = "",
+        frontmatter: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.skills[name] = {
+            "name": name,
+            "path": Path(path),
+            "description": description,
+            "frontmatter": frontmatter,
         }
 
     def inject_message(
@@ -809,6 +824,134 @@ class TestDbPathHelper(unittest.TestCase):
                     resolve_active_db_path(hermes_home=owner_home),
                     (external_data / "sub" / "waltz.db").resolve(),
                 )
+
+    def test_register_calls_register_skill_when_available(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = register(ctx)
+            try:
+                self.assertIn("operator", ctx.skills)
+                skill_entry = ctx.skills["operator"]
+                self.assertTrue(skill_entry["path"].is_file())
+                self.assertEqual(skill_entry["path"].name, "SKILL.md")
+                self.assertTrue(skill_entry["description"])
+            finally:
+                runtime.close()
+
+    def test_runtime_passes_source_configs_and_consumes_pending_manual_wake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 14, 17, 0, 0, tzinfo=UTC))  # 02:00 JST
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            built_configs: list[tuple[str, dict[str, Any]]] = []
+            items_by_source: dict[str, list[InboxItem]] = {"gmail": [], "weather": []}
+
+            class RecordingSource:
+                def __init__(self, name: str) -> None:
+                    self.name = name
+
+                def poll(self) -> tuple[list[InboxItem], str | None]:
+                    return list(items_by_source.get(self.name, [])), None
+
+            registry = SourceRegistry(register_builtins=False)
+
+            def _make_factory(src_name: str) -> Callable[..., Any]:
+                def _factory(
+                    cfg: dict[str, Any],
+                    connector: ConnectorPort | None,
+                    src_clock: Any,
+                ) -> RecordingSource:
+                    del connector, src_clock
+                    built_configs.append((src_name, dict(cfg)))
+                    return RecordingSource(src_name)
+
+                return _factory
+
+            registry.register("gmail", _make_factory("gmail"))
+            registry.register("weather", _make_factory("weather"))
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            try:
+                runtime.store.upsert_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="telegram:dm:1",
+                        sources=("gmail", "weather"),
+                        poll_interval_sec=600,
+                        timezone="Asia/Tokyo",
+                        settings={
+                            "source_configs": {
+                                "gmail": {"query": "from:boss@acme.com", "max_results": 5},
+                                "weather": {
+                                    "latitude": 37.5665,
+                                    "longitude": 126.978,
+                                    "label": "Seoul",
+                                },
+                            },
+                            "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00"},
+                            "triage_enabled": False,
+                            "custom_instructions": "Be concise.",
+                        },
+                    ),
+                    "2026-12-14T16:00:00+00:00",
+                )
+                runtime.store.mark_seeded("personal", "2026-12-14T16:00:00+00:00")
+
+                # During quiet hours (02:00 JST), normal tick does not poll.
+                self.assertEqual(runtime.run_scheduler_tick_sync(), [])
+
+                # Queue a manual wake and add a new item -> tick consumes flag and delivers!
+                items_by_source["gmail"] = [
+                    InboxItem(
+                        source="gmail",
+                        item_id="msg-manual",
+                        kind="email",
+                        snapshot_hash=compute_snapshot_hash({"id": "msg-manual"}),
+                        metadata={"subject": "Manual check"},
+                    )
+                ]
+                self.assertTrue(runtime.store.request_manual_wake("personal"))
+                results = runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0].trigger, "manual")
+                self.assertEqual(results[0].decision, "DELIVERED")
+                self.assertFalse(runtime.store.consume_manual_wake("personal"))
+
+                # Verify source_configs were passed to SourceRegistry.
+                self.assertIn(
+                    ("gmail", {"query": "from:boss@acme.com", "max_results": 5}),
+                    built_configs,
+                )
+                self.assertIn(
+                    ("weather", {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"}),
+                    built_configs,
+                )
+
+                # Updating source_configs in SQLite triggers a refresh on next wake.
+                built_configs.clear()
+                runtime.store.upsert_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="telegram:dm:1",
+                        sources=("gmail", "weather"),
+                        poll_interval_sec=600,
+                        timezone="Asia/Tokyo",
+                        settings={
+                            "source_configs": {
+                                "gmail": {"query": "label:vip", "max_results": 20},
+                                "weather": {"latitude": 35.6762, "longitude": 139.6503},
+                            },
+                        },
+                    ),
+                    "2026-12-14T17:05:00+00:00",
+                )
+                runtime.handle_wake_now({"route_id": "personal"})
+                self.assertIn(("gmail", {"query": "label:vip", "max_results": 20}), built_configs)
+                self.assertIn(
+                    ("weather", {"latitude": 35.6762, "longitude": 139.6503}),
+                    built_configs,
+                )
+            finally:
+                runtime.close()
 
 
 if __name__ == "__main__":

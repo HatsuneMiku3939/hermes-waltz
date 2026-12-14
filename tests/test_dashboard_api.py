@@ -102,6 +102,16 @@ class TestWaltzDashboardService(unittest.TestCase):
             route_entry["source_errors"],
             [{"source": "gmail", "error": "timeout"}],
         )
+        self.assertEqual(
+            route_entry["route"]["settings"],
+            {
+                "source_configs": {},
+                "quiet_hours": {"enabled": False, "start": "23:00", "end": "07:00"},
+                "triage_enabled": True,
+                "custom_instructions": "",
+            },
+        )
+        self.assertFalse(route_entry["route"]["pending_manual_wake"])
 
     def test_update_route_happy_path_preserves_session_and_seed_metadata(self) -> None:
         _seed_sample_db(self.db_path)
@@ -276,6 +286,86 @@ class TestWaltzDashboardRouter(unittest.TestCase):
 
         delete_again = self.client.delete("/api/plugins/hermes-waltz/routes/personal")
         self.assertEqual(delete_again.status_code, 404)
+
+    def test_fastapi_rich_settings_wake_and_skills(self) -> None:
+        # PUT rich settings
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "sources": ["gmail", "googlecalendar", "weather"],
+                "source_configs": {
+                    "gmail": {"query": "is:unread label:important", "max_results": 15},
+                    "googlecalendar": {
+                        "calendar_id": "work@acme.com",
+                        "lookahead_hours": 48,
+                        "max_results": 25,
+                    },
+                    "weather": {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"},
+                },
+                "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
+                "triage_enabled": False,
+                "custom_instructions": "Prioritize flight alerts.",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        settings = resp.json()["route"]["settings"]
+        self.assertEqual(
+            settings["source_configs"]["gmail"],
+            {"query": "is:unread label:important", "max_results": 15},
+        )
+        self.assertEqual(
+            settings["source_configs"]["googlecalendar"],
+            {"calendar_id": "work@acme.com", "lookahead_hours": 48, "max_results": 25},
+        )
+        self.assertEqual(
+            settings["source_configs"]["weather"],
+            {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"},
+        )
+        self.assertEqual(
+            settings["quiet_hours"],
+            {"enabled": True, "start": "22:30", "end": "06:30"},
+        )
+        self.assertFalse(settings["triage_enabled"])
+        self.assertEqual(settings["custom_instructions"], "Prioritize flight alerts.")
+
+        # Validation errors on rich settings
+        bad_payloads = [
+            {"quiet_hours": {"enabled": True, "start": "25:00", "end": "07:00"}},
+            {"quiet_hours": {"enabled": True, "start": "23:00", "end": "7:00"}},
+            {"triage_enabled": "yes"},
+            {"custom_instructions": "x" * 2001},
+            {"source_configs": {"gmail": {"max_results": 0}}},
+            {"source_configs": {"gmail": {"max_results": 500}}},
+            {"source_configs": {"googlecalendar": {"lookahead_hours": 0}}},
+            {"source_configs": {"googlecalendar": {"lookahead_hours": 1000}}},
+            {"source_configs": {"weather": {"latitude": 91.0}}},
+            {"source_configs": {"weather": {"longitude": -181.0}}},
+            {"source_configs": {"unknown_src": {"foo": "bar"}}},
+        ]
+        for payload in bad_payloads:
+            bad_resp = self.client.put(
+                "/api/plugins/hermes-waltz/routes/personal",
+                json=payload,
+            )
+            self.assertEqual(bad_resp.status_code, 400, f"Expected 400 for {payload!r}")
+
+        # POST /routes/{route_id}/wake
+        wake_resp = self.client.post("/api/plugins/hermes-waltz/routes/personal/wake")
+        self.assertEqual(wake_resp.status_code, 200)
+        self.assertEqual(wake_resp.json(), {"ok": True, "queued": True})
+
+        overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
+        self.assertTrue(overview["routes"][0]["route"]["pending_manual_wake"])
+
+        missing_wake = self.client.post("/api/plugins/hermes-waltz/routes/missing/wake")
+        self.assertEqual(missing_wake.status_code, 404)
+
+        # GET /skills
+        skills_resp = self.client.get("/api/plugins/hermes-waltz/skills")
+        self.assertEqual(skills_resp.status_code, 200)
+        skills_data = skills_resp.json()
+        self.assertIn("Hermes Waltz Operator Skill", skills_data["skill_md"])
+        self.assertTrue(len(skills_data["operator_md"]) > 0)
 
 
 if __name__ == "__main__":

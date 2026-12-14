@@ -30,6 +30,62 @@ class InboxItem:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+DEFAULT_QUIET_HOURS_START = "23:00"
+DEFAULT_QUIET_HOURS_END = "07:00"
+MAX_CUSTOM_INSTRUCTIONS_LEN = 2000
+
+
+def default_route_settings() -> dict[str, Any]:
+    """Return a fresh normalized default settings dict for a route."""
+    return {
+        "source_configs": {},
+        "quiet_hours": {
+            "enabled": False,
+            "start": DEFAULT_QUIET_HOURS_START,
+            "end": DEFAULT_QUIET_HOURS_END,
+        },
+        "triage_enabled": True,
+        "custom_instructions": "",
+    }
+
+
+def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize a raw route settings mapping with canonical defaults."""
+    defaults = default_route_settings()
+    if not isinstance(raw, dict):
+        return defaults
+
+    raw_source_configs = raw.get("source_configs")
+    source_configs: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_source_configs, dict):
+        for src_name, cfg in raw_source_configs.items():
+            if isinstance(src_name, str) and src_name.strip() and isinstance(cfg, dict):
+                source_configs[src_name.strip().lower()] = dict(cfg)
+
+    raw_quiet = raw.get("quiet_hours")
+    quiet_hours = dict(defaults["quiet_hours"])
+    if isinstance(raw_quiet, dict):
+        if isinstance(raw_quiet.get("enabled"), bool):
+            quiet_hours["enabled"] = raw_quiet["enabled"]
+        if isinstance(raw_quiet.get("start"), str) and raw_quiet["start"].strip():
+            quiet_hours["start"] = raw_quiet["start"].strip()
+        if isinstance(raw_quiet.get("end"), str) and raw_quiet["end"].strip():
+            quiet_hours["end"] = raw_quiet["end"].strip()
+
+    raw_triage = raw.get("triage_enabled")
+    triage_enabled = raw_triage if isinstance(raw_triage, bool) else True
+
+    raw_instructions = raw.get("custom_instructions")
+    custom_instructions = raw_instructions if isinstance(raw_instructions, str) else ""
+
+    return {
+        "source_configs": source_configs,
+        "quiet_hours": quiet_hours,
+        "triage_enabled": triage_enabled,
+        "custom_instructions": custom_instructions,
+    }
+
+
 @dataclass(frozen=True)
 class RouteConfig:
     """Configuration binding a set of Inbox sources to one Outbox session."""
@@ -40,10 +96,12 @@ class RouteConfig:
     poll_interval_sec: int = 600
     daily_brief_time: str | None = None
     timezone: str = "UTC"
+    settings: dict[str, Any] = field(default_factory=default_route_settings)
 
     def __post_init__(self) -> None:
         if not isinstance(self.sources, tuple):
             object.__setattr__(self, "sources", tuple(self.sources))
+        object.__setattr__(self, "settings", normalize_route_settings(self.settings))
 
 
 @dataclass(frozen=True)

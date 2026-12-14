@@ -256,8 +256,9 @@ class WaltzKernel:
                     source_errors=tuple(source_errors),
                 )
 
+            triage_enabled = bool(route.settings.get("triage_enabled", True))
             triage_decision: TriageDecision | None = None
-            bypass_filter = effective_force_brief or bool(due_timers)
+            bypass_filter = effective_force_brief or bool(due_timers) or not triage_enabled
             if not bypass_filter and self._filter_port is not None:
                 context_summary = self._build_triage_context(route, trigger, changed_items)
                 try:
@@ -450,10 +451,14 @@ class WaltzKernel:
         changed_items: list[InboxItem],
     ) -> str:
         sources = sorted({item.source for item in changed_items})
-        return (
+        base = (
             f"route={route.route_id} trigger={trigger} "
             f"changed_items={len(changed_items)} sources={','.join(sources)}"
         )
+        custom_instructions = str(route.settings.get("custom_instructions", "") or "").strip()
+        if custom_instructions:
+            return f"{base}\ncustom_instructions: {custom_instructions}"
+        return base
 
     @staticmethod
     def _compute_digest_hash(
@@ -498,6 +503,10 @@ class WaltzKernel:
                 f"triage: urgency={triage_decision.urgency} "
                 f"reason={triage_decision.reason} hint={triage_decision.brief_hint}"
             )
+
+        custom_instructions = str(route.settings.get("custom_instructions", "") or "").strip()
+        if custom_instructions:
+            lines.append(f"custom_instructions: {custom_instructions}")
 
         if due_timers:
             lines.append("due_timers:")

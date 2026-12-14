@@ -16,7 +16,12 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 from waltz.hermes_adapter.db_path import resolve_active_db_path  # noqa: E402
-from waltz.kernel.models import RouteConfig, TimerRecord  # noqa: E402
+from waltz.kernel.models import (  # noqa: E402
+    MAX_CUSTOM_INSTRUCTIONS_LEN,
+    RouteConfig,
+    TimerRecord,
+    normalize_route_settings,
+)
 from waltz.kernel.store import (  # noqa: E402
     WaltzStore,
     format_utc_timestamp,
@@ -25,6 +30,10 @@ from waltz.kernel.store import (  # noqa: E402
 from waltz.sources.registry import SourceRegistry  # noqa: E402
 
 _HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
+_MAX_RESULTS_MIN = 1
+_MAX_RESULTS_MAX = 100
+_LOOKAHEAD_HOURS_MIN = 1
+_LOOKAHEAD_HOURS_MAX = 720
 
 
 def _timer_to_dict(timer: TimerRecord) -> dict[str, Any]:
@@ -68,22 +77,28 @@ def _validate_poll_interval(raw_poll: Any) -> int:
     return raw_poll
 
 
+def _validate_hhmm(raw_time: Any, field_name: str) -> str:
+    if not isinstance(raw_time, str):
+        raise ValueError(f"'{field_name}' must be a string in HH:MM format.")
+    stripped = raw_time.strip()
+    match = _HHMM_RE.fullmatch(stripped)
+    if match is None:
+        raise ValueError(f"Invalid HH:MM {field_name}: {raw_time!r}")
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Out-of-range HH:MM {field_name}: {raw_time!r}")
+    return f"{hour:02d}:{minute:02d}"
+
+
 def _validate_daily_brief_time(raw_time: Any) -> str | None:
     if raw_time is None:
         return None
     if not isinstance(raw_time, str):
         raise ValueError("'daily_brief_time' must be a string in HH:MM format or null.")
-    stripped = raw_time.strip()
-    if not stripped:
+    if not raw_time.strip():
         return None
-    match = _HHMM_RE.fullmatch(stripped)
-    if match is None:
-        raise ValueError(f"Invalid HH:MM daily_brief_time: {raw_time!r}")
-    hour = int(match.group(1))
-    minute = int(match.group(2))
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        raise ValueError(f"Out-of-range HH:MM daily_brief_time: {raw_time!r}")
-    return f"{hour:02d}:{minute:02d}"
+    return _validate_hhmm(raw_time, "daily_brief_time")
 
 
 def _validate_timezone(raw_tz: Any) -> str:
@@ -97,6 +112,142 @@ def _validate_timezone(raw_tz: Any) -> str:
     return tz_name
 
 
+def _validate_int_bounds(raw: Any, field_name: str, *, minimum: int, maximum: int) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"'{field_name}' must be an integer between {minimum} and {maximum}.")
+    if raw < minimum or raw > maximum:
+        raise ValueError(f"'{field_name}' must be between {minimum} and {maximum}.")
+    return raw
+
+
+def _validate_float_bounds(raw: Any, field_name: str, *, minimum: float, maximum: float) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"'{field_name}' must be a number between {minimum} and {maximum}.")
+    value = float(raw)
+    if math.isnan(value) or math.isinf(value) or value < minimum or value > maximum:
+        raise ValueError(f"'{field_name}' must be between {minimum} and {maximum}.")
+    return value
+
+
+def _validate_quiet_hours(raw_quiet: Any, existing: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw_quiet, dict):
+        raise ValueError("'quiet_hours' must be a JSON object.")
+    enabled = existing.get("enabled", False)
+    if "enabled" in raw_quiet:
+        if not isinstance(raw_quiet["enabled"], bool):
+            raise ValueError("'quiet_hours.enabled' must be a boolean.")
+        enabled = raw_quiet["enabled"]
+
+    start = str(existing.get("start", "23:00"))
+    if "start" in raw_quiet:
+        start = _validate_hhmm(raw_quiet["start"], "quiet_hours.start")
+
+    end = str(existing.get("end", "07:00"))
+    if "end" in raw_quiet:
+        end = _validate_hhmm(raw_quiet["end"], "quiet_hours.end")
+
+    return {"enabled": enabled, "start": start, "end": end}
+
+
+def _validate_triage_enabled(raw_triage: Any) -> bool:
+    if not isinstance(raw_triage, bool):
+        raise ValueError("'triage_enabled' must be a boolean.")
+    return raw_triage
+
+
+def _validate_custom_instructions(raw_instructions: Any) -> str:
+    if raw_instructions is None:
+        return ""
+    if not isinstance(raw_instructions, str):
+        raise ValueError("'custom_instructions' must be a string.")
+    if len(raw_instructions) > MAX_CUSTOM_INSTRUCTIONS_LEN:
+        raise ValueError(
+            f"'custom_instructions' must be at most {MAX_CUSTOM_INSTRUCTIONS_LEN} characters."
+        )
+    return raw_instructions
+
+
+def _validate_source_configs(
+    raw_configs: Any,
+    available_types: tuple[str, ...],
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw_configs, dict):
+        raise ValueError("'source_configs' must be a JSON object.")
+    allowed = set(available_types)
+    validated: dict[str, dict[str, Any]] = {}
+
+    for raw_name, raw_cfg in raw_configs.items():
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("Each key in 'source_configs' must be a non-empty source name.")
+        source_name = raw_name.strip().lower()
+        if source_name not in allowed:
+            available = ", ".join(available_types)
+            raise ValueError(
+                f"Unknown source type in 'source_configs': {source_name!r}. Available: {available}"
+            )
+        if not isinstance(raw_cfg, dict):
+            raise ValueError(f"'source_configs.{source_name}' must be a JSON object.")
+
+        cleaned: dict[str, Any] = dict(raw_cfg)
+        if source_name == "gmail":
+            if "query" in cleaned:
+                raw_query = cleaned["query"]
+                if raw_query is not None and not isinstance(raw_query, str):
+                    raise ValueError("'source_configs.gmail.query' must be a string or null.")
+            if "max_results" in cleaned:
+                cleaned["max_results"] = _validate_int_bounds(
+                    cleaned["max_results"],
+                    "source_configs.gmail.max_results",
+                    minimum=_MAX_RESULTS_MIN,
+                    maximum=_MAX_RESULTS_MAX,
+                )
+        elif source_name == "googlecalendar":
+            if "calendar_id" in cleaned:
+                raw_cal = cleaned["calendar_id"]
+                if not isinstance(raw_cal, str) or not raw_cal.strip():
+                    raise ValueError(
+                        "'source_configs.googlecalendar.calendar_id' must be a non-empty string."
+                    )
+                cleaned["calendar_id"] = raw_cal.strip()
+            if "lookahead_hours" in cleaned:
+                cleaned["lookahead_hours"] = _validate_int_bounds(
+                    cleaned["lookahead_hours"],
+                    "source_configs.googlecalendar.lookahead_hours",
+                    minimum=_LOOKAHEAD_HOURS_MIN,
+                    maximum=_LOOKAHEAD_HOURS_MAX,
+                )
+            if "max_results" in cleaned:
+                cleaned["max_results"] = _validate_int_bounds(
+                    cleaned["max_results"],
+                    "source_configs.googlecalendar.max_results",
+                    minimum=_MAX_RESULTS_MIN,
+                    maximum=_MAX_RESULTS_MAX,
+                )
+        elif source_name == "weather":
+            if "latitude" in cleaned:
+                cleaned["latitude"] = _validate_float_bounds(
+                    cleaned["latitude"],
+                    "source_configs.weather.latitude",
+                    minimum=-90.0,
+                    maximum=90.0,
+                )
+            if "longitude" in cleaned:
+                cleaned["longitude"] = _validate_float_bounds(
+                    cleaned["longitude"],
+                    "source_configs.weather.longitude",
+                    minimum=-180.0,
+                    maximum=180.0,
+                )
+            if "label" in cleaned:
+                raw_label = cleaned["label"]
+                if raw_label is not None and not isinstance(raw_label, str):
+                    raise ValueError("'source_configs.weather.label' must be a string or null.")
+
+        validated[source_name] = cleaned
+
+    return validated
+
+
 class WaltzDashboardService:
     """Pure-Python service backing the Hermes Waltz Dashboard API."""
 
@@ -107,11 +258,15 @@ class WaltzDashboardService:
         db_path_resolver: Callable[[], Path | None] | None = None,
         source_registry: SourceRegistry | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        skills_dir: Path | str | None = None,
     ) -> None:
         self._explicit_db_path = Path(db_path) if db_path is not None else None
         self._db_path_resolver = db_path_resolver or resolve_active_db_path
         self._registry = source_registry or SourceRegistry()
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
+        self._skills_dir = (
+            Path(skills_dir) if skills_dir is not None else PLUGIN_DIR / "skills" / "hermes-waltz"
+        )
 
     def _resolve_db_path(self) -> Path | None:
         if self._explicit_db_path is not None:
@@ -181,6 +336,39 @@ class WaltzDashboardService:
                 _validate_timezone(body["timezone"]) if "timezone" in body else existing.timezone
             )
 
+            existing_settings = normalize_route_settings(existing.settings)
+            nested_settings = body.get("settings")
+            if nested_settings is not None and not isinstance(nested_settings, dict):
+                raise ValueError("'settings' must be a JSON object.")
+
+            merged_input: dict[str, Any] = {}
+            if isinstance(nested_settings, dict):
+                merged_input.update(nested_settings)
+            for key in ("source_configs", "quiet_hours", "triage_enabled", "custom_instructions"):
+                if key in body:
+                    merged_input[key] = body[key]
+
+            source_configs = (
+                _validate_source_configs(merged_input["source_configs"], available_types)
+                if "source_configs" in merged_input
+                else existing_settings["source_configs"]
+            )
+            quiet_hours = (
+                _validate_quiet_hours(merged_input["quiet_hours"], existing_settings["quiet_hours"])
+                if "quiet_hours" in merged_input
+                else existing_settings["quiet_hours"]
+            )
+            triage_enabled = (
+                _validate_triage_enabled(merged_input["triage_enabled"])
+                if "triage_enabled" in merged_input
+                else existing_settings["triage_enabled"]
+            )
+            custom_instructions = (
+                _validate_custom_instructions(merged_input["custom_instructions"])
+                if "custom_instructions" in merged_input
+                else existing_settings["custom_instructions"]
+            )
+
             updated = RouteConfig(
                 route_id=existing.route_id,
                 session_key=existing.session_key,
@@ -188,11 +376,41 @@ class WaltzDashboardService:
                 poll_interval_sec=poll_interval_sec,
                 daily_brief_time=daily_brief_time,
                 timezone=timezone,
+                settings={
+                    "source_configs": source_configs,
+                    "quiet_hours": quiet_hours,
+                    "triage_enabled": triage_enabled,
+                    "custom_instructions": custom_instructions,
+                },
             )
             store.upsert_route(updated, self._now_iso())
             route_meta = store.get_route_meta(route_id)
 
         return {"ok": True, "route": route_meta}
+
+    def request_wake(self, route_id: str) -> dict[str, Any]:
+        """Queue a durable manual wake for an existing route."""
+        path = self._resolve_db_path()
+        if path is None or not path.is_file():
+            raise LookupError(f"Unknown route: {route_id}")
+
+        with WaltzStore(path) as store:
+            queued = store.request_manual_wake(route_id)
+
+        if not queued:
+            raise LookupError(f"Unknown route: {route_id}")
+        return {"ok": True, "queued": True}
+
+    def get_skills(self) -> dict[str, str]:
+        """Return read-only bundled SKILL.md and OPERATOR.md contents."""
+        skill_path = self._skills_dir / "SKILL.md"
+        operator_path = self._skills_dir / "OPERATOR.md"
+        return {
+            "skill_md": skill_path.read_text(encoding="utf-8") if skill_path.is_file() else "",
+            "operator_md": (
+                operator_path.read_text(encoding="utf-8") if operator_path.is_file() else ""
+            ),
+        }
 
     def delete_route(self, route_id: str) -> dict[str, Any]:
         """Delete a route and all of its state, raising LookupError if not found."""
@@ -320,6 +538,17 @@ def create_router(service: WaltzDashboardService | None = None) -> Any:
             return svc.delete_route(route_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.post("/routes/{route_id}/wake")
+    def post_wake(route_id: str) -> dict[str, Any]:
+        try:
+            return svc.request_wake(route_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.get("/skills")
+    def get_skills() -> dict[str, str]:
+        return svc.get_skills()
 
     @api_router.post("/routes/{route_id}/timers")
     def post_timer(
