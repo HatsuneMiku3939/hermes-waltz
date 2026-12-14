@@ -138,6 +138,7 @@ class TestWaltzDashboardService(unittest.TestCase):
             route_entry["route"]["settings"],
             {
                 "source_configs": {},
+                "custom_sources": [],
                 "quiet_hours": {"enabled": False, "start": "23:00", "end": "07:00"},
                 "triage_enabled": True,
                 "custom_instructions": "",
@@ -447,6 +448,88 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         skills_data = skills_resp.json()
         self.assertIn("Hermes Waltz Operator Skill", skills_data["skill_md"])
         self.assertTrue(len(skills_data["operator_md"]) > 0)
+
+    def test_fastapi_extra_params_and_custom_sources(self) -> None:
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "source_configs": {
+                    "gmail": {
+                        "query": "is:unread",
+                        "extra_params": {"include_spam_trash": False},
+                    },
+                    "googlecalendar": {
+                        "single_events": True,
+                        "order_by": "startTime",
+                        "extra_params": {"showDeleted": False},
+                    },
+                },
+                "custom_sources": [
+                    {
+                        "name": "linear-issues",
+                        "tool": "connectors__linear__LIST_ISSUES",
+                        "params": {"team": "ENG"},
+                        "items_path": "data.issues",
+                        "id_field": "id",
+                        "title_field": "title",
+                        "timestamp_field": "updatedAt",
+                        "snippet_field": "description",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        settings = resp.json()["route"]["settings"]
+        self.assertEqual(
+            settings["source_configs"]["gmail"]["extra_params"],
+            {"include_spam_trash": False},
+        )
+        self.assertTrue(settings["source_configs"]["googlecalendar"]["single_events"])
+        self.assertEqual(settings["source_configs"]["googlecalendar"]["order_by"], "startTime")
+        self.assertEqual(
+            settings["source_configs"]["googlecalendar"]["extra_params"],
+            {"showDeleted": False},
+        )
+        self.assertEqual(len(settings["custom_sources"]), 1)
+        self.assertEqual(settings["custom_sources"][0]["name"], "linear-issues")
+        self.assertEqual(
+            settings["custom_sources"][0]["tool"],
+            "connectors__linear__LIST_ISSUES",
+        )
+
+        # Reject write tool in custom_sources with HTTP 400
+        bad_write = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "custom_sources": [
+                    {
+                        "name": "send-mail",
+                        "tool": "connectors__gmail__SEND_EMAIL",
+                        "params": {},
+                    }
+                ]
+            },
+        )
+        self.assertEqual(bad_write.status_code, 400)
+
+        # Reject duplicate custom_sources names with HTTP 400
+        bad_dup = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "custom_sources": [
+                    {"name": "gh", "tool": "connectors__github__LIST_ISSUES"},
+                    {"name": "GH", "tool": "connectors__github__SEARCH_ISSUES"},
+                ]
+            },
+        )
+        self.assertEqual(bad_dup.status_code, 400)
+
+        # Reject non-dict extra_params with HTTP 400
+        bad_extra = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"source_configs": {"gmail": {"extra_params": "not-a-dict"}}},
+        )
+        self.assertEqual(bad_extra.status_code, 400)
 
     def test_fastapi_get_run_detail_200_and_404(self) -> None:
         overview = self.client.get("/api/plugins/hermes-waltz/overview").json()

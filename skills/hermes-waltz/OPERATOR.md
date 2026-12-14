@@ -4,7 +4,7 @@ This document defines the canonical tool contract, onboarding flow, multi-route 
 
 ## Canonical Tool Schemas
 
-All four tools are registered under toolset `waltz` and return JSON strings.
+All five tools are registered under toolset `waltz` and return JSON strings.
 
 ### `waltz_bind`
 
@@ -63,6 +63,52 @@ Triggers an immediate manual wake cycle for a bound route. Set `force_brief: tru
 ```
 
 Returns the `WakeResult` fields (`decision`, `changed_events`, `due_timers`, `delivered`, `digest_hash`, `source_errors`, and optional `triage_decision`).
+
+### `waltz_configure`
+
+Updates any setting on an existing bound route directly from chat, persists to SQLite, and refreshes live source adapters immediately without restarting. `source_configs` is deep-merged per source so updating one field (for example Gmail `query`) preserves existing fields (such as `max_results`).
+
+```json
+{
+  "route_id": "personal",
+  "sources": ["googlecalendar", "gmail"],
+  "poll_interval_sec": 300,
+  "daily_brief_time": "08:30",
+  "timezone": "Asia/Seoul",
+  "source_configs": {
+    "gmail": {
+      "query": "in:inbox is:unread label:important",
+      "max_results": 15,
+      "extra_params": { "include_spam_trash": false }
+    },
+    "googlecalendar": {
+      "lookahead_hours": 48,
+      "single_events": true,
+      "order_by": "startTime",
+      "extra_params": { "showDeleted": false }
+    }
+  },
+  "custom_sources": [
+    {
+      "name": "github-issues",
+      "tool": "connectors__github__LIST_ISSUES",
+      "params": { "owner": "acme", "repo": "app", "state": "open" },
+      "items_path": "data.items",
+      "id_field": "id",
+      "title_field": "title",
+      "timestamp_field": "updated_at",
+      "snippet_field": "body"
+    }
+  ],
+  "quiet_hours": { "enabled": true, "start": "23:00", "end": "07:00" },
+  "triage_enabled": true,
+  "custom_instructions": "Prioritize flight alerts and urgent work emails."
+}
+```
+
+Only `route_id` is required; omit any field you do not want to change. `custom_sources` strictly enforces Level 1 read-only connector tools (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, etc.) and rejects any write/mutation tool at save time.
+
+Returns `{ "ok": true, "route": { ... } }` or `{ "ok": false, "error": "...", "message": "..." }`.
 
 ## One-Time Onboarding Flow (`waltz_bind`)
 

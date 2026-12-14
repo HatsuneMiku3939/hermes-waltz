@@ -13,11 +13,14 @@ from waltz.sources import (
     GMAIL_FETCH_EMAILS_TOOL,
     GOOGLECALENDAR_EVENTS_LIST_TOOL,
     READONLY_CONNECTOR_ALLOWLIST,
+    GenericConnectorSource,
     GmailSource,
     GoogleCalendarSource,
     OpenMeteoWeatherSource,
     SourceRegistry,
+    enforce_generic_readonly,
     enforce_readonly_allowlist,
+    is_readonly_connector_tool,
     normalize_connector_tool_name,
 )
 
@@ -94,6 +97,42 @@ class TestConnectorPortHelpers(unittest.TestCase):
         assert denied_create is not None
         self.assertEqual(denied_create["error"]["code"], "POLICY_DENIED")
 
+    def test_generic_readonly_enforcement_allows_reads_and_blocks_writes(self) -> None:
+        allowed_tools = [
+            "connectors__github__LIST_ISSUES",
+            "connectors__linear__SEARCH_ISSUES",
+            "connectors__notion__GET_PAGE",
+            "connectors__gmail__FETCH_EMAILS",
+            "connectors__googlecalendar__EVENTS_LIST",
+            "connectors__slack__READ_MESSAGES",
+            "connectors__jira__QUERY_ISSUES",
+        ]
+        for tool in allowed_tools:
+            self.assertTrue(is_readonly_connector_tool(tool), f"Expected readonly: {tool}")
+            self.assertIsNone(enforce_generic_readonly(tool))
+
+        blocked_tools = [
+            "connectors__gmail__SEND_EMAIL",
+            "connectors__github__DELETE_ISSUE",
+            "connectors__googlecalendar__CREATE_EVENT",
+            "connectors__linear__UPDATE_ISSUE",
+            "connectors__slack__POST_MESSAGE",
+            "connectors__jira__GET_AND_UPDATE_ISSUE",
+            "connectors__gmail__CREATE_DRAFT",
+            "connectors__github__MERGE_PULL_REQUEST",
+            "connectors__unknown__FOO_BAR",
+            "not_a_connector_tool",
+            "connectors__onlytwo",
+            "",
+        ]
+        for tool in blocked_tools:
+            self.assertFalse(is_readonly_connector_tool(tool), f"Expected blocked: {tool}")
+            denied = enforce_generic_readonly(tool)
+            self.assertIsNotNone(denied)
+            assert denied is not None
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["error"]["code"], "WRITE_TOOL_BLOCKED")
+
 
 class TestGoogleCalendarSource(unittest.TestCase):
     def test_stable_hashing_ignores_volatile_metadata(self) -> None:
@@ -167,6 +206,39 @@ class TestGoogleCalendarSource(unittest.TestCase):
         self.assertIsNotNone(err)
         assert err is not None
         self.assertIn("CONNECTION_REQUIRED", err)
+
+    def test_default_single_events_order_by_and_extra_params_override(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        ok_resp = {"response": {"successful": True, "data": {"items": []}}}
+
+        # Default singleEvents=True and orderBy="startTime"
+        conn_default = StubConnector(ok_resp)
+        _, err = GoogleCalendarSource(conn_default, clock=clock).poll()
+        self.assertIsNone(err)
+        default_args = conn_default.calls[0][1]
+        self.assertTrue(default_args["singleEvents"])
+        self.assertEqual(default_args["orderBy"], "startTime")
+
+        # single_events=False omits singleEvents and orderBy
+        conn_no_single = StubConnector(ok_resp)
+        _, err = GoogleCalendarSource(conn_no_single, clock=clock, single_events=False).poll()
+        self.assertIsNone(err)
+        no_single_args = conn_no_single.calls[0][1]
+        self.assertNotIn("singleEvents", no_single_args)
+        self.assertNotIn("orderBy", no_single_args)
+
+        # extra_params merges new keys and overrides existing ones
+        conn_extra = StubConnector(ok_resp)
+        _, err = GoogleCalendarSource(
+            conn_extra,
+            clock=clock,
+            extra_params={"showDeleted": True, "orderBy": "updated", "q": "standup"},
+        ).poll()
+        self.assertIsNone(err)
+        extra_args = conn_extra.calls[0][1]
+        self.assertTrue(extra_args["showDeleted"])
+        self.assertEqual(extra_args["orderBy"], "updated")
+        self.assertEqual(extra_args["q"], "standup")
 
     def test_handles_exception_cleanly(self) -> None:
         conn = StubConnector(error=RuntimeError("network down"))
@@ -275,6 +347,22 @@ class TestGmailSource(unittest.TestCase):
         ).poll()
         self.assertNotIn("query", conn_reg_none.calls[0][1])
 
+    def test_extra_params_merge_and_override(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        ok_resp = {"response": {"successful": True, "data": {"messages": []}}}
+        conn = StubConnector(ok_resp)
+        _, err = GmailSource(
+            conn,
+            clock=clock,
+            query="is:unread",
+            extra_params={"include_spam_trash": True, "max_results": 25},
+        ).poll()
+        self.assertIsNone(err)
+        args = conn.calls[0][1]
+        self.assertEqual(args["query"], "is:unread")
+        self.assertTrue(args["include_spam_trash"])
+        self.assertEqual(args["max_results"], 25)
+
     def test_error_isolation(self) -> None:
         conn_err = StubConnector(
             {"error": {"code": "PROVIDER_ERROR", "message": "profile not set up"}}
@@ -361,10 +449,116 @@ class TestOpenMeteoWeatherSource(unittest.TestCase):
         self.assertIn("INVALID_RESPONSE", err_bad)
 
 
+class TestGenericConnectorSource(unittest.TestCase):
+    def test_blocks_write_tools_before_calling_connector(self) -> None:
+        conn = StubConnector({"response": {"data": {"items": []}}})
+        for write_tool in (
+            "connectors__gmail__SEND_EMAIL",
+            "connectors__github__DELETE_ISSUE",
+            "connectors__linear__CREATE_ISSUE",
+            "connectors__notion__UPDATE_PAGE",
+        ):
+            src = GenericConnectorSource(conn, tool=write_tool, name="bad-src")
+            items, err = src.poll()
+            self.assertEqual(items, [])
+            self.assertIsNotNone(err)
+            assert err is not None
+            self.assertIn("WRITE_TOOL_BLOCKED", err)
+        self.assertEqual(conn.calls, [])
+
+    def test_dotted_items_path_and_stable_hashing(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        issue_v1 = {
+            "id": "ISS-42",
+            "title": "Fix login timeout",
+            "updated_at": "2026-12-14T08:00:00Z",
+            "state": "open",
+            "body": "B" * 300,
+            "volatile_etag": "etag-1",
+        }
+        issue_v1_volatile = {**issue_v1, "volatile_etag": "etag-2", "views": 99}
+        issue_v2 = {**issue_v1, "state": "closed"}
+
+        conn1 = StubConnector({"response": {"data": {"issues": [issue_v1]}}})
+        conn2 = StubConnector({"response": {"data": {"issues": [issue_v1_volatile]}}})
+        conn3 = StubConnector({"response": {"data": {"issues": [issue_v2]}}})
+
+        kwargs = {
+            "tool": "connectors__github__LIST_ISSUES",
+            "name": "github-issues",
+            "params": {"owner": "acme", "repo": "app"},
+            "items_path": "data.issues",
+            "id_field": "id",
+            "title_field": "title",
+            "timestamp_field": "updated_at",
+            "snippet_field": "body",
+            "clock": clock,
+        }
+        items1, err1 = GenericConnectorSource(conn1, **kwargs).poll()
+        items2, err2 = GenericConnectorSource(conn2, **kwargs).poll()
+        items3, err3 = GenericConnectorSource(conn3, **kwargs).poll()
+
+        self.assertIsNone(err1)
+        self.assertIsNone(err2)
+        self.assertIsNone(err3)
+        self.assertEqual(len(items1), 1)
+        self.assertEqual(items1[0].source, "github-issues")
+        self.assertEqual(items1[0].item_id, "ISS-42")
+        self.assertEqual(items1[0].metadata["title"], "Fix login timeout")
+        self.assertEqual(items1[0].metadata["timestamp"], "2026-12-14T08:00:00Z")
+        self.assertEqual(items1[0].metadata["status"], "open")
+        self.assertEqual(len(items1[0].metadata["snippet"]), 200)
+        self.assertEqual(items1[0].snapshot_hash, items2[0].snapshot_hash)
+        self.assertNotEqual(items1[0].snapshot_hash, items3[0].snapshot_hash)
+        self.assertEqual(conn1.calls[0][0], "connectors__github__LIST_ISSUES")
+        self.assertEqual(conn1.calls[0][1], {"owner": "acme", "repo": "app"})
+
+    def test_auto_discovers_common_items_key_and_title_fallbacks(self) -> None:
+        conn = StubConnector(
+            {
+                "response": {
+                    "successful": True,
+                    "data": {
+                        "results": [
+                            {
+                                "id": "rec-1",
+                                "name": "Roadmap Q1",
+                                "updatedAt": "2026-12-14T07:00:00Z",
+                            }
+                        ]
+                    },
+                }
+            }
+        )
+        src = GenericConnectorSource(
+            conn,
+            tool="connectors__notion__SEARCH_PAGES",
+            name="notion-pages",
+        )
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].item_id, "rec-1")
+        self.assertEqual(items[0].metadata["title"], "Roadmap Q1")
+        self.assertEqual(items[0].metadata["timestamp"], "2026-12-14T07:00:00Z")
+
+    def test_isolates_connector_exceptions(self) -> None:
+        conn = StubConnector(error=RuntimeError("boom"))
+        src = GenericConnectorSource(conn, tool="connectors__github__GET_NOTIFICATIONS", name="gh")
+        items, err = src.poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("RuntimeError", err)
+
+
 class TestSourceRegistry(unittest.TestCase):
     def test_empty_source_list_is_valid(self) -> None:
         registry = SourceRegistry()
-        self.assertEqual(registry.available_types(), ("gmail", "googlecalendar", "weather"))
+        self.assertEqual(
+            registry.available_types(),
+            ("connector", "gmail", "googlecalendar", "weather"),
+        )
         self.assertEqual(registry.build_many([]), [])
 
     def test_builds_builtin_sources_from_string_and_dict_specs(self) -> None:

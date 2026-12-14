@@ -9,6 +9,7 @@ provides_tools:
   - waltz_status
   - waltz_followup
   - waltz_wake_now
+  - waltz_configure
 requires_env: []
 skills:
   - skills/hermes-waltz

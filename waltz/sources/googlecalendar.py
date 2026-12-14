@@ -36,6 +36,9 @@ class GoogleCalendarSource:
         calendar_id: str = "primary",
         lookahead_hours: int = 24,
         max_results: int = 10,
+        single_events: bool = True,
+        order_by: str | None = "startTime",
+        extra_params: dict[str, Any] | None = None,
         *,
         name: str = "googlecalendar",
     ) -> None:
@@ -45,6 +48,9 @@ class GoogleCalendarSource:
         self._calendar_id = calendar_id
         self._lookahead_hours = lookahead_hours
         self._max_results = max_results
+        self._single_events = single_events
+        self._order_by = order_by
+        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
         """Poll upcoming calendar events and normalize into stable-hash InboxItems."""
@@ -60,6 +66,12 @@ class GoogleCalendarSource:
             "timeMax": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "maxResults": self._max_results,
         }
+        if self._single_events:
+            arguments["singleEvents"] = True
+            if self._order_by:
+                arguments["orderBy"] = self._order_by
+        if self._extra_params:
+            arguments.update(self._extra_params)
         call_id = f"{self.name}-events-list-{int(now_utc.timestamp())}"
 
         try:

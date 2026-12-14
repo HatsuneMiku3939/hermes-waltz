@@ -39,6 +39,7 @@ def default_route_settings() -> dict[str, Any]:
     """Return a fresh normalized default settings dict for a route."""
     return {
         "source_configs": {},
+        "custom_sources": [],
         "quiet_hours": {
             "enabled": False,
             "start": DEFAULT_QUIET_HOURS_START,
@@ -47,6 +48,35 @@ def default_route_settings() -> dict[str, Any]:
         "triage_enabled": True,
         "custom_instructions": "",
     }
+
+
+def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        tool = entry.get("tool")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(tool, str) or not tool.strip():
+            continue
+        params = entry.get("params")
+        normalized.append(
+            {
+                "name": name.strip(),
+                "tool": tool.strip(),
+                "params": dict(params) if isinstance(params, dict) else {},
+                "items_path": str(entry.get("items_path", "") or "").strip(),
+                "id_field": str(entry.get("id_field", "id") or "id").strip() or "id",
+                "title_field": str(entry.get("title_field", "title") or "title").strip() or "title",
+                "timestamp_field": str(entry.get("timestamp_field", "") or "").strip(),
+                "snippet_field": str(entry.get("snippet_field", "") or "").strip(),
+            }
+        )
+    return normalized
 
 
 def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -61,6 +91,8 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         for src_name, cfg in raw_source_configs.items():
             if isinstance(src_name, str) and src_name.strip() and isinstance(cfg, dict):
                 source_configs[src_name.strip().lower()] = dict(cfg)
+
+    custom_sources = _normalize_custom_sources(raw.get("custom_sources"))
 
     raw_quiet = raw.get("quiet_hours")
     quiet_hours = dict(defaults["quiet_hours"])
@@ -80,6 +112,7 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
 
     return {
         "source_configs": source_configs,
+        "custom_sources": custom_sources,
         "quiet_hours": quiet_hours,
         "triage_enabled": triage_enabled,
         "custom_instructions": custom_instructions,
