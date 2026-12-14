@@ -454,9 +454,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         run_id = run_summary["id"]
         self.assertTrue(run_summary["has_trace"])
 
-        detail_resp = self.client.get(
-            f"/api/plugins/hermes-waltz/routes/personal/runs/{run_id}"
-        )
+        detail_resp = self.client.get(f"/api/plugins/hermes-waltz/routes/personal/runs/{run_id}")
         self.assertEqual(detail_resp.status_code, 200)
         detail = detail_resp.json()
         self.assertEqual(detail["id"], run_id)
@@ -468,9 +466,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         missing_run = self.client.get("/api/plugins/hermes-waltz/routes/personal/runs/999999")
         self.assertEqual(missing_run.status_code, 404)
 
-        missing_route = self.client.get(
-            f"/api/plugins/hermes-waltz/routes/unknown/runs/{run_id}"
-        )
+        missing_route = self.client.get(f"/api/plugins/hermes-waltz/routes/unknown/runs/{run_id}")
         self.assertEqual(missing_route.status_code, 404)
 
     def test_fastapi_list_runs_pagination_and_errors(self) -> None:
