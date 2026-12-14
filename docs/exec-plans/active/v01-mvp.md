@@ -16,7 +16,7 @@ External write execution and interactive approval gates for Level 2–4 actions 
 - [x] (2026-12-14 10:05Z) Validated proactive multi-channel delivery and session continuity via official `PluginContext.inject_message` and ruled out `post_message` and `post_card` (Spike 002).
 - [x] (2026-12-14 10:15Z) Validated end-to-end SQLite deduplication, 1-shot follow-up timers, and quiet-by-default silence against live read-only Calendar and Gmail data (Spike 003).
 - [x] (2026-12-14 10:25Z) Initialized repository structure, canonical docs (`docs/prd/001-product.md`, `docs/design/001-architecture.md`), Ruff linter config, and GitHub Actions CI.
-- [ ] Milestone 1: Implement pure Python + SQLite Waltz Kernel (`waltz/kernel/`) and offline unit tests.
+- [x] (2026-12-14 11:24Z) Milestone 1: Implement pure Python + SQLite Waltz Kernel (`waltz/kernel/`) and offline unit tests.
 - [ ] Milestone 2: Implement customizable read-only Inbox sources (`waltz/sources/`) and the isolated `ConnectorAdapter`.
 - [ ] Milestone 3: Implement Hermes plugin adapter (`waltz/hermes_adapter/`, `plugin.yaml`, `__init__.py`), two-stage `TriageFilter`, and bundled operator skills (`skills/hermes-waltz/SKILL.md` and `OPERATOR.md`).
 - [ ] Milestone 4: Complete local end-to-end verification, `README.md` setup instructions, and full CI pass.

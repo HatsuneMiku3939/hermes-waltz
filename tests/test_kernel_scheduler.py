@@ -1,0 +1,161 @@
+"""Offline unit tests for waltz.kernel.scheduler."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import UTC, datetime, timedelta
+
+from waltz.kernel.models import RouteConfig
+from waltz.kernel.scheduler import ScheduledWake, WaltzScheduler
+from waltz.kernel.store import WaltzStore, format_utc_timestamp
+
+
+class FakeClock:
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def now_utc(self) -> datetime:
+        return self.current
+
+    def advance(self, **kwargs: int) -> datetime:
+        self.current = self.current + timedelta(**kwargs)
+        return self.current
+
+
+class TestWaltzScheduler(unittest.TestCase):
+    def test_periodic_poll_due_interval(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="sess-1",
+                    poll_interval_sec=600,
+                ),
+                format_utc_timestamp(clock.now_utc()),
+            )
+
+            # Never run or seeded -> poll is immediately due.
+            self.assertTrue(scheduler.is_poll_due("personal"))
+
+            # Record a seed run at 09:00:00 -> not due at 09:05:00.
+            store.mark_seeded("personal", format_utc_timestamp(clock.now_utc()))
+            store.record_run(
+                "personal",
+                trigger="seed",
+                started_at=format_utc_timestamp(clock.now_utc()),
+                finished_at=format_utc_timestamp(clock.now_utc()),
+                changed_events=0,
+                due_timers=0,
+                decision="SEEDED",
+                source_errors=[],
+            )
+            clock.advance(minutes=5)
+            self.assertFalse(scheduler.is_poll_due("personal"))
+
+            # At 09:10:00 (600s elapsed) -> poll is due.
+            clock.advance(minutes=5)
+            self.assertTrue(scheduler.is_poll_due("personal"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="personal", trigger="poll", force_brief=False)],
+            )
+
+    def test_daily_brief_respects_timezone_and_fires_once_per_local_day(self) -> None:
+        # 2026-12-14 22:30 UTC == 2026-12-15 07:30 Asia/Tokyo (+09:00).
+        clock = FakeClock(datetime(2026, 12, 14, 22, 30, 0, tzinfo=UTC))
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="sess-1",
+                    poll_interval_sec=600,
+                    daily_brief_time="08:00",
+                    timezone="Asia/Tokyo",
+                ),
+                format_utc_timestamp(clock.now_utc()),
+            )
+            store.mark_seeded("personal", format_utc_timestamp(clock.now_utc()))
+
+            # 07:30 JST -> not due yet.
+            self.assertFalse(scheduler.is_daily_brief_due("personal"))
+
+            # 08:00 JST (23:00 UTC) -> due for local date 2026-12-15.
+            clock.advance(minutes=30)
+            self.assertTrue(scheduler.is_daily_brief_due("personal"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="personal", trigger="daily_brief", force_brief=True)],
+            )
+
+            # Mark 2026-12-15 delivered -> must not fire again later the same local day.
+            store.update_last_daily_brief_date(
+                "personal",
+                "2026-12-15",
+                format_utc_timestamp(clock.now_utc()),
+            )
+            clock.advance(hours=2)
+            self.assertFalse(scheduler.is_daily_brief_due("personal"))
+
+            # Next day 08:00 JST (2026-12-15 23:00 UTC == 2026-12-16 08:00 JST) -> due again.
+            clock.advance(hours=22)
+            self.assertTrue(scheduler.is_daily_brief_due("personal"))
+
+    def test_followup_timer_priority_and_multi_route(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        now_iso = format_utc_timestamp(clock.now_utc())
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="sess-p",
+                    poll_interval_sec=3600,
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                ),
+                now_iso,
+            )
+            store.upsert_route(
+                RouteConfig(
+                    route_id="work",
+                    session_key="sess-w",
+                    poll_interval_sec=3600,
+                    daily_brief_time=None,
+                    timezone="UTC",
+                ),
+                now_iso,
+            )
+            store.mark_seeded("personal", now_iso)
+            store.mark_seeded("work", now_iso)
+
+            # Add due timer on work, future timer on personal.
+            store.add_timer(
+                route_id="work",
+                kind="followup",
+                due_at="2026-12-14T08:55:00+00:00",
+                title="Review PR",
+                created_at=now_iso,
+            )
+            store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T10:00:00+00:00",
+                title="Evening reminder",
+                created_at=now_iso,
+            )
+
+            wakes = scheduler.due_wakes()
+            self.assertEqual(
+                wakes,
+                [
+                    ScheduledWake(route_id="personal", trigger="daily_brief", force_brief=True),
+                    ScheduledWake(route_id="work", trigger="followup", force_brief=False),
+                ],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
