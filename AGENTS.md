@@ -9,7 +9,7 @@
 
 Track large refactors, multi-step features, and multi-stage verification work as ExecPlans.
 
-Before authoring or executing an ExecPlan, read and follow [`.agents/PLANS.md`](.agents/PLANS.md). Keep in-progress plans under `docs/exec-plans/active/`, and move them to `docs/exec-plans/completed/` once the work is merged and verified. Authoring a plan does not grant permission to commit, push, merge, or publish.
+Before authoring or executing an ExecPlan, read and follow [`.agents/PLANS.md`](.agents/PLANS.md). Avoid sequential numbering so parallel contributions do not collide: keep in-progress plans at `docs/exec-plans/active/<topic-slug>.md`, and move them to `docs/exec-plans/completed/YYYY-MM-<topic-slug>.md` once the work is merged and verified. Authoring a plan does not grant permission to commit, push, merge, or publish.
 
 Every ExecPlan must be self-contained so a contributor can resume without prior conversation context. Specify observable acceptance criteria, exact working directories and verification commands, and expected outputs, and always keep these required sections up to date:
 
