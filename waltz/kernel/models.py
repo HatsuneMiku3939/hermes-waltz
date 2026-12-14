@@ -34,7 +34,7 @@ DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
 DEFAULT_TRIAGE_MODE = "light"
 VALID_TRIAGE_MODES: tuple[str, ...] = ("light", "full")
-MAX_INSTRUCTIONS_LEN = 2000
+MAX_INSTRUCTIONS_LEN = 10_000
 MAX_WORKSPACE_DIR_LEN = 1024
 DEFAULT_BRIEF_INSTRUCTIONS = (
     "Summarize today's schedule in chronological order, highlight urgent unread emails "
