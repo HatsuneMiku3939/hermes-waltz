@@ -32,7 +32,10 @@ class InboxItem:
 
 DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
+DEFAULT_TRIAGE_MODE = "light"
+VALID_TRIAGE_MODES: tuple[str, ...] = ("light", "full")
 MAX_CUSTOM_INSTRUCTIONS_LEN = 2000
+MAX_WORKSPACE_DIR_LEN = 1024
 
 
 def default_route_settings() -> dict[str, Any]:
@@ -46,7 +49,9 @@ def default_route_settings() -> dict[str, Any]:
             "end": DEFAULT_QUIET_HOURS_END,
         },
         "triage_enabled": True,
+        "triage_mode": DEFAULT_TRIAGE_MODE,
         "custom_instructions": "",
+        "workspace_dir": "",
     }
 
 
@@ -107,15 +112,29 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw_triage = raw.get("triage_enabled")
     triage_enabled = raw_triage if isinstance(raw_triage, bool) else True
 
+    raw_triage_mode = raw.get("triage_mode")
+    if raw_triage_mode is None:
+        triage_mode = DEFAULT_TRIAGE_MODE
+    elif isinstance(raw_triage_mode, str) and raw_triage_mode.strip().lower() in VALID_TRIAGE_MODES:
+        triage_mode = raw_triage_mode.strip().lower()
+    else:
+        allowed = ", ".join(VALID_TRIAGE_MODES)
+        raise ValueError(f"Invalid 'triage_mode': {raw_triage_mode!r}. Must be one of: {allowed}.")
+
     raw_instructions = raw.get("custom_instructions")
     custom_instructions = raw_instructions if isinstance(raw_instructions, str) else ""
+
+    raw_workspace_dir = raw.get("workspace_dir")
+    workspace_dir = raw_workspace_dir.strip() if isinstance(raw_workspace_dir, str) else ""
 
     return {
         "source_configs": source_configs,
         "custom_sources": custom_sources,
         "quiet_hours": quiet_hours,
         "triage_enabled": triage_enabled,
+        "triage_mode": triage_mode,
         "custom_instructions": custom_instructions,
+        "workspace_dir": workspace_dir,
     }
 
 
@@ -154,12 +173,13 @@ class TimerRecord:
 
 @dataclass(frozen=True)
 class TriageDecision:
-    """Output of the lightweight triage filter for ordinary Inbox changes."""
+    """Output of the triage filter for ordinary Inbox changes."""
 
     should_notify: bool
     urgency: str = "normal"
     reason: str = ""
     brief_hint: str = ""
+    selected_item_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

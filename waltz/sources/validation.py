@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from waltz.kernel.models import (
     MAX_CUSTOM_INSTRUCTIONS_LEN,
+    MAX_WORKSPACE_DIR_LEN,
+    VALID_TRIAGE_MODES,
     RouteConfig,
     normalize_route_settings,
 )
@@ -142,6 +144,18 @@ def validate_triage_enabled(raw_triage: Any) -> bool:
     return raw_triage
 
 
+def validate_triage_mode(raw_mode: Any) -> str:
+    """Validate triage_mode ('light' or 'full')."""
+    if not isinstance(raw_mode, str) or not raw_mode.strip():
+        allowed = ", ".join(VALID_TRIAGE_MODES)
+        raise ValueError(f"'triage_mode' must be one of: {allowed}.")
+    normalized = raw_mode.strip().lower()
+    if normalized not in VALID_TRIAGE_MODES:
+        allowed = ", ".join(VALID_TRIAGE_MODES)
+        raise ValueError(f"Invalid 'triage_mode': {raw_mode!r}. Must be one of: {allowed}.")
+    return normalized
+
+
 def validate_custom_instructions(raw_instructions: Any) -> str:
     """Validate optional custom_instructions string."""
     if raw_instructions is None:
@@ -153,6 +167,18 @@ def validate_custom_instructions(raw_instructions: Any) -> str:
             f"'custom_instructions' must be at most {MAX_CUSTOM_INSTRUCTIONS_LEN} characters."
         )
     return raw_instructions
+
+
+def validate_workspace_dir(raw_workspace_dir: Any) -> str:
+    """Validate optional workspace_dir path string (trimmed, max 1024 chars)."""
+    if raw_workspace_dir is None:
+        return ""
+    if not isinstance(raw_workspace_dir, str):
+        raise ValueError("'workspace_dir' must be a string.")
+    trimmed = raw_workspace_dir.strip()
+    if len(trimmed) > MAX_WORKSPACE_DIR_LEN:
+        raise ValueError(f"'workspace_dir' must be at most {MAX_WORKSPACE_DIR_LEN} characters.")
+    return trimmed
 
 
 def validate_source_configs(
@@ -392,7 +418,9 @@ def apply_route_update(
         "custom_sources",
         "quiet_hours",
         "triage_enabled",
+        "triage_mode",
         "custom_instructions",
+        "workspace_dir",
     ):
         if key in body:
             merged_input[key] = body[key]
@@ -420,10 +448,20 @@ def apply_route_update(
         if "triage_enabled" in merged_input
         else existing_settings["triage_enabled"]
     )
+    triage_mode = (
+        validate_triage_mode(merged_input["triage_mode"])
+        if "triage_mode" in merged_input
+        else existing_settings["triage_mode"]
+    )
     custom_instructions = (
         validate_custom_instructions(merged_input["custom_instructions"])
         if "custom_instructions" in merged_input
         else existing_settings["custom_instructions"]
+    )
+    workspace_dir = (
+        validate_workspace_dir(merged_input["workspace_dir"])
+        if "workspace_dir" in merged_input
+        else existing_settings["workspace_dir"]
     )
 
     return RouteConfig(
@@ -438,6 +476,8 @@ def apply_route_update(
             "custom_sources": custom_sources,
             "quiet_hours": quiet_hours,
             "triage_enabled": triage_enabled,
+            "triage_mode": triage_mode,
             "custom_instructions": custom_instructions,
+            "workspace_dir": workspace_dir,
         },
     )

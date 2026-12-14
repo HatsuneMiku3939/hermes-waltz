@@ -858,6 +858,72 @@ class TestWaltzKernel(unittest.TestCase):
                 "Flight Gate Changed",
                 deliv_detail["trace"]["delivery"]["payload_preview"],
             )
+            self.assertEqual(deliv_detail["trace"]["triage"]["mode"], "light")
+
+    def test_triage_mode_forwarded_to_filter_and_recorded_in_trace(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        dlv = FakeDelivery(accept=True)
+        recorded_calls: list[tuple[str, str]] = []
+
+        class ModeAwareFilter:
+            def triage(
+                self,
+                route_id: str,
+                items: list[InboxItem],
+                context_summary: str,
+                *,
+                triage_mode: str = "light",
+                workspace_dir: str = "",
+            ) -> TriageDecision:
+                del route_id, context_summary
+                recorded_calls.append((triage_mode, workspace_dir))
+                return TriageDecision(
+                    should_notify=True,
+                    urgency="high",
+                    reason=f"triaged in {triage_mode} mode",
+                    selected_item_ids=(items[0].item_id,),
+                )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=ModeAwareFilter(),
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "triage_mode": "full",
+                        "workspace_dir": "/tmp/waltz-workspace",
+                    },
+                ),
+                seed=True,
+            )
+
+            src.items = [_make_item("gmail", "m-full", "v1", "Urgent calendar shift")]
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(recorded_calls, [("full", "/tmp/waltz-workspace")])
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(detail["trace"]["triage"]["mode"], "full")
+            self.assertEqual(detail["trace"]["triage"]["workspace_dir"], "/tmp/waltz-workspace")
+            self.assertEqual(detail["trace"]["triage"]["selected_item_ids"], ["m-full"])
+
+        with self.assertRaises(ValueError):
+            RouteConfig(
+                route_id="bad",
+                session_key="discord:1",
+                settings={"triage_mode": "invalid_mode"},
+            )
 
 
 if __name__ == "__main__":

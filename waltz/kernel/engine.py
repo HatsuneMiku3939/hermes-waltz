@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.models import (
+    DEFAULT_TRIAGE_MODE,
     InboxItem,
     RouteConfig,
     SourceError,
@@ -62,6 +64,31 @@ def _wrap_untrusted_item(item: InboxItem) -> str:
         default=str,
     )
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{_UNTRUSTED_CLOSE}"
+
+
+def _call_filter_triage(
+    filter_port: FilterPort,
+    route_id: str,
+    items: list[InboxItem],
+    context_summary: str,
+    *,
+    triage_mode: str,
+    workspace_dir: str = "",
+) -> TriageDecision:
+    """Invoke filter_port.triage, passing optional kwargs supported by the signature."""
+    kwargs: dict[str, Any] = {}
+    try:
+        sig = inspect.signature(filter_port.triage)
+        has_var_kw = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        )
+        if has_var_kw or "triage_mode" in sig.parameters:
+            kwargs["triage_mode"] = triage_mode
+        if has_var_kw or "workspace_dir" in sig.parameters:
+            kwargs["workspace_dir"] = workspace_dir
+    except (TypeError, ValueError):
+        pass
+    return filter_port.triage(route_id, items, context_summary, **kwargs)
 
 
 class WaltzKernel:
@@ -213,6 +240,21 @@ class WaltzKernel:
             )
             due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
 
+            triage_mode = str(
+                route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
+            )
+            workspace_dir = str(route.settings.get("workspace_dir") or "").strip()
+            triage_trace: dict[str, Any] = {
+                "ran": False,
+                "mode": triage_mode,
+                "skipped_reason": None,
+                "notify": None,
+                "urgency": None,
+                "reason": None,
+                "selected_item_ids": [],
+            }
+            if workspace_dir:
+                triage_trace["workspace_dir"] = workspace_dir
             trace: dict[str, Any] = {
                 "sources_polled": sources_polled,
                 "fetched_count": len(polled_items),
@@ -239,14 +281,7 @@ class WaltzKernel:
                     {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
                     for timer in due_timers
                 ],
-                "triage": {
-                    "ran": False,
-                    "skipped_reason": None,
-                    "notify": None,
-                    "urgency": None,
-                    "reason": None,
-                    "selected_item_ids": [],
-                },
+                "triage": triage_trace,
                 "delivery": {
                     "attempted": False,
                     "delivered": False,
@@ -326,21 +361,27 @@ class WaltzKernel:
             if not bypass_filter and self._filter_port is not None:
                 context_summary = self._build_triage_context(route, trigger, changed_items)
                 try:
-                    triage_decision = self._filter_port.triage(
+                    triage_decision = _call_filter_triage(
+                        self._filter_port,
                         route_id,
                         changed_items,
                         context_summary,
+                        triage_mode=triage_mode,
+                        workspace_dir=workspace_dir,
                     )
                 except Exception as exc:
                     finished_iso = format_utc_timestamp(self._now_utc())
                     trace["triage"] = {
                         "ran": True,
+                        "mode": triage_mode,
                         "skipped_reason": None,
                         "notify": None,
                         "urgency": None,
                         "reason": f"{type(exc).__name__}: {exc}",
                         "selected_item_ids": [],
                     }
+                    if workspace_dir:
+                        trace["triage"]["workspace_dir"] = workspace_dir
                     self._store.record_run(
                         route_id,
                         trigger=trigger,
@@ -371,12 +412,15 @@ class WaltzKernel:
                 )
                 trace["triage"] = {
                     "ran": True,
+                    "mode": triage_mode,
                     "skipped_reason": None,
                     "notify": triage_decision.should_notify,
                     "urgency": triage_decision.urgency,
                     "reason": triage_decision.reason,
                     "selected_item_ids": selected_item_ids,
                 }
+                if workspace_dir:
+                    trace["triage"]["workspace_dir"] = workspace_dir
                 if not triage_decision.should_notify:
                     finished_iso = format_utc_timestamp(self._now_utc())
                     self._store.mark_events_triaged_silent(route_id, changed_items)

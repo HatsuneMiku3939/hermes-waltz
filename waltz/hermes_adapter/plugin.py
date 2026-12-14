@@ -23,7 +23,7 @@ from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
-from waltz.sources.validation import apply_route_update
+from waltz.sources.validation import apply_route_update, validate_workspace_dir
 
 logger = logging.getLogger(__name__)
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -68,6 +68,13 @@ _WALTZ_BIND_SCHEMA: dict[str, Any] = {
         "timezone": {
             "type": "string",
             "description": "IANA timezone name for daily briefs (default: 'UTC').",
+        },
+        "workspace_dir": {
+            "type": ["string", "null"],
+            "description": (
+                "Optional workspace directory for full-mode triage (hermes chat --in). "
+                "Defaults to the bound session's working directory."
+            ),
         },
         "seed": {
             "type": "boolean",
@@ -200,9 +207,25 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "type": "boolean",
             "description": "Whether LLM triage filters ordinary inbox changes before notifying.",
         },
+        "triage_mode": {
+            "type": "string",
+            "enum": ["light", "full"],
+            "description": (
+                "Triage engine mode: 'light' (default; fast ctx.llm structured call enriched with "
+                "compact Hermes USER.md/MEMORY.md context) or 'full' (invokes 'hermes chat -q' "
+                "with full Hermes harness in read-only mode)."
+            ),
+        },
         "custom_instructions": {
             "type": ["string", "null"],
             "description": "Custom triage/briefing instructions for this route (max 2000 chars).",
+        },
+        "workspace_dir": {
+            "type": ["string", "null"],
+            "description": (
+                "Optional workspace directory for full-mode triage (hermes chat --in, "
+                "max 1024 chars). Pass empty string or null to clear."
+            ),
         },
     },
     "required": ["route_id"],
@@ -318,6 +341,7 @@ class WaltzPluginRuntime:
         explicit_owner_home = ctx.get_config("owner_home", None)
         env_hermes_home = os.environ.get("HERMES_HOME")
         owner_home = explicit_owner_home or env_hermes_home
+        self._owner_home: Path | None = Path(owner_home) if owner_home else None
         self._maybe_record_active_db_path(
             data_dir=data_dir,
             explicit_owner_home=explicit_owner_home,
@@ -329,7 +353,9 @@ class WaltzPluginRuntime:
         self.registry = registry or SourceRegistry()
 
         llm = getattr(ctx, "llm", None)
-        self.filter_port = HermesTriageFilter(llm) if llm is not None else None
+        self.filter_port = (
+            HermesTriageFilter(llm, hermes_home=self._owner_home) if llm is not None else None
+        )
         self.delivery_adapter = HermesDeliveryAdapter(ctx)
 
         self.kernel = WaltzKernel(
@@ -530,7 +556,7 @@ class WaltzPluginRuntime:
             description=(
                 "Update settings for an existing bound Waltz route (sources, poll interval, "
                 "daily brief time, timezone, per-source configs/extra_params, custom read-only "
-                "connector sources, quiet hours, triage toggle, and custom instructions)."
+                "connector sources, quiet hours, triage toggle and mode, and custom instructions)."
             ),
             emoji="⚙️",
         )
@@ -677,6 +703,52 @@ class WaltzPluginRuntime:
             source_specs = []
 
         existing_settings = dict(existing.settings) if existing is not None else {}
+        if "workspace_dir" in args:
+            try:
+                existing_settings["workspace_dir"] = validate_workspace_dir(args["workspace_dir"])
+            except ValueError as exc:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "INVALID_ARGUMENT",
+                        "message": str(exc),
+                    }
+                )
+        else:
+            detected_cwd = ""
+            session_cwd_fn = getattr(self.ctx, "session_cwd", None)
+            if callable(session_cwd_fn):
+                try:
+                    raw_cwd = session_cwd_fn()
+                except Exception:
+                    raw_cwd = None
+                if isinstance(raw_cwd, (str, Path)):
+                    detected_cwd = str(raw_cwd).strip()
+            if detected_cwd:
+                try:
+                    existing_settings["workspace_dir"] = validate_workspace_dir(detected_cwd)
+                except ValueError as exc:
+                    return _json_dumps(
+                        {
+                            "ok": False,
+                            "error": "INVALID_ARGUMENT",
+                            "message": str(exc),
+                        }
+                    )
+            elif not existing_settings.get("workspace_dir") and "workspace_dir" in route_defaults:
+                try:
+                    existing_settings["workspace_dir"] = validate_workspace_dir(
+                        route_defaults["workspace_dir"]
+                    )
+                except ValueError as exc:
+                    return _json_dumps(
+                        {
+                            "ok": False,
+                            "error": "INVALID_ARGUMENT",
+                            "message": str(exc),
+                        }
+                    )
+
         existing_source_configs = existing_settings.get("source_configs")
         existing_custom_sources = existing_settings.get("custom_sources")
         effective_specs = _build_source_specs(source_specs, existing_source_configs)
@@ -748,6 +820,7 @@ class WaltzPluginRuntime:
                 "poll_interval_sec": poll_interval_sec,
                 "daily_brief_time": daily_brief_time,
                 "timezone": timezone,
+                "workspace_dir": config.settings.get("workspace_dir", ""),
                 "wake": _wake_result_to_dict(wake_result),
             }
         )

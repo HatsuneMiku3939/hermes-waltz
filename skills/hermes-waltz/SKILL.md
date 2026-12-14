@@ -16,7 +16,7 @@ Activate this skill when the user wants to bind, configure, or inspect a proacti
 
 ## Configuring Routes from Chat
 
-Use `waltz_configure` whenever the user asks to change settings on an existing bound route (such as poll interval, daily brief time, timezone, Gmail query or `extra_params`, Google Calendar lookahead/`single_events`/`order_by`/`extra_params`, custom read-only connector sources, quiet hours, triage toggle, or custom instructions). Changes persist immediately to SQLite and take effect live without restarting Hermes.
+Use `waltz_configure` whenever the user asks to change settings on an existing bound route (such as poll interval, daily brief time, timezone, Gmail query or `extra_params`, Google Calendar lookahead/`single_events`/`order_by`/`extra_params`, custom read-only connector sources, quiet hours, triage toggle, triage mode (`light` vs `full`), or custom instructions). Changes persist immediately to SQLite and take effect live without restarting Hermes.
 
 ## Reference
 
