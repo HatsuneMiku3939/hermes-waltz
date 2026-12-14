@@ -29,6 +29,29 @@ def _parse_hhmm(value: str) -> tuple[int, int]:
     return hour, minute
 
 
+def _is_in_quiet_hours(local_now: datetime, quiet_hours: dict[str, object] | None) -> bool:
+    if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
+        return False
+    raw_start = quiet_hours.get("start")
+    raw_end = quiet_hours.get("end")
+    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+        return False
+    try:
+        start_h, start_m = _parse_hhmm(raw_start)
+        end_h, end_m = _parse_hhmm(raw_end)
+    except ValueError:
+        return False
+
+    now_minutes = local_now.hour * 60 + local_now.minute
+    start_minutes = start_h * 60 + start_m
+    end_minutes = end_h * 60 + end_m
+    if start_minutes == end_minutes:
+        return False
+    if start_minutes < end_minutes:
+        return start_minutes <= now_minutes < end_minutes
+    return now_minutes >= start_minutes or now_minutes < end_minutes
+
+
 class WaltzScheduler:
     """Computes which registered routes are due to wake at a given UTC instant."""
 
@@ -42,8 +65,24 @@ class WaltzScheduler:
             return current.replace(tzinfo=UTC)
         return current.astimezone(UTC)
 
+    def is_quiet_hours(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's configured quiet_hours window is active locally."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+        settings = meta.get("settings")
+        if not isinstance(settings, dict):
+            return False
+        quiet_hours = settings.get("quiet_hours")
+        if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
+            return False
+        current = self._resolve_now(now)
+        tz = ZoneInfo(meta["timezone"] or "UTC")
+        local_now = current.astimezone(tz)
+        return _is_in_quiet_hours(local_now, quiet_hours)
+
     def is_poll_due(self, route_id: str, now: datetime | None = None) -> bool:
-        """Return True when the route's periodic poll interval has elapsed."""
+        """Return True when the route's periodic poll interval has elapsed outside quiet hours."""
         meta = self._store.get_route_meta(route_id)
         if meta is None:
             return False
@@ -53,6 +92,9 @@ class WaltzScheduler:
             return False
 
         current = self._resolve_now(now)
+        if self.is_quiet_hours(route_id, current):
+            return False
+
         last_run = self._store.get_last_run_at(route_id, triggers=("poll", "seed"))
         if last_run is None:
             seeded_at = meta.get("seeded_at")

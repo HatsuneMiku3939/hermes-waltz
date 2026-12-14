@@ -626,6 +626,82 @@ class TestWaltzKernel(unittest.TestCase):
             morning_clock.advance(minutes=30)
             self.assertTrue(scheduler.is_daily_brief_due("morning"))
 
+    def test_triage_disabled_bypasses_filter_and_custom_instructions_in_payload(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=False, reason="would suppress"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "triage_enabled": False,
+                        "custom_instructions": "Summarize in bullet points in Korean.",
+                    },
+                ),
+                seed=True,
+            )
+
+            src.items = [_make_item("gmail", "m-direct", "v1", "Direct alert")]
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertTrue(res.delivered)
+            self.assertEqual(len(flt.calls), 0)
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertIn(
+                "custom_instructions: Summarize in bullet points in Korean.",
+                dlv.deliveries[0][1],
+            )
+
+    def test_custom_instructions_passed_to_triage_and_delivered_payload(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="vip"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "triage_enabled": True,
+                        "custom_instructions": "Always alert for emails from boss@acme.com.",
+                    },
+                ),
+                seed=True,
+            )
+
+            src.items = [_make_item("gmail", "m-vip", "v1", "Urgent from boss")]
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertIn("Always alert for emails from boss@acme.com.", flt.calls[0][2])
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertIn(
+                "custom_instructions: Always alert for emails from boss@acme.com.",
+                dlv.deliveries[0][1],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

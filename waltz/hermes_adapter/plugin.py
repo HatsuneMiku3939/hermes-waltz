@@ -25,6 +25,12 @@ from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
 
 logger = logging.getLogger(__name__)
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
+_OPERATOR_SKILL_DESCRIPTION = (
+    "Operate the Hermes Waltz proactive personal assistant plugin "
+    "(route binding, durable status lookup, one-shot follow-ups, "
+    "and handling quiet-by-default wake payloads)."
+)
 
 _WALTZ_BIND_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -170,6 +176,38 @@ def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
     return normalized
 
 
+def _build_source_specs(
+    sources: list[Any] | tuple[str, ...],
+    source_configs: dict[str, Any] | None = None,
+) -> list[Any]:
+    configs = source_configs if isinstance(source_configs, dict) else {}
+    specs: list[Any] = []
+    for entry in sources:
+        if isinstance(entry, str):
+            src_name = entry.strip().lower()
+            cfg = configs.get(src_name)
+            if isinstance(cfg, dict) and cfg:
+                specs.append({**cfg, "type": src_name})
+            else:
+                specs.append(entry)
+        elif isinstance(entry, dict):
+            specs.append(dict(entry))
+        else:
+            specs.append(entry)
+    return specs
+
+
+def _source_config_signature(
+    sources: tuple[str, ...],
+    source_configs: dict[str, Any] | None,
+) -> tuple[tuple[str, ...], str]:
+    normalized = source_configs if isinstance(source_configs, dict) else {}
+    return (
+        tuple(sources),
+        json.dumps(normalized, sort_keys=True, default=str),
+    )
+
+
 def _resolve_bound_session_key() -> str | None:
     try:
         from gateway.session_context import bound_session_key
@@ -230,6 +268,7 @@ class WaltzPluginRuntime:
 
         self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
         self._configured_source_names: dict[str, tuple[str, ...]] = {}
+        self._configured_source_signatures: dict[str, tuple[tuple[str, ...], str]] = {}
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
         self._tick_interval_sec = max(0.05, float(raw_tick))
         self._scheduler_task: asyncio.Task[Any] | None = None
@@ -256,7 +295,26 @@ class WaltzPluginRuntime:
 
     def _init_configured_sources(self) -> None:
         configured_ids: set[str] = set()
+        for route in self.store.list_routes():
+            source_configs = route.settings.get("source_configs")
+            specs = _build_source_specs(route.sources, source_configs)
+            try:
+                self._configure_route_sources(
+                    route.route_id,
+                    specs,
+                    source_configs=source_configs,
+                )
+                configured_ids.add(route.route_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to restore persisted sources for route %s: %s",
+                    route.route_id,
+                    exc,
+                )
+
         for route_id, cfg in self._routes_config.items():
+            if route_id in configured_ids:
+                continue
             specs = cfg.get("sources") or []
             try:
                 self._configure_route_sources(route_id, specs)
@@ -268,22 +326,12 @@ class WaltzPluginRuntime:
                     exc,
                 )
 
-        for route in self.store.list_routes():
-            if route.route_id in configured_ids:
-                continue
-            try:
-                self._configure_route_sources(route.route_id, list(route.sources))
-            except Exception as exc:
-                logger.warning(
-                    "Failed to restore persisted sources for route %s: %s",
-                    route.route_id,
-                    exc,
-                )
-
     def _configure_route_sources(
         self,
         route_id: str,
         source_specs: list[Any],
+        *,
+        source_configs: dict[str, Any] | None = None,
     ) -> tuple[str, ...]:
         adapters = self.registry.build_many(
             source_specs,
@@ -293,22 +341,47 @@ class WaltzPluginRuntime:
         self.kernel.register_sources(route_id, adapters)
         names = tuple(adapter.name for adapter in adapters)
         self._configured_source_names[route_id] = names
+        self._configured_source_signatures[route_id] = _source_config_signature(
+            names,
+            source_configs,
+        )
         return names
 
     def _sync_route_sources_from_store(self, route_id: str) -> None:
         route = self.store.get_route(route_id)
         if route is None:
             return
-        if self._configured_source_names.get(route_id) == route.sources:
+        source_configs = route.settings.get("source_configs")
+        signature = _source_config_signature(route.sources, source_configs)
+        if self._configured_source_signatures.get(route_id) == signature:
             return
+        specs = _build_source_specs(route.sources, source_configs)
         try:
-            self._configure_route_sources(route_id, list(route.sources))
+            self._configure_route_sources(
+                route_id,
+                specs,
+                source_configs=source_configs,
+            )
         except Exception as exc:
             logger.warning(
                 "Failed to refresh persisted sources for route %s: %s",
                 route_id,
                 exc,
             )
+
+    def register_skills(self) -> None:
+        """Register the bundled operator skill when supported by the Hermes runtime."""
+        register_skill = getattr(self.ctx, "register_skill", None)
+        if not callable(register_skill):
+            return
+        skill_path = _PLUGIN_ROOT / "skills" / "hermes-waltz" / "SKILL.md"
+        if not skill_path.is_file():
+            return
+        register_skill(
+            "operator",
+            skill_path,
+            description=_OPERATOR_SKILL_DESCRIPTION,
+        )
 
     def register_tools(self) -> None:
         """Register the four Level 1 read-only/state waltz_* tools."""
@@ -372,10 +445,33 @@ class WaltzPluginRuntime:
         )
 
     def run_scheduler_tick_sync(self) -> list[WakeResult]:
-        """Run one scheduler tick synchronously, executing all due wakes."""
+        """Run one scheduler tick synchronously, executing manual and scheduled due wakes."""
         results: list[WakeResult] = []
+        manual_woken: set[str] = set()
+
+        for route in self.store.list_routes():
+            if not self.store.consume_manual_wake(route.route_id):
+                continue
+            manual_woken.add(route.route_id)
+            try:
+                self._sync_route_sources_from_store(route.route_id)
+                result = self.kernel.wake_route(
+                    route.route_id,
+                    trigger="manual",
+                    force_brief=False,
+                )
+                results.append(result)
+            except Exception as exc:
+                logger.warning(
+                    "Waltz manual wake failed for route %s: %s",
+                    route.route_id,
+                    exc,
+                )
+
         wakes = self.scheduler.due_wakes()
         for wake in wakes:
+            if wake.route_id in manual_woken and wake.trigger != "daily_brief":
+                continue
             try:
                 self._sync_route_sources_from_store(wake.route_id)
                 result = self.kernel.wake_route(
@@ -468,8 +564,16 @@ class WaltzPluginRuntime:
         else:
             source_specs = []
 
+        existing_settings = dict(existing.settings) if existing is not None else {}
+        existing_source_configs = existing_settings.get("source_configs")
+        effective_specs = _build_source_specs(source_specs, existing_source_configs)
+
         try:
-            source_names = self._configure_route_sources(route_id, source_specs)
+            source_names = self._configure_route_sources(
+                route_id,
+                effective_specs,
+                source_configs=existing_source_configs,
+            )
         except Exception as exc:
             return _json_dumps(
                 {
@@ -518,6 +622,7 @@ class WaltzPluginRuntime:
             poll_interval_sec=poll_interval_sec,
             daily_brief_time=daily_brief_time,
             timezone=timezone,
+            settings=existing_settings,
         )
         wake_result = self.kernel.bind_route(config, seed=seed)
         return _json_dumps(
@@ -675,9 +780,10 @@ class WaltzPluginRuntime:
 
 
 def register(ctx: Any) -> WaltzPluginRuntime:
-    """Hermes plugin entrypoint: wire Waltz runtime, tools, scheduler, and cleanup."""
+    """Hermes plugin entrypoint: wire Waltz runtime, tools, skills, scheduler, and cleanup."""
     runtime = WaltzPluginRuntime(ctx)
     runtime.register_tools()
+    runtime.register_skills()
     ctx.on_unload(runtime.close)
     runtime.start_scheduler()
     return runtime

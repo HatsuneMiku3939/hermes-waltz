@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from waltz.kernel.models import InboxItem, RouteConfig, SourceError, TimerRecord
+from waltz.kernel.models import (
+    InboxItem,
+    RouteConfig,
+    SourceError,
+    TimerRecord,
+    default_route_settings,
+    normalize_route_settings,
+)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS routes (
@@ -22,7 +29,9 @@ CREATE TABLE IF NOT EXISTS routes (
     timezone TEXT NOT NULL DEFAULT 'UTC',
     last_daily_brief_date TEXT,
     seeded_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    settings_json TEXT NOT NULL DEFAULT '{}',
+    pending_manual_wake INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS inbox_events (
@@ -105,7 +114,21 @@ class WaltzStore:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.executescript(_SCHEMA_SQL)
+            self._migrate_schema()
             self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(routes)").fetchall()
+        }
+        if "settings_json" not in columns:
+            self._conn.execute(
+                "ALTER TABLE routes ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        if "pending_manual_wake" not in columns:
+            self._conn.execute(
+                "ALTER TABLE routes ADD COLUMN pending_manual_wake INTEGER NOT NULL DEFAULT 0"
+            )
 
     def __enter__(self) -> WaltzStore:
         return self
@@ -119,8 +142,13 @@ class WaltzStore:
             self._conn.close()
 
     def upsert_route(self, config: RouteConfig, now_iso: str) -> None:
-        """Insert or update a route while preserving seeded_at and last_daily_brief_date."""
+        """Insert or update a route while preserving seed, brief date, and manual wake state."""
         sources_json = json.dumps(list(config.sources))
+        settings_json = json.dumps(
+            normalize_route_settings(config.settings),
+            sort_keys=True,
+            ensure_ascii=False,
+        )
         with self._lock, self._conn:
             self._conn.execute(
                 """
@@ -131,15 +159,17 @@ class WaltzStore:
                     poll_interval_sec,
                     daily_brief_time,
                     timezone,
+                    settings_json,
                     updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(route_id) DO UPDATE SET
                     session_key = excluded.session_key,
                     sources_json = excluded.sources_json,
                     poll_interval_sec = excluded.poll_interval_sec,
                     daily_brief_time = excluded.daily_brief_time,
                     timezone = excluded.timezone,
+                    settings_json = excluded.settings_json,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -149,6 +179,7 @@ class WaltzStore:
                     config.poll_interval_sec,
                     config.daily_brief_time,
                     config.timezone,
+                    settings_json,
                     now_iso,
                 ),
             )
@@ -183,6 +214,8 @@ class WaltzStore:
             "last_daily_brief_date": row["last_daily_brief_date"],
             "seeded_at": row["seeded_at"],
             "updated_at": row["updated_at"],
+            "settings": self._parse_settings_json(row["settings_json"]),
+            "pending_manual_wake": bool(row["pending_manual_wake"]),
         }
 
     def list_routes(self) -> list[RouteConfig]:
@@ -229,6 +262,32 @@ class WaltzStore:
                 """,
                 (local_date, updated_at, route_id),
             )
+
+    def request_manual_wake(self, route_id: str) -> bool:
+        """Mark pending_manual_wake=1 for route_id; return True if the route exists."""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                UPDATE routes
+                SET pending_manual_wake = 1
+                WHERE route_id = ?
+                """,
+                (route_id,),
+            )
+        return cursor.rowcount > 0
+
+    def consume_manual_wake(self, route_id: str) -> bool:
+        """Atomically clear pending_manual_wake for route_id; return True if it was queued."""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                UPDATE routes
+                SET pending_manual_wake = 0
+                WHERE route_id = ? AND pending_manual_wake != 0
+                """,
+                (route_id,),
+            )
+        return cursor.rowcount > 0
 
     def upsert_and_diff_events(
         self,
@@ -682,7 +741,17 @@ class WaltzStore:
         }
 
     @staticmethod
-    def _row_to_route_config(row: sqlite3.Row) -> RouteConfig:
+    def _parse_settings_json(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, str) or not raw.strip():
+            return default_route_settings()
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return default_route_settings()
+        return normalize_route_settings(loaded if isinstance(loaded, dict) else None)
+
+    @classmethod
+    def _row_to_route_config(cls, row: sqlite3.Row) -> RouteConfig:
         return RouteConfig(
             route_id=row["route_id"],
             session_key=row["session_key"],
@@ -690,6 +759,7 @@ class WaltzStore:
             poll_interval_sec=int(row["poll_interval_sec"]),
             daily_brief_time=row["daily_brief_time"],
             timezone=row["timezone"],
+            settings=cls._parse_settings_json(row["settings_json"]),
         )
 
     @staticmethod

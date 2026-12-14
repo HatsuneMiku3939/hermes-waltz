@@ -156,6 +156,92 @@ class TestWaltzScheduler(unittest.TestCase):
                 ],
             )
 
+    def test_quiet_hours_overnight_and_daytime_suppress_only_polls(self) -> None:
+        # 2026-12-14 17:00 UTC == 2026-12-15 02:00 Asia/Tokyo (+09:00).
+        clock = FakeClock(datetime(2026, 12, 14, 17, 0, 0, tzinfo=UTC))
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="overnight",
+                    session_key="sess-1",
+                    poll_interval_sec=300,
+                    daily_brief_time="02:00",
+                    timezone="Asia/Tokyo",
+                    settings={
+                        "quiet_hours": {
+                            "enabled": True,
+                            "start": "23:00",
+                            "end": "07:00",
+                        }
+                    },
+                ),
+                format_utc_timestamp(clock.now_utc()),
+            )
+            # At 02:00 local -> inside 23:00-07:00 quiet hours: poll suppressed.
+            self.assertTrue(scheduler.is_quiet_hours("overnight"))
+            self.assertFalse(scheduler.is_poll_due("overnight"))
+            # Daily brief is unaffected by quiet hours.
+            self.assertTrue(scheduler.is_daily_brief_due("overnight"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="overnight", trigger="daily_brief", force_brief=True)],
+            )
+
+            # Mark daily brief done; due followup timer still fires during quiet hours.
+            store.update_last_daily_brief_date(
+                "overnight",
+                "2026-12-15",
+                format_utc_timestamp(clock.now_utc()),
+            )
+            timer = store.add_timer(
+                route_id="overnight",
+                kind="followup",
+                due_at="2026-12-14T16:55:00+00:00",
+                title="Urgent follow-up",
+                created_at="2026-12-14T16:00:00+00:00",
+            )
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="overnight", trigger="followup", force_brief=False)],
+            )
+            store.complete_timers("overnight", [timer.id], format_utc_timestamp(clock.now_utc()))
+            # With no brief or timer due, poll remains suppressed during quiet hours.
+            self.assertEqual(scheduler.due_wakes(), [])
+
+            # Advance 8 hours -> 10:00 JST (01:00 UTC) -> outside quiet hours -> poll allowed.
+            clock.advance(hours=8)
+            self.assertFalse(scheduler.is_quiet_hours("overnight"))
+            self.assertTrue(scheduler.is_poll_due("overnight"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="overnight", trigger="poll", force_brief=False)],
+            )
+
+            # Daytime quiet hours 12:00-13:00 UTC.
+            store.upsert_route(
+                RouteConfig(
+                    route_id="daytime",
+                    session_key="sess-2",
+                    poll_interval_sec=300,
+                    timezone="UTC",
+                    settings={
+                        "quiet_hours": {
+                            "enabled": True,
+                            "start": "12:00",
+                            "end": "13:00",
+                        }
+                    },
+                ),
+                format_utc_timestamp(clock.now_utc()),
+            )
+            self.assertFalse(
+                scheduler.is_poll_due("daytime", now=datetime(2026, 12, 15, 12, 30, tzinfo=UTC))
+            )
+            self.assertTrue(
+                scheduler.is_poll_due("daytime", now=datetime(2026, 12, 15, 13, 0, tzinfo=UTC))
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
