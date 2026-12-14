@@ -450,12 +450,14 @@ class TestWaltzStore(unittest.TestCase):
                 self.assertIsNone(store.get_run_detail("personal", 9999))
                 self.assertIsNone(store.get_run_detail("other-route", new_id))
 
-                # route_status exposes id, has_trace, and total_runs.
+                # route_status exposes id, has_trace, fetched_items, and total_runs.
                 status = store.route_status("personal")
                 self.assertEqual(status["total_runs"], 2)
                 runs_by_id = {run["id"]: run for run in status["recent_runs"]}
                 self.assertFalse(runs_by_id[1]["has_trace"])
+                self.assertIsNone(runs_by_id[1]["fetched_items"])
                 self.assertTrue(runs_by_id[new_id]["has_trace"])
+                self.assertEqual(runs_by_id[new_id]["fetched_items"], 1)
 
     def test_list_runs_pagination_and_route_status_total_runs(self) -> None:
         with WaltzStore(":memory:") as store:
@@ -500,7 +502,9 @@ class TestWaltzStore(unittest.TestCase):
             self.assertEqual(total1, 5)
             self.assertEqual([r["id"] for r in page1], [personal_ids[4], personal_ids[3]])
             self.assertTrue(page1[0]["has_trace"])
+            self.assertEqual(page1[0]["fetched_items"], 4)
             self.assertFalse(page1[1]["has_trace"])
+            self.assertIsNone(page1[1]["fetched_items"])
 
             # Page 2: next 2 runs
             page2, total2 = store.list_runs("personal", limit=2, offset=2)

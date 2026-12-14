@@ -280,6 +280,46 @@ const CSS = `
   color: var(--ui-text-secondary);
 }
 
+.hw-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-text-primary);
+  cursor: pointer;
+  user-select: none;
+  padding-top: 4px;
+}
+
+.hw-connector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-connector-card {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-connector-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-json-textarea {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+
 .hw-switch-row {
   display: flex;
   align-items: center;
@@ -752,6 +792,73 @@ function readSourceConfig(settings, name) {
   return cfg && typeof cfg === 'object' ? cfg : {}
 }
 
+function formatJsonObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return '{}'
+  }
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return '{}'
+  }
+}
+
+function parseJsonObject(rawText, fieldLabel) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : ''
+  if (!trimmed) {
+    return { ok: true, value: {} }
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        error: `${fieldLabel} must be a JSON object (for example {}).`,
+      }
+    }
+    return { ok: true, value: parsed }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `${fieldLabel} has invalid JSON: ${errorMessage(err, 'syntax error')}`,
+    }
+  }
+}
+
+function emptyNewConnectorDraft() {
+  return {
+    name: '',
+    tool: '',
+    paramsText: '{}',
+    items_path: '',
+    id_field: 'id',
+    title_field: 'title',
+    timestamp_field: '',
+    snippet_field: '',
+  }
+}
+
+function normalizeCustomSourceDrafts(rawList) {
+  if (!Array.isArray(rawList)) {
+    return []
+  }
+  return rawList
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry) => ({
+      name: typeof entry.name === 'string' ? entry.name : '',
+      tool: typeof entry.tool === 'string' ? entry.tool : '',
+      paramsText: formatJsonObject(entry.params),
+      items_path: typeof entry.items_path === 'string' ? entry.items_path : '',
+      id_field: typeof entry.id_field === 'string' && entry.id_field.trim() ? entry.id_field : 'id',
+      title_field:
+        typeof entry.title_field === 'string' && entry.title_field.trim()
+          ? entry.title_field
+          : 'title',
+      timestamp_field: typeof entry.timestamp_field === 'string' ? entry.timestamp_field : '',
+      snippet_field: typeof entry.snippet_field === 'string' ? entry.snippet_field : '',
+    }))
+}
+
 function initialDraft(route) {
   const settings = route && typeof route.settings === 'object' && route.settings ? route.settings : {}
   const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
@@ -772,6 +879,7 @@ function initialDraft(route) {
       gmailCfg.max_results !== undefined && gmailCfg.max_results !== null
         ? String(gmailCfg.max_results)
         : '',
+    gmailExtraParams: formatJsonObject(gmailCfg.extra_params),
     gcalCalendarId:
       typeof gcalCfg.calendar_id === 'string' && gcalCfg.calendar_id.trim()
         ? gcalCfg.calendar_id
@@ -784,6 +892,13 @@ function initialDraft(route) {
       gcalCfg.max_results !== undefined && gcalCfg.max_results !== null
         ? String(gcalCfg.max_results)
         : '20',
+    gcalSingleEvents:
+      typeof gcalCfg.single_events === 'boolean' ? gcalCfg.single_events : true,
+    gcalOrderBy:
+      'order_by' in gcalCfg
+        ? (typeof gcalCfg.order_by === 'string' ? gcalCfg.order_by : '')
+        : 'startTime',
+    gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
     weatherLabel: typeof weatherCfg.label === 'string' ? weatherCfg.label : '',
     weatherLat:
       weatherCfg.latitude !== undefined && weatherCfg.latitude !== null
@@ -793,6 +908,7 @@ function initialDraft(route) {
       weatherCfg.longitude !== undefined && weatherCfg.longitude !== null
         ? String(weatherCfg.longitude)
         : '',
+    customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
     quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
@@ -1265,6 +1381,8 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
   })
 
   const [draft, setDraft] = useState(() => initialDraft(route))
+  const [newConnector, setNewConnector] = useState(() => emptyNewConnectorDraft())
+  const [connectorFeedback, setConnectorFeedback] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saveFeedback, setSaveFeedback] = useState(null)
   const [waking, setWaking] = useState(false)
@@ -1392,7 +1510,81 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     ...(availableSources || []),
     ...(route.sources || []),
     ...draft.sources,
-  ])
+  ]).filter((name) => name !== 'connector')
+
+  const updateCustomSource = (index, patch) => {
+    setSaveFeedback(null)
+    setConnectorFeedback(null)
+    setDraft((prev) => {
+      const nextList = prev.customSources.map((item, idx) =>
+        idx === index ? Object.assign({}, item, patch) : item
+      )
+      return Object.assign({}, prev, { customSources: nextList })
+    })
+  }
+
+  const removeCustomSource = (index) => {
+    setSaveFeedback(null)
+    setConnectorFeedback(null)
+    setDraft((prev) =>
+      Object.assign({}, prev, {
+        customSources: prev.customSources.filter((_, idx) => idx !== index),
+      })
+    )
+  }
+
+  const handleAddConnectorSource = () => {
+    setConnectorFeedback(null)
+    setSaveFeedback(null)
+
+    const name = newConnector.name.trim()
+    if (!name) {
+      setConnectorFeedback({ kind: 'error', text: 'Connector source name is required.' })
+      return
+    }
+    const tool = newConnector.tool.trim()
+    if (!tool) {
+      setConnectorFeedback({ kind: 'error', text: 'Connector tool name is required.' })
+      return
+    }
+    const duplicate = draft.customSources.some(
+      (entry) => entry.name.trim().toLowerCase() === name.toLowerCase()
+    )
+    if (duplicate) {
+      setConnectorFeedback({
+        kind: 'error',
+        text: `A connector source named "${name}" already exists.`,
+      })
+      return
+    }
+    const parsedParams = parseJsonObject(newConnector.paramsText, 'Connector params')
+    if (!parsedParams.ok) {
+      setConnectorFeedback({ kind: 'error', text: parsedParams.error })
+      return
+    }
+
+    const entry = {
+      name,
+      tool,
+      paramsText: formatJsonObject(parsedParams.value),
+      items_path: newConnector.items_path.trim(),
+      id_field: newConnector.id_field.trim() || 'id',
+      title_field: newConnector.title_field.trim() || 'title',
+      timestamp_field: newConnector.timestamp_field.trim(),
+      snippet_field: newConnector.snippet_field.trim(),
+    }
+
+    setDraft((prev) =>
+      Object.assign({}, prev, {
+        customSources: [...prev.customSources, entry],
+      })
+    )
+    setNewConnector(emptyNewConnectorDraft())
+    setConnectorFeedback({
+      kind: 'ok',
+      text: `Added "${name}" to draft. Click Save Settings to apply.`,
+    })
+  }
 
   const toggleSource = (sourceName, checked) => {
     setSaveFeedback(null)
@@ -1469,6 +1661,12 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
         }
         gmailCfg.max_results = maxRes
       }
+      const parsedGmailExtra = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
+      if (!parsedGmailExtra.ok) {
+        setSaveFeedback({ kind: 'error', text: parsedGmailExtra.error })
+        return
+      }
+      gmailCfg.extra_params = parsedGmailExtra.value
       existingConfigs.gmail = gmailCfg
     }
 
@@ -1490,10 +1688,18 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
         })
         return
       }
+      const parsedGcalExtra = parseJsonObject(draft.gcalExtraParams, 'Google Calendar extra_params')
+      if (!parsedGcalExtra.ok) {
+        setSaveFeedback({ kind: 'error', text: parsedGcalExtra.error })
+        return
+      }
       existingConfigs.googlecalendar = {
         calendar_id: calId,
         lookahead_hours: lookahead,
         max_results: maxRes,
+        single_events: Boolean(draft.gcalSingleEvents),
+        order_by: draft.gcalOrderBy.trim() || null,
+        extra_params: parsedGcalExtra.value,
       }
     }
 
@@ -1527,6 +1733,55 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       existingConfigs.weather = weatherCfg
     }
 
+    const validatedCustomSources = []
+    const seenConnectorNames = new Set()
+    for (let idx = 0; idx < draft.customSources.length; idx += 1) {
+      const entry = draft.customSources[idx]
+      const name = (entry.name || '').trim()
+      if (!name) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Connector source ${idx + 1} requires a non-empty name.`,
+        })
+        return
+      }
+      const lowerName = name.toLowerCase()
+      if (seenConnectorNames.has(lowerName)) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Duplicate connector source name: "${name}".`,
+        })
+        return
+      }
+      seenConnectorNames.add(lowerName)
+
+      const tool = (entry.tool || '').trim()
+      if (!tool) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Connector source "${name}" requires a non-empty tool name.`,
+        })
+        return
+      }
+
+      const parsedParams = parseJsonObject(entry.paramsText, `Connector source "${name}" params`)
+      if (!parsedParams.ok) {
+        setSaveFeedback({ kind: 'error', text: parsedParams.error })
+        return
+      }
+
+      validatedCustomSources.push({
+        name,
+        tool,
+        params: parsedParams.value,
+        items_path: (entry.items_path || '').trim(),
+        id_field: (entry.id_field || '').trim() || 'id',
+        title_field: (entry.title_field || '').trim() || 'title',
+        timestamp_field: (entry.timestamp_field || '').trim(),
+        snippet_field: (entry.snippet_field || '').trim(),
+      })
+    }
+
     if (draft.customInstructions.length > MAX_CUSTOM_INSTRUCTIONS) {
       setSaveFeedback({
         kind: 'error',
@@ -1541,6 +1796,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       daily_brief_time: draft.dailyBriefTime.trim() ? draft.dailyBriefTime.trim() : null,
       timezone: trimmedTz,
       source_configs: existingConfigs,
+      custom_sources: validatedCustomSources,
       quiet_hours: {
         enabled: draft.quietEnabled,
         start: draft.quietStart.trim() || '23:00',
@@ -1943,6 +2199,76 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                               }),
                             ],
                           }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-2',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'single_events' }),
+                                  jsxs('span', {
+                                    className: 'hw-checkbox-row',
+                                    children: [
+                                      jsx(Checkbox, {
+                                        checked: Boolean(draft.gcalSingleEvents),
+                                        onCheckedChange: (val) =>
+                                          updateDraft({ gcalSingleEvents: Boolean(val) }),
+                                        'aria-label': `Expand recurring events (single_events) for ${routeId}`,
+                                      }),
+                                      jsx('span', {
+                                        children: 'Expand recurring series into instances',
+                                      }),
+                                    ],
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'order_by' }),
+                                  jsx(Input, {
+                                    type: 'text',
+                                    placeholder: 'startTime',
+                                    value: draft.gcalOrderBy,
+                                    onChange: (e) =>
+                                      updateDraft({ gcalOrderBy: e.target.value }),
+                                    'aria-label': `Google Calendar order_by for ${routeId}`,
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', {
+                                className: 'hw-label',
+                                children: 'extra_params (JSON)',
+                              }),
+                              jsx(Textarea, {
+                                rows: 2,
+                                className: 'hw-json-textarea',
+                                placeholder: '{"showDeleted": false}',
+                                value: draft.gcalExtraParams,
+                                onChange: (e) =>
+                                  updateDraft({ gcalExtraParams: e.target.value }),
+                                'aria-label': `Google Calendar extra_params JSON for ${routeId}`,
+                              }),
+                              (() => {
+                                const check = parseJsonObject(
+                                  draft.gcalExtraParams,
+                                  'Google Calendar extra_params'
+                                )
+                                return check.ok
+                                  ? null
+                                  : jsx('span', {
+                                      className: 'hw-status-err',
+                                      role: 'alert',
+                                      children: check.error,
+                                    })
+                              })(),
+                            ],
+                          }),
                         ],
                       })
                     : null,
@@ -1986,6 +2312,37 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                                   }),
                                 ],
                               }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', {
+                                className: 'hw-label',
+                                children: 'extra_params (JSON)',
+                              }),
+                              jsx(Textarea, {
+                                rows: 2,
+                                className: 'hw-json-textarea',
+                                placeholder: '{"include_spam_trash": false}',
+                                value: draft.gmailExtraParams,
+                                onChange: (e) =>
+                                  updateDraft({ gmailExtraParams: e.target.value }),
+                                'aria-label': `Gmail extra_params JSON for ${routeId}`,
+                              }),
+                              (() => {
+                                const check = parseJsonObject(
+                                  draft.gmailExtraParams,
+                                  'Gmail extra_params'
+                                )
+                                return check.ok
+                                  ? null
+                                  : jsx('span', {
+                                      className: 'hw-status-err',
+                                      role: 'alert',
+                                      children: check.error,
+                                    })
+                              })(),
                             ],
                           }),
                         ],
@@ -2050,6 +2407,393 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         ],
                       })
                     : null,
+                ],
+              }),
+
+              /* Connector Sources */
+              jsxs('div', {
+                className: 'hw-section',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-section-head',
+                    children: [
+                      jsx('h3', { className: 'hw-section-title', children: 'Connector Sources' }),
+                      jsx(Badge, {
+                        variant: 'secondary',
+                        children: String(draft.customSources.length),
+                      }),
+                    ],
+                  }),
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children:
+                      'Poll additional read-only Hermes connector tools (LIST, GET, FETCH, SEARCH, QUERY, READ). Write/mutation tools are rejected. Click Save Settings to persist changes.',
+                  }),
+                  draft.customSources.length === 0
+                    ? jsx('p', {
+                        className: 'hw-hint',
+                        children: 'No connector sources configured for this route.',
+                      })
+                    : jsx('div', {
+                        className: 'hw-connector-list',
+                        children: draft.customSources.map((src, idx) => {
+                          const paramsCheck = parseJsonObject(
+                            src.paramsText,
+                            `Connector source "${src.name || idx + 1}" params`
+                          )
+                          return jsxs(
+                            'div',
+                            {
+                              className: 'hw-connector-card',
+                              children: [
+                                jsxs('div', {
+                                  className: 'hw-connector-card-head',
+                                  children: [
+                                    jsx('h4', {
+                                      className: 'hw-subpanel-title',
+                                      children: src.name || `Connector Source ${idx + 1}`,
+                                    }),
+                                    jsx(Button, {
+                                      type: 'button',
+                                      size: 'sm',
+                                      variant: 'outline',
+                                      onClick: () => removeCustomSource(idx),
+                                      children: 'Remove',
+                                    }),
+                                  ],
+                                }),
+                                jsxs('div', {
+                                  className: 'hw-field-grid-2',
+                                  children: [
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', { className: 'hw-label', children: 'name' }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'github-issues',
+                                          value: src.name,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, { name: e.target.value }),
+                                        }),
+                                      ],
+                                    }),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', { className: 'hw-label', children: 'tool' }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'connectors__github__LIST_ISSUES',
+                                          value: src.tool,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, { tool: e.target.value }),
+                                        }),
+                                      ],
+                                    }),
+                                  ],
+                                }),
+                                jsxs('div', {
+                                  className: 'hw-field-grid-3',
+                                  children: [
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'items_path',
+                                        }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'data.items',
+                                          value: src.items_path,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, {
+                                              items_path: e.target.value,
+                                            }),
+                                        }),
+                                      ],
+                                    }),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'id_field',
+                                        }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'id',
+                                          value: src.id_field,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, { id_field: e.target.value }),
+                                        }),
+                                      ],
+                                    }),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'title_field',
+                                        }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'title',
+                                          value: src.title_field,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, {
+                                              title_field: e.target.value,
+                                            }),
+                                        }),
+                                      ],
+                                    }),
+                                  ],
+                                }),
+                                jsxs('div', {
+                                  className: 'hw-field-grid-2',
+                                  children: [
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'timestamp_field',
+                                        }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'updated_at',
+                                          value: src.timestamp_field,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, {
+                                              timestamp_field: e.target.value,
+                                            }),
+                                        }),
+                                      ],
+                                    }),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'snippet_field',
+                                        }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          placeholder: 'body',
+                                          value: src.snippet_field,
+                                          onChange: (e) =>
+                                            updateCustomSource(idx, {
+                                              snippet_field: e.target.value,
+                                            }),
+                                        }),
+                                      ],
+                                    }),
+                                  ],
+                                }),
+                                jsxs('label', {
+                                  className: 'hw-field',
+                                  children: [
+                                    jsx('span', {
+                                      className: 'hw-label',
+                                      children: 'params (JSON)',
+                                    }),
+                                    jsx(Textarea, {
+                                      rows: 2,
+                                      className: 'hw-json-textarea',
+                                      placeholder: '{}',
+                                      value: src.paramsText,
+                                      onChange: (e) =>
+                                        updateCustomSource(idx, { paramsText: e.target.value }),
+                                    }),
+                                    paramsCheck.ok
+                                      ? null
+                                      : jsx('span', {
+                                          className: 'hw-status-err',
+                                          role: 'alert',
+                                          children: paramsCheck.error,
+                                        }),
+                                  ],
+                                }),
+                              ],
+                            },
+                            `connector-${idx}`
+                          )
+                        }),
+                      }),
+                  jsxs('div', {
+                    className: 'hw-subpanel',
+                    children: [
+                      jsx('h4', {
+                        className: 'hw-subpanel-title',
+                        children: 'Add Connector Source',
+                      }),
+                      jsxs('div', {
+                        className: 'hw-field-grid-2',
+                        children: [
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'name' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'github-issues',
+                                value: newConnector.name,
+                                onChange: (e) => {
+                                  setConnectorFeedback(null)
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { name: e.target.value })
+                                  )
+                                },
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'tool' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'connectors__github__LIST_ISSUES',
+                                value: newConnector.tool,
+                                onChange: (e) => {
+                                  setConnectorFeedback(null)
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { tool: e.target.value })
+                                  )
+                                },
+                              }),
+                            ],
+                          }),
+                        ],
+                      }),
+                      jsxs('div', {
+                        className: 'hw-field-grid-3',
+                        children: [
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'items_path' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'data.items',
+                                value: newConnector.items_path,
+                                onChange: (e) =>
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { items_path: e.target.value })
+                                  ),
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'id_field' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'id',
+                                value: newConnector.id_field,
+                                onChange: (e) =>
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { id_field: e.target.value })
+                                  ),
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'title_field' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'title',
+                                value: newConnector.title_field,
+                                onChange: (e) =>
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { title_field: e.target.value })
+                                  ),
+                              }),
+                            ],
+                          }),
+                        ],
+                      }),
+                      jsxs('div', {
+                        className: 'hw-field-grid-2',
+                        children: [
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'timestamp_field' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'updated_at',
+                                value: newConnector.timestamp_field,
+                                onChange: (e) =>
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { timestamp_field: e.target.value })
+                                  ),
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'snippet_field' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: 'body',
+                                value: newConnector.snippet_field,
+                                onChange: (e) =>
+                                  setNewConnector((prev) =>
+                                    Object.assign({}, prev, { snippet_field: e.target.value })
+                                  ),
+                              }),
+                            ],
+                          }),
+                        ],
+                      }),
+                      jsxs('label', {
+                        className: 'hw-field',
+                        children: [
+                          jsx('span', { className: 'hw-label', children: 'params (JSON)' }),
+                          jsx(Textarea, {
+                            rows: 2,
+                            className: 'hw-json-textarea',
+                            placeholder: '{"state": "open"}',
+                            value: newConnector.paramsText,
+                            onChange: (e) => {
+                              setConnectorFeedback(null)
+                              setNewConnector((prev) =>
+                                Object.assign({}, prev, { paramsText: e.target.value })
+                              )
+                            },
+                          }),
+                        ],
+                      }),
+                      jsxs('div', {
+                        className: 'hw-status-bar',
+                        children: [
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'outline',
+                            onClick: handleAddConnectorSource,
+                            children: 'Add Connector Source',
+                          }),
+                          connectorFeedback
+                            ? jsx('span', {
+                                role: connectorFeedback.kind === 'error' ? 'alert' : 'status',
+                                className:
+                                  connectorFeedback.kind === 'error'
+                                    ? 'hw-status-err'
+                                    : 'hw-status-ok',
+                                children: connectorFeedback.text,
+                              })
+                            : null,
+                        ],
+                      }),
+                    ],
+                  }),
                 ],
               }),
 
@@ -2314,6 +3058,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                             children: [
                               jsx('th', { children: 'Trigger' }),
                               jsx('th', { children: 'Decision' }),
+                              jsx('th', { children: 'Fetched' }),
                               jsx('th', { children: 'Changed' }),
                               jsx('th', { children: 'Due Timers' }),
                               jsx('th', { children: 'Finished' }),
@@ -2351,6 +3096,12 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                                         children: run.decision || 'unknown',
                                       }),
                                     }),
+                                    jsx('td', {
+                                      children:
+                                        run.fetched_items != null
+                                          ? String(run.fetched_items)
+                                          : '—',
+                                    }),
                                     jsx('td', { children: String(run.changed_events ?? 0) }),
                                     jsx('td', { children: String(run.due_timers ?? 0) }),
                                     jsx('td', { children: formatTimestamp(run.finished_at) }),
@@ -2380,7 +3131,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                                   'tr',
                                   {
                                     children: jsx('td', {
-                                      colSpan: 6,
+                                      colSpan: 7,
                                       className: 'hw-run-detail-cell',
                                       children: jsx(RunInspectorPanel, {
                                         detail: runDetails[run.id] || null,
