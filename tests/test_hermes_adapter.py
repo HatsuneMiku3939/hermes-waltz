@@ -23,9 +23,12 @@ from waltz.hermes_adapter import (
     HermesDeliveryAdapter,
     HermesTriageFilter,
     WaltzPluginRuntime,
+    pointer_file_path,
+    record_active_db_path,
     register,
+    resolve_active_db_path,
 )
-from waltz.kernel.models import InboxItem, compute_snapshot_hash
+from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
 
@@ -636,6 +639,176 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 self.assertEqual(resp["wake"]["decision"], "BOUND")
             finally:
                 ctx.trigger_unload()
+
+    def test_bind_uses_config_schema_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={
+                    "default_poll_interval_sec": 900,
+                    "default_timezone": "Asia/Tokyo",
+                },
+            )
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {"route_id": "personal", "session_key": "discord:dm:1", "seed": False}
+                    )
+                )
+                self.assertTrue(resp["ok"])
+                self.assertEqual(resp["poll_interval_sec"], 900)
+                self.assertEqual(resp["timezone"], "Asia/Tokyo")
+                stored = runtime.store.get_route("personal")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.poll_interval_sec, 900)
+                self.assertEqual(stored.timezone, "Asia/Tokyo")
+            finally:
+                runtime.close()
+
+    def test_dynamic_source_refresh_on_scheduler_tick_and_wake_now(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 14, 9, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+
+            source_a = FakeSource("source_a", items=[_make_item("source_a", "a1", "Alpha")])
+            source_b = FakeSource("source_b", items=[_make_item("source_b", "b1", "Beta")])
+            registry = SourceRegistry()
+            registry.register("source_a", lambda _cfg, _conn, _clk: source_a)
+            registry.register("source_b", lambda _cfg, _conn, _clk: source_b)
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:99",
+                            "sources": ["source_a"],
+                            "poll_interval_sec": 60,
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+                self.assertEqual(runtime._configured_source_names["personal"], ("source_a",))
+
+                # Simulate an external Dashboard SQLite edit adding source_b.
+                runtime.store.upsert_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:99",
+                        sources=("source_a", "source_b"),
+                        poll_interval_sec=60,
+                    ),
+                    "2026-12-14T09:00:30+00:00",
+                )
+
+                clock.advance(seconds=65)
+                results = runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0].decision, "DELIVERED")
+                self.assertEqual(results[0].changed_events, 1)
+                self.assertEqual(
+                    runtime._configured_source_names["personal"],
+                    ("source_a", "source_b"),
+                )
+
+                # Simulate another external edit removing source_a before waltz_wake_now.
+                source_a.items.append(_make_item("source_a", "a2", "Should not be polled"))
+                runtime.store.upsert_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:99",
+                        sources=("source_b",),
+                        poll_interval_sec=60,
+                    ),
+                    "2026-12-14T09:02:00+00:00",
+                )
+                wake_resp = json.loads(
+                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
+                )
+                self.assertTrue(wake_resp["ok"])
+                self.assertEqual(wake_resp["decision"], "SILENT")
+                self.assertEqual(runtime._configured_source_names["personal"], ("source_b",))
+            finally:
+                runtime.close()
+
+
+class TestDbPathHelper(unittest.TestCase):
+    def test_pointer_write_resolve_and_fallback_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hermes_home = Path(tmpdir) / "hermes-home"
+            self.assertIsNone(resolve_active_db_path(hermes_home=hermes_home))
+
+            # Direct fallback: plugin-data/hermes-waltz/waltz.db
+            direct_db = hermes_home / "plugin-data" / "hermes-waltz" / "waltz.db"
+            direct_db.parent.mkdir(parents=True, exist_ok=True)
+            direct_db.write_bytes(b"")
+            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), direct_db)
+
+            # Hashed dirs take precedence over direct fallback, newest mtime wins.
+            older_db = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-aaaa" / "waltz.db"
+            newer_db = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-bbbb" / "waltz.db"
+            older_db.parent.mkdir(parents=True, exist_ok=True)
+            newer_db.parent.mkdir(parents=True, exist_ok=True)
+            older_db.write_bytes(b"")
+            newer_db.write_bytes(b"")
+            os.utime(older_db, (1_700_000_000, 1_700_000_000))
+            os.utime(newer_db, (1_700_000_500, 1_700_000_500))
+            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), newer_db)
+
+            # Explicit pointer file takes top precedence.
+            pointed_db = Path(tmpdir) / "custom" / "waltz.db"
+            pointed_db.parent.mkdir(parents=True, exist_ok=True)
+            pointed_db.write_bytes(b"")
+            record_active_db_path(pointed_db, hermes_home=hermes_home)
+            ptr = pointer_file_path(hermes_home=hermes_home)
+            self.assertTrue(ptr.is_file())
+            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), pointed_db.resolve())
+
+            # If pointed DB disappears, fall back to scan.
+            pointed_db.unlink()
+            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), newer_db)
+
+    def test_runtime_records_pointer_only_when_owner_home_or_under_hermes_home(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            hermes_home = root / "hermes-home"
+            external_data = root / "external-data"
+
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}, clear=False):
+                # Temp data_dir outside HERMES_HOME without owner_home -> no pointer written.
+                ctx_external = StubPluginContext(external_data)
+                rt_external = WaltzPluginRuntime(ctx_external)
+                rt_external.close()
+                self.assertFalse(pointer_file_path(hermes_home).exists())
+
+                # data_dir under HERMES_HOME -> pointer written.
+                under_home_data = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-1234"
+                ctx_under = StubPluginContext(under_home_data)
+                rt_under = WaltzPluginRuntime(ctx_under)
+                rt_under.close()
+                self.assertEqual(
+                    resolve_active_db_path(hermes_home=hermes_home),
+                    (under_home_data / "waltz.db").resolve(),
+                )
+
+                # Explicit owner_home -> pointer written under that owner_home.
+                owner_home = root / "explicit-owner"
+                ctx_owner = StubPluginContext(
+                    external_data / "sub",
+                    config={"owner_home": str(owner_home)},
+                )
+                rt_owner = WaltzPluginRuntime(ctx_owner)
+                rt_owner.close()
+                self.assertEqual(
+                    resolve_active_db_path(hermes_home=owner_home),
+                    (external_data / "sub" / "waltz.db").resolve(),
+                )
 
 
 if __name__ == "__main__":

@@ -7,11 +7,13 @@ import json
 import logging
 import os
 import threading
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
+from waltz.hermes_adapter.db_path import record_active_db_path
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.kernel.engine import WaltzKernel
@@ -201,7 +203,14 @@ class WaltzPluginRuntime:
         self.db_path = data_dir / "waltz.db"
         self.store = WaltzStore(self.db_path)
 
-        owner_home = ctx.get_config("owner_home", None) or os.environ.get("HERMES_HOME")
+        explicit_owner_home = ctx.get_config("owner_home", None)
+        env_hermes_home = os.environ.get("HERMES_HOME")
+        owner_home = explicit_owner_home or env_hermes_home
+        self._maybe_record_active_db_path(
+            data_dir=data_dir,
+            explicit_owner_home=explicit_owner_home,
+            env_hermes_home=env_hermes_home,
+        )
         self.connector: ConnectorPort = connector or HermesConnectorAdapter(
             owner_home=owner_home,
         )
@@ -220,6 +229,7 @@ class WaltzPluginRuntime:
         self.scheduler = WaltzScheduler(self.store, clock=self.clock)
 
         self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
+        self._configured_source_names: dict[str, tuple[str, ...]] = {}
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
         self._tick_interval_sec = max(0.05, float(raw_tick))
         self._scheduler_task: asyncio.Task[Any] | None = None
@@ -228,6 +238,21 @@ class WaltzPluginRuntime:
         self._stopped = False
 
         self._init_configured_sources()
+
+    def _maybe_record_active_db_path(
+        self,
+        *,
+        data_dir: Path,
+        explicit_owner_home: Any,
+        env_hermes_home: str | None,
+    ) -> None:
+        if explicit_owner_home:
+            record_active_db_path(self.db_path, hermes_home=Path(explicit_owner_home))
+            return
+        candidate_home = Path(env_hermes_home) if env_hermes_home else Path.home() / ".hermes"
+        with suppress(OSError):
+            if data_dir.resolve().is_relative_to(candidate_home.resolve()):
+                record_active_db_path(self.db_path, hermes_home=candidate_home)
 
     def _init_configured_sources(self) -> None:
         configured_ids: set[str] = set()
@@ -266,7 +291,24 @@ class WaltzPluginRuntime:
             clock=self.clock,
         )
         self.kernel.register_sources(route_id, adapters)
-        return tuple(adapter.name for adapter in adapters)
+        names = tuple(adapter.name for adapter in adapters)
+        self._configured_source_names[route_id] = names
+        return names
+
+    def _sync_route_sources_from_store(self, route_id: str) -> None:
+        route = self.store.get_route(route_id)
+        if route is None:
+            return
+        if self._configured_source_names.get(route_id) == route.sources:
+            return
+        try:
+            self._configure_route_sources(route_id, list(route.sources))
+        except Exception as exc:
+            logger.warning(
+                "Failed to refresh persisted sources for route %s: %s",
+                route_id,
+                exc,
+            )
 
     def register_tools(self) -> None:
         """Register the four Level 1 read-only/state waltz_* tools."""
@@ -335,6 +377,7 @@ class WaltzPluginRuntime:
         wakes = self.scheduler.due_wakes()
         for wake in wakes:
             try:
+                self._sync_route_sources_from_store(wake.route_id)
                 result = self.kernel.wake_route(
                     wake.route_id,
                     trigger=wake.trigger,
@@ -436,12 +479,13 @@ class WaltzPluginRuntime:
                 }
             )
 
+        default_poll_interval = int(self.ctx.get_config("default_poll_interval_sec", 600))
         poll_interval_sec = int(
             args.get(
                 "poll_interval_sec",
                 route_defaults.get(
                     "poll_interval_sec",
-                    existing.poll_interval_sec if existing is not None else 600,
+                    existing.poll_interval_sec if existing is not None else default_poll_interval,
                 ),
             )
         )
@@ -454,15 +498,16 @@ class WaltzPluginRuntime:
         else:
             daily_brief_time = None
 
+        default_timezone = str(self.ctx.get_config("default_timezone", "UTC") or "UTC")
         timezone = str(
             args.get(
                 "timezone",
                 route_defaults.get(
                     "timezone",
-                    existing.timezone if existing is not None else "UTC",
+                    existing.timezone if existing is not None else default_timezone,
                 ),
             )
-            or "UTC"
+            or default_timezone
         )
         seed = bool(args.get("seed", True))
 
@@ -611,6 +656,7 @@ class WaltzPluginRuntime:
         del kwargs
         route_id = str(args.get("route_id", "personal")).strip() or "personal"
         force_brief = bool(args.get("force_brief", False))
+        self._sync_route_sources_from_store(route_id)
         try:
             result = self.kernel.wake_route(
                 route_id,
