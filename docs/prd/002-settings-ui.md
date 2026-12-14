@@ -1,0 +1,100 @@
+# 002 — Settings UI & Operator Controls
+
+## Purpose
+
+An always-on personal assistant cannot require code edits, plugin redeployment, or gateway restarts every time the user adjusts a query filter, adds a connector source, or tunes interruption thresholds. This PRD defines the Settings UI, chat configuration parity, and run-level observability surfaces that let users configure, inspect, and debug Hermes Waltz safely at runtime.
+
+## Design Principles
+
+1. **SQLite as Single Source of Truth (SSOT)**: All per-route settings, custom connector definitions, follow-up timers, and wake run traces live in `waltz.db`. Both the Settings UI and conversational tools (`waltz_bind`, `waltz_configure`, `waltz_followup`) read and write the same canonical store.
+2. **Zero-Redeploy Live Updates**: Saving a route change in the Settings UI or via chat takes effect on the next scheduler tick without restarting `hermes-gateway.service` or redeploying the plugin.
+3. **UI and Chat Parity**: Every per-route setting editable in the Webapp UI must also be editable naturally in chat via `waltz_configure` using the same validation rules.
+4. **Transparent Debuggability**: Users must be able to inspect *what* each wake cycle fetched and *why* the triage filter stayed silent or decided to interrupt, so they can tune queries and custom instructions based on observed evidence.
+5. **Level 1 Safety by Construction**: Both built-in and custom connector configurations enforce read-only verb policies at save time and poll time. Raw credentials, access tokens, and full private email bodies are never exposed through the settings API.
+6. **Zero-Build Native Integration**: The Webapp UI ships as a single-file uncompiled ESM module (`desktop/plugin.js`) using `@hermes/plugin-sdk` and Hermes theme CSS variables (`var(--ui-*)`) with no external frontend build pipeline.
+
+## Control Surfaces
+
+| Surface | Entry Point | Scope |
+| --- | --- | --- |
+| **Hermes Webapp / Desktop Sidebar (`Waltz`)** | `desktop/plugin.js` (`SIDEBAR_NAV_AREA` `/hermes-waltz`, `ROUTES_AREA`, `PALETTE_AREA`) | Primary interactive UI for viewing/editing routes, sources, timers, run traces, and operator docs |
+| **Legacy Hermes Dashboard** | `dashboard/manifest.json` + `dashboard/dist/index.js` | Compatible tab mounting the same FastAPI backend (`/api/plugins/hermes-waltz/*`) |
+| **Plugin Manifest Config (`config_schema`)** | `plugin.yaml` (`hermes plugins config hermes-waltz`) | Global plugin defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`) |
+| **Conversational Controls** | `waltz_bind`, `waltz_configure`, `waltz_status`, `waltz_followup`, `waltz_wake_now` | Natural-language setup and live adjustments inside any bound or unbound chat |
+
+## Per-Route Configuration Model
+
+Each bound route (`personal`, `work`, etc.) is displayed as an independent card showing its bound `session_key` (read-only), `seeded_at`, `last_daily_brief_date`, and `tracked_events_count`, with the following editable sections:
+
+### 1. Core Schedule & Lifecycle Actions
+
+- **`poll_interval_sec`**: Periodic inbox polling cadence in seconds (`>= 0`; `0` disables periodic polling while keeping daily briefs and timers active).
+- **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
+- **`timezone`**: Valid IANA timezone name (for example, `Asia/Tokyo`, `UTC`).
+- **Manual `Wake Now`**: Queues a durable manual wake (`POST /routes/{route_id}/wake`) consumed by the scheduler on its next tick.
+- **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
+
+### 2. Inbox Sources & Source Config (Pre-Built Connectors)
+
+Displays only pre-built connector adapters (`googlecalendar`, `gmail`) with checkboxes and per-source parameter editors:
+
+- **`googlecalendar`**:
+  - `calendar_id` (default `"primary"`), `lookahead_hours` (default `24`), `max_results` (default `10`).
+  - `single_events` (default `true` — expands recurring series into concrete upcoming instances).
+  - `order_by` (default `"startTime"` — prevents `maxResults` truncation from dropping imminent events).
+  - `extra_params` (JSON object merged onto connector arguments at poll time without code changes).
+- **`gmail`**:
+  - `query` (default `"in:inbox is:unread"` — scopes polling to prevent archived/read messages from sliding back into top-N windows; explicit `""` opts out).
+  - `max_results` (default `10`).
+  - `extra_params` (JSON object merged onto connector arguments at poll time).
+
+### 3. Custom Connectors
+
+Allows attaching any additional read-only Hermes connector tool (for example, Notion, Linear, GitHub) without writing Python code:
+
+- Fields per entry: unique `name`, connector `tool` (`connectors__<app>__<ACTION>`), `params` (JSON object), optional `items_path` (dotted path or auto-discovered), `id_field`, `title_field`, `timestamp_field`, and `snippet_field`.
+- **Read-Only Guard**: Tools containing write/mutation/delete/send verbs are rejected with HTTP 400 on save and blocked before dispatch at poll time.
+
+### 4. Quiet Hours
+
+- `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows).
+- Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
+
+### 5. Triage & Briefing Policy
+
+- **`triage_enabled`**: Toggles the 2-stage LLM triage filter (when disabled, changed items bypass triage and notify directly).
+- **`triage_mode`**:
+  - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
+  - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, and workspace-aware judgment (fail-closed on timeout/error/invalid JSON).
+- **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
+- **`custom_instructions`**: Route-specific natural-language rules (up to 2,000 chars) injected into both triage evaluation and delivered `[hermes-waltz]` payloads.
+
+## Observability & Debugging
+
+### 1. Active Follow-Up Timers
+
+- Lists pending 1-shot follow-up timers (`title`, `due_at`, `id`) with per-timer **Cancel** (`DELETE /routes/{route_id}/timers/{timer_id}`) and an inline **Add Follow-up** form (`POST /routes/{route_id}/timers`).
+
+### 2. Paginated Recent Wake Runs & Source Errors
+
+- Displays a newest-first paginated table (`GET /routes/{route_id}/runs?limit=20&offset=0`) with `Showing X–Y of N` and **Prev / Next** controls.
+- Columns: `Trigger`, `Decision`, **`Fetched`** (total Inbox items fetched in that run), `Changed`, `Timers`, `Finished`, and `Errors`.
+
+### 3. Clickable Run Trace Inspector
+
+- Clicking any run row fetches `GET /routes/{route_id}/runs/{run_id}` and expands an inline detail panel showing:
+  - **Decision & Triage**: `decision`, `triage.mode` (`light` / `full`), `triage.workspace_dir`, `notify`, `urgency`, exact `reason`, and `selected_item_ids` (or why triage was skipped).
+  - **Fetched Inbox Items**: Every item returned during that poll with status badges (`seeded`, `changed`, `historical_absorbed`, `unchanged`), `source`, `title`, `timestamp`, and `unread` flag.
+  - **Due Timers**, **Source Errors**, and **Delivery** status with collapsible `payload_preview`.
+  - Graceful fallback message for historical runs recorded before trace logging existed.
+
+### 4. Operator Docs Viewer
+
+- A collapsible header toggle loads `GET /skills` and renders the bundled `skills/hermes-waltz/SKILL.md` and `skills/hermes-waltz/OPERATOR.md` (including source authoring pitfalls) read-only inside the Webapp.
+
+## Validation & Non-Goals
+
+- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `custom_instructions`, or write-capable connector tools are rejected before mutating SQLite.
+- **Non-Goals (Deferred)**:
+  - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
+  - Executing Level 2–4 external write approvals inside the Webapp (deferred to the Level 2–4 approval-gate milestone).
