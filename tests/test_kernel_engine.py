@@ -702,6 +702,163 @@ class TestWaltzKernel(unittest.TestCase):
                 dlv.deliveries[0][1],
             )
 
+    def test_run_traces_recorded_for_seeded_silent_triaged_silent_and_delivered(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        existing = InboxItem(
+            source="gmail",
+            item_id="m-seed",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash({"id": "m-seed", "v": 1}),
+            metadata={
+                "subject": "Seeded thread",
+                "timestamp": "2026-12-14T08:00:00Z",
+                "unread": False,
+            },
+        )
+        src = FakeSource("gmail", [existing])
+        flt = FakeFilter(
+            TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="routine newsletter, no action needed",
+            )
+        )
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+
+            # 1. SEEDED
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+            seed_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            seed_detail = store.get_run_detail("personal", seed_run_id)
+            assert seed_detail is not None
+            self.assertEqual(seed_detail["decision"], "SEEDED")
+            self.assertEqual(seed_detail["trace"]["sources_polled"], ["gmail"])
+            self.assertEqual(seed_detail["trace"]["fetched_count"], 1)
+            self.assertEqual(seed_detail["trace"]["items"][0]["status"], "seeded")
+            self.assertEqual(seed_detail["trace"]["items"][0]["title"], "Seeded thread")
+            self.assertFalse(seed_detail["trace"]["triage"]["ran"])
+            self.assertEqual(seed_detail["trace"]["triage"]["skipped_reason"], "seed")
+            self.assertFalse(seed_detail["trace"]["delivery"]["attempted"])
+
+            # 2. SILENT (unchanged + historical_absorbed)
+            clock.advance(minutes=10)
+            old_item = InboxItem(
+                source="gmail",
+                item_id="m-old",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "m-old", "v": 1}),
+                metadata={
+                    "subject": "Old receipt",
+                    "timestamp": "2026-12-13T20:00:00Z",
+                    "unread": False,
+                },
+            )
+            src.items = [existing, old_item]
+            kernel.wake_route("personal")
+            silent_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            silent_detail = store.get_run_detail("personal", silent_run_id)
+            assert silent_detail is not None
+            self.assertEqual(silent_detail["decision"], "SILENT")
+            statuses_silent = {
+                item["item_id"]: item["status"] for item in silent_detail["trace"]["items"]
+            }
+            self.assertEqual(statuses_silent["m-seed"], "unchanged")
+            self.assertEqual(statuses_silent["m-old"], "historical_absorbed")
+            self.assertFalse(silent_detail["trace"]["triage"]["ran"])
+            self.assertEqual(silent_detail["trace"]["triage"]["skipped_reason"], "no_changes")
+
+            # 3. TRIAGED_SILENT
+            clock.advance(minutes=10)
+            promo_item = InboxItem(
+                source="gmail",
+                item_id="m-promo",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "m-promo", "v": 1}),
+                metadata={
+                    "subject": "Weekly Sale",
+                    "timestamp": "2026-12-14T09:15:00Z",
+                    "unread": True,
+                },
+            )
+            src.items = [existing, promo_item]
+            kernel.wake_route("personal")
+            triaged_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            triaged_detail = store.get_run_detail("personal", triaged_run_id)
+            assert triaged_detail is not None
+            self.assertEqual(triaged_detail["decision"], "TRIAGED_SILENT")
+            self.assertTrue(triaged_detail["trace"]["triage"]["ran"])
+            self.assertFalse(triaged_detail["trace"]["triage"]["notify"])
+            self.assertEqual(
+                triaged_detail["trace"]["triage"]["reason"],
+                "routine newsletter, no action needed",
+            )
+            self.assertEqual(triaged_detail["trace"]["triage"]["selected_item_ids"], [])
+            statuses_triaged = {
+                item["item_id"]: item["status"] for item in triaged_detail["trace"]["items"]
+            }
+            self.assertEqual(statuses_triaged["m-promo"], "changed")
+            self.assertFalse(triaged_detail["trace"]["delivery"]["attempted"])
+
+            # 4. DELIVERED
+            clock.advance(minutes=10)
+            urgent_item = InboxItem(
+                source="gmail",
+                item_id="m-urgent",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "m-urgent", "v": 1}),
+                metadata={
+                    "subject": "Flight Gate Changed",
+                    "timestamp": "2026-12-14T09:25:00Z",
+                    "unread": True,
+                },
+            )
+            src.items = [existing, promo_item, urgent_item]
+            flt.decision = TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="imminent flight gate change",
+            )
+            kernel.wake_route("personal")
+            deliv_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            deliv_detail = store.get_run_detail("personal", deliv_run_id)
+            assert deliv_detail is not None
+            self.assertEqual(deliv_detail["decision"], "DELIVERED")
+            self.assertTrue(deliv_detail["trace"]["triage"]["ran"])
+            self.assertTrue(deliv_detail["trace"]["triage"]["notify"])
+            self.assertEqual(deliv_detail["trace"]["triage"]["urgency"], "high")
+            self.assertEqual(
+                deliv_detail["trace"]["triage"]["reason"],
+                "imminent flight gate change",
+            )
+            self.assertEqual(
+                deliv_detail["trace"]["triage"]["selected_item_ids"],
+                ["m-urgent"],
+            )
+            statuses_deliv = {
+                item["item_id"]: item["status"] for item in deliv_detail["trace"]["items"]
+            }
+            self.assertEqual(statuses_deliv["m-seed"], "unchanged")
+            self.assertEqual(statuses_deliv["m-promo"], "unchanged")
+            self.assertEqual(statuses_deliv["m-urgent"], "changed")
+            self.assertTrue(deliv_detail["trace"]["delivery"]["attempted"])
+            self.assertTrue(deliv_detail["trace"]["delivery"]["delivered"])
+            self.assertIsNotNone(deliv_detail["trace"]["delivery"]["digest_hash"])
+            self.assertIn(
+                "Flight Gate Changed",
+                deliv_detail["trace"]["delivery"]["payload_preview"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

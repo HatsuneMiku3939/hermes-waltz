@@ -58,6 +58,37 @@ def _seed_sample_db(db_path: Path) -> None:
             due_timers=0,
             decision="delivered",
             source_errors=[SourceError(source="gmail", error="timeout")],
+            trace={
+                "sources_polled": ["googlecalendar"],
+                "fetched_count": 1,
+                "items": [
+                    {
+                        "source": "googlecalendar",
+                        "item_id": "evt-1",
+                        "kind": "calendar_event",
+                        "title": "Flight Check-in",
+                        "status": "changed",
+                        "snapshot_hash": "abcd1234abcd1234",
+                        "timestamp": "2026-12-14T14:00:00+00:00",
+                        "unread": None,
+                    }
+                ],
+                "due_timers": [],
+                "triage": {
+                    "ran": True,
+                    "skipped_reason": None,
+                    "notify": True,
+                    "urgency": "high",
+                    "reason": "upcoming flight",
+                    "selected_item_ids": ["evt-1"],
+                },
+                "delivery": {
+                    "attempted": True,
+                    "delivered": True,
+                    "digest_hash": "deadbeef00112233",
+                    "payload_preview": "[hermes-waltz] route=personal ...",
+                },
+            },
         )
 
 
@@ -97,6 +128,7 @@ class TestWaltzDashboardService(unittest.TestCase):
         self.assertEqual(len(route_entry["active_timers"]), 1)
         self.assertEqual(route_entry["active_timers"][0]["id"], "timer-1")
         self.assertEqual(len(route_entry["recent_runs"]), 1)
+        self.assertEqual(route_entry["total_runs"], 1)
         self.assertEqual(route_entry["recent_runs"][0]["decision"], "delivered")
         self.assertEqual(
             route_entry["source_errors"],
@@ -215,6 +247,55 @@ class TestWaltzDashboardService(unittest.TestCase):
 
         with self.assertRaises(LookupError):
             self.service.delete_route("personal")
+
+    def test_list_runs_pagination_and_validation(self) -> None:
+        _seed_sample_db(self.db_path)
+        with WaltzStore(self.db_path) as store:
+            for idx in range(4):
+                store.record_run(
+                    "personal",
+                    trigger="poll",
+                    started_at=f"2026-12-14T12:1{idx}:00+00:00",
+                    finished_at=f"2026-12-14T12:1{idx}:01+00:00",
+                    changed_events=idx,
+                    due_timers=0,
+                    decision="SILENT",
+                    source_errors=[],
+                )
+
+        page1 = self.service.list_runs("personal", limit=2, offset=0)
+        self.assertEqual(page1["route_id"], "personal")
+        self.assertEqual(page1["total"], 5)
+        self.assertEqual(page1["limit"], 2)
+        self.assertEqual(page1["offset"], 0)
+        self.assertEqual(len(page1["runs"]), 2)
+        self.assertTrue(page1["has_more"])
+
+        page2 = self.service.list_runs("personal", limit=2, offset=2)
+        self.assertEqual(page2["total"], 5)
+        self.assertEqual(len(page2["runs"]), 2)
+        self.assertTrue(page2["has_more"])
+
+        page3 = self.service.list_runs("personal", limit=2, offset=4)
+        self.assertEqual(page3["total"], 5)
+        self.assertEqual(len(page3["runs"]), 1)
+        self.assertFalse(page3["has_more"])
+
+        # Bounds validation -> ValueError
+        for bad_kwargs in (
+            {"limit": 0, "offset": 0},
+            {"limit": 101, "offset": 0},
+            {"limit": -5, "offset": 0},
+            {"limit": 20, "offset": -1},
+            {"limit": True, "offset": 0},
+            {"limit": 20, "offset": False},
+        ):
+            with self.assertRaises(ValueError):
+                self.service.list_runs("personal", **bad_kwargs)
+
+        # Unknown route -> LookupError
+        with self.assertRaises(LookupError):
+            self.service.list_runs("missing", limit=20, offset=0)
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi is not installed in this Python environment")
@@ -366,6 +447,69 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         skills_data = skills_resp.json()
         self.assertIn("Hermes Waltz Operator Skill", skills_data["skill_md"])
         self.assertTrue(len(skills_data["operator_md"]) > 0)
+
+    def test_fastapi_get_run_detail_200_and_404(self) -> None:
+        overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
+        run_summary = overview["routes"][0]["recent_runs"][0]
+        run_id = run_summary["id"]
+        self.assertTrue(run_summary["has_trace"])
+
+        detail_resp = self.client.get(f"/api/plugins/hermes-waltz/routes/personal/runs/{run_id}")
+        self.assertEqual(detail_resp.status_code, 200)
+        detail = detail_resp.json()
+        self.assertEqual(detail["id"], run_id)
+        self.assertEqual(detail["route_id"], "personal")
+        self.assertEqual(detail["trace"]["triage"]["reason"], "upcoming flight")
+        self.assertEqual(detail["trace"]["items"][0]["title"], "Flight Check-in")
+        self.assertTrue(detail["trace"]["delivery"]["delivered"])
+
+        missing_run = self.client.get("/api/plugins/hermes-waltz/routes/personal/runs/999999")
+        self.assertEqual(missing_run.status_code, 404)
+
+        missing_route = self.client.get(f"/api/plugins/hermes-waltz/routes/unknown/runs/{run_id}")
+        self.assertEqual(missing_route.status_code, 404)
+
+    def test_fastapi_list_runs_pagination_and_errors(self) -> None:
+        with WaltzStore(self.db_path) as store:
+            for idx in range(4):
+                store.record_run(
+                    "personal",
+                    trigger="poll",
+                    started_at=f"2026-12-14T12:2{idx}:00+00:00",
+                    finished_at=f"2026-12-14T12:2{idx}:01+00:00",
+                    changed_events=idx,
+                    due_timers=0,
+                    decision="SILENT",
+                    source_errors=[],
+                )
+
+        # Total is now 5 (1 seeded + 4 added); newest first -> IDs [5, 4, 3, 2, 1]
+        page2 = self.client.get("/api/plugins/hermes-waltz/routes/personal/runs?limit=2&offset=2")
+        self.assertEqual(page2.status_code, 200)
+        body = page2.json()
+        self.assertEqual(body["route_id"], "personal")
+        self.assertEqual(body["total"], 5)
+        self.assertEqual(body["limit"], 2)
+        self.assertEqual(body["offset"], 2)
+        self.assertTrue(body["has_more"])
+        self.assertEqual([r["id"] for r in body["runs"]], [3, 2])
+
+        last_page = self.client.get(
+            "/api/plugins/hermes-waltz/routes/personal/runs?limit=2&offset=4"
+        )
+        self.assertEqual(last_page.status_code, 200)
+        last_body = last_page.json()
+        self.assertFalse(last_body["has_more"])
+        self.assertEqual([r["id"] for r in last_body["runs"]], [1])
+
+        # Invalid bounds -> 400
+        for query in ("limit=0", "limit=101", "offset=-1", "limit=-1&offset=0"):
+            bad = self.client.get(f"/api/plugins/hermes-waltz/routes/personal/runs?{query}")
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for query {query}")
+
+        # Unknown route -> 404
+        missing = self.client.get("/api/plugins/hermes-waltz/routes/unknown/runs?limit=2&offset=0")
+        self.assertEqual(missing.status_code, 404)
 
 
 if __name__ == "__main__":
