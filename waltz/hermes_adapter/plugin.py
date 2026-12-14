@@ -273,8 +273,7 @@ class WaltzPluginRuntime:
             schema=_WALTZ_BIND_SCHEMA,
             handler=self.handle_bind,
             description=(
-                "Bind a Waltz route to the current chat channel and perform a "
-                "silent baseline seed."
+                "Bind a Waltz route to the current chat channel and perform a silent baseline seed."
             ),
             emoji="🔗",
         )

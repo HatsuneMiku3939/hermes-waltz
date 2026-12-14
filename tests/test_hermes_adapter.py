@@ -477,9 +477,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 self.assertEqual(ctx.injected_messages, [])
 
                 # 2. Immediate wake with unchanged inbox -> SILENT, zero LLM & delivery calls
-                wake1 = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake1 = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertTrue(wake1["ok"])
                 self.assertEqual(wake1["decision"], "SILENT")
                 self.assertEqual(len(llm.calls), 0)
@@ -488,9 +486,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 # 3. New inbox item arrives while gateway injection is disabled -> DELIVERY_FAILED
                 fake_source.items.append(_make_item("fake_inbox", "new-1", "Gate changed to B12"))
                 ctx.allow_gateway_injection = False
-                wake2 = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake2 = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertTrue(wake2["ok"])
                 self.assertEqual(wake2["decision"], "DELIVERY_FAILED")
                 self.assertFalse(wake2["delivered"])
@@ -498,17 +494,13 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
 
                 # 4. Re-enable gateway injection -> uncommitted item retries and delivers
                 ctx.allow_gateway_injection = True
-                wake3 = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake3 = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertTrue(wake3["ok"])
                 self.assertEqual(wake3["decision"], "DELIVERED")
                 self.assertTrue(wake3["delivered"])
 
                 # 5. Repeat wake settles back to SILENT
-                wake4 = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake4 = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertEqual(wake4["decision"], "SILENT")
 
                 # 6. Schedule 1-shot follow-up via waltz_followup and verify via waltz_status
@@ -542,9 +534,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 # 7. Advance clock past follow-up due_at -> fires without calling LLM triage
                 llm_calls_before = len(llm.calls)
                 clock.advance(minutes=31)
-                wake5 = json.loads(
-                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
-                )
+                wake5 = json.loads(ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"}))
                 self.assertEqual(wake5["decision"], "DELIVERED")
                 self.assertEqual(wake5["due_timers"], 1)
                 self.assertEqual(len(llm.calls), llm_calls_before)
