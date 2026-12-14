@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from collections.abc import Callable, Mapping, Sequence
@@ -435,6 +436,56 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 self.assertTrue(runtime._stopped)
 
         asyncio.run(_run())
+
+    def test_thread_scheduler_fallback_runs_due_wake_and_stops_on_close(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={"tick_interval_sec": 0.05},
+                allow_gateway_injection=True,
+            )
+            runtime = register(ctx)
+            thread = runtime._scheduler_thread
+            try:
+                self.assertEqual(ctx.spawned_tasks, [])
+                self.assertIsNotNone(thread)
+                assert thread is not None
+                self.assertTrue(thread.is_alive())
+                self.assertTrue(thread.daemon)
+                self.assertEqual(thread.name, "waltz-scheduler")
+
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {"route_id": "personal", "session_key": "discord:dm:42", "seed": False}
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                fu_resp = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Thread fallback reminder",
+                            "delay_minutes": 0,
+                        }
+                    )
+                )
+                self.assertTrue(fu_resp["ok"])
+
+                deadline = time.monotonic() + 2.0
+                while not ctx.injected_messages and time.monotonic() < deadline:
+                    time.sleep(0.02)
+
+                self.assertGreaterEqual(len(ctx.injected_messages), 1)
+                self.assertEqual(ctx.injected_messages[0]["session_key"], "discord:dm:42")
+                self.assertIn("Thread fallback reminder", ctx.injected_messages[0]["content"])
+            finally:
+                ctx.trigger_unload()
+
+            self.assertTrue(runtime._stopped)
+            self.assertIsNone(runtime._scheduler_thread)
+            assert thread is not None
+            self.assertFalse(thread.is_alive())
 
     def test_bind_seed_status_followup_and_wake_now_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

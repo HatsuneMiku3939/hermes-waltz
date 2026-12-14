@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -220,8 +221,10 @@ class WaltzPluginRuntime:
 
         self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
-        self._tick_interval_sec = max(1.0, float(raw_tick))
+        self._tick_interval_sec = max(0.05, float(raw_tick))
         self._scheduler_task: asyncio.Task[Any] | None = None
+        self._scheduler_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
         self._stopped = False
 
         self._init_configured_sources()
@@ -306,25 +309,33 @@ class WaltzPluginRuntime:
         )
 
     def start_scheduler(self) -> None:
-        """Spawn the background asyncio scheduler loop if an event loop is running."""
+        """Spawn the background scheduler loop (asyncio task or daemon thread fallback)."""
+        if self._stopped:
+            return
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            logger.debug("No running event loop; skipping Waltz background scheduler task.")
+            if self._scheduler_thread is None or not self._scheduler_thread.is_alive():
+                thread = threading.Thread(
+                    target=self._run_scheduler_thread_loop,
+                    name="waltz-scheduler",
+                    daemon=True,
+                )
+                self._scheduler_thread = thread
+                thread.start()
             return
         self._scheduler_task = self.ctx.spawn_task(
             self.run_scheduler_loop(),
             name="waltz-scheduler",
         )
 
-    async def run_scheduler_tick(self) -> list[WakeResult]:
-        """Run one scheduler tick, executing all due wakes off the event loop thread."""
+    def run_scheduler_tick_sync(self) -> list[WakeResult]:
+        """Run one scheduler tick synchronously, executing all due wakes."""
         results: list[WakeResult] = []
         wakes = self.scheduler.due_wakes()
         for wake in wakes:
             try:
-                result = await asyncio.to_thread(
-                    self.kernel.wake_route,
+                result = self.kernel.wake_route(
                     wake.route_id,
                     trigger=wake.trigger,
                     force_brief=wake.force_brief,
@@ -339,6 +350,22 @@ class WaltzPluginRuntime:
                 )
         return results
 
+    async def run_scheduler_tick(self) -> list[WakeResult]:
+        """Run one scheduler tick, executing all due wakes off the event loop thread."""
+        return await asyncio.to_thread(self.run_scheduler_tick_sync)
+
+    def _run_scheduler_thread_loop(self) -> None:
+        """Periodically check due wakes on a daemon thread until stopped."""
+        while not self._stopped:
+            if self._stop_event.wait(self._tick_interval_sec):
+                break
+            if self._stopped:
+                break
+            try:
+                self.run_scheduler_tick_sync()
+            except Exception:
+                logger.exception("Waltz background scheduler thread tick failed.")
+
     async def run_scheduler_loop(self) -> None:
         """Periodically check due wakes until cancelled or closed."""
         try:
@@ -349,12 +376,17 @@ class WaltzPluginRuntime:
             logger.debug("Waltz background scheduler loop cancelled.")
 
     def close(self) -> None:
-        """Cancel the background scheduler task and close the SQLite store."""
+        """Stop the background scheduler (task or thread) and close the SQLite store."""
         self._stopped = True
+        self._stop_event.set()
         task = self._scheduler_task
         self._scheduler_task = None
         if task is not None and not task.done():
             task.cancel()
+        thread = self._scheduler_thread
+        self._scheduler_thread = None
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
         self.store.close()
 
     def handle_bind(self, args: dict[str, Any], **kwargs: Any) -> str:
