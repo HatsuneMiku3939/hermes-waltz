@@ -118,7 +118,9 @@ class WaltzStore:
             self._conn.commit()
 
     def _migrate_schema(self) -> None:
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(routes)").fetchall()}
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(routes)").fetchall()
+        }
         if "settings_json" not in columns:
             self._conn.execute(
                 "ALTER TABLE routes ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
