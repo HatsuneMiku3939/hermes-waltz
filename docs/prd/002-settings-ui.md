@@ -88,9 +88,9 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
   - **Due Timers**, **Source Errors**, and **Delivery** status with collapsible `payload_preview`.
   - Graceful fallback message for historical runs recorded before trace logging existed.
 
-### 4. Operator Docs Viewer
+### 4. Operator Skill Viewer
 
-- A collapsible header toggle loads `GET /skills` and renders the bundled `skills/hermes-waltz/SKILL.md` and `skills/hermes-waltz/OPERATOR.md` (including source authoring pitfalls) read-only inside the Webapp.
+- A collapsible header toggle loads `GET /skills` and renders the bundled `skills/hermes-waltz/SKILL.md` (including tools, source & query pitfalls, and `[hermes-waltz]` wake payload handling) read-only inside the Webapp.
 
 ## Validation & Non-Goals
 

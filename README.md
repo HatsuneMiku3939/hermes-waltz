@@ -87,7 +87,7 @@ plugins:
 
 Hermes Waltz exposes three native Hermes configuration and operator surfaces:
 
-- **Hermes Gateway Webapp / Desktop Sidebar (`Waltz` via [`desktop/plugin.js`](desktop/plugin.js)):** Registers **`Waltz`** directly in the Hermes left sidebar (`SIDEBAR_NAV_AREA` at `/hermes-waltz`) and command palette (`Open Hermes Waltz`). From this panel you can inspect every bound route, trigger **Wake Now** (queued durably for the next scheduler tick), manage **Active Follow-up Timers**, review **Recent Wake Runs & Source Errors** with a clickable, paginated **Run Trace Inspector** (including **Fetched** item counts, triage reasoning, and delivery previews), open the collapsible **Operator Docs (`SKILL.md` / `OPERATOR.md`)** viewer, and edit all per-route settings live:
+- **Hermes Gateway Webapp / Desktop Sidebar (`Waltz` via [`desktop/plugin.js`](desktop/plugin.js)):** Registers **`Waltz`** directly in the Hermes left sidebar (`SIDEBAR_NAV_AREA` at `/hermes-waltz`) and command palette (`Open Hermes Waltz`). From this panel you can inspect every bound route, trigger **Wake Now** (queued durably for the next scheduler tick), manage **Active Follow-up Timers**, review **Recent Wake Runs & Source Errors** with a clickable, paginated **Run Trace Inspector** (including **Fetched** item counts, triage reasoning, and delivery previews), open the collapsible **Operator Skill (`SKILL.md`)** viewer, and edit all per-route settings live:
   - **Core schedule:** `poll_interval_sec`, `daily_brief_time` (`HH:MM`), and IANA `timezone`.
   - **Inbox Sources & Per-Source Config:** toggle `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON), `gmail` (`query`, `max_results`, `extra_params` JSON), `weather` (`label`, `latitude`, `longitude`), or custom sources.
   - **Connector Sources:** view, add, edit, and remove generic read-only Hermes connector sources (`custom_sources`) with tool parameter JSON and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
@@ -96,9 +96,9 @@ Hermes Waltz exposes three native Hermes configuration and operator surfaces:
 - **Classic Hermes Web Dashboard (`Waltz` tab at `/hermes-waltz`):** Backed by the same `/api/plugins/hermes-waltz/*` API (`dashboard/plugin_api.py` and `dashboard/dist/index.js`). All edits persist directly to SQLite `waltz.db` and are picked up by the running `waltz-scheduler` on its next tick without restarting the gateway.
 - **Plugin-level defaults (`hermes plugins config hermes-waltz`):** `plugin.yaml` declares a `config_schema` for `tick_interval_sec`, `default_poll_interval_sec`, and `default_timezone`, allowing you to inspect and edit plugin defaults natively via `hermes plugins config hermes-waltz` or the Plugins settings panel.
 
-### Bundled Operator Skill (`hermes-waltz:operator`)
+### Bundled Operator Skill (`hermes-waltz`)
 
-Hermes automatically discovers the bundled operator skill in [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md) and its detailed reference [`skills/hermes-waltz/OPERATOR.md`](skills/hermes-waltz/OPERATOR.md). Invoke or reference `hermes-waltz:operator` (or ask Hermes to bind/inspect Waltz routes, schedule follow-ups, or explain `[hermes-waltz]` proactive alerts) so the agent follows Waltz's durable SQLite status-lookup workflow, treats `<untrusted_external_excerpt>` strictly as data, and stays within read-only safety boundaries. You can also read both documents directly inside the Webapp `Waltz` sidebar via the **Operator Docs** toggle.
+Hermes automatically discovers the bundled operator skill in [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md). Invoke or reference `hermes-waltz` (or ask Hermes to bind/inspect Waltz routes, schedule follow-ups, or explain `[hermes-waltz]` proactive alerts) so the agent follows Waltz's durable SQLite status-lookup workflow, treats `<untrusted_external_excerpt>` strictly as data, and stays within read-only safety boundaries. You can also read `SKILL.md` directly inside the Webapp `Waltz` sidebar via the **Operator Skill (SKILL.md)** toggle.
 
 ## Architecture & Development
 
@@ -107,7 +107,7 @@ Hermes Waltz is organized into four layers with a strict isolation boundary:
 - `waltz/kernel/` — Pure Python 3.11+ & SQLite (`WAL` mode) workflow engine, scheduler, and store (`zero` imports from `hermes_cli` or `gateway`).
 - `waltz/sources/` — Customizable read-only Inbox source adapters (`googlecalendar`, `gmail`, `weather`) and `SourceRegistry`.
 - `waltz/hermes_adapter/` — Hermes `PluginContext` integration (`ConnectorPort`, `FilterPort`, `DeliveryAdapter`, `WaltzPluginRuntime`, and `waltz_*` tools).
-- `skills/hermes-waltz/` — Bundled `SKILL.md` and `OPERATOR.md` guidance for Hermes.
+- `skills/hermes-waltz/` — Bundled `SKILL.md` operator guidance for Hermes.
 
 ### Documentation
 

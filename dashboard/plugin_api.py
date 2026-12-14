@@ -137,7 +137,7 @@ class WaltzDashboardService:
         return {"ok": True, "queued": True}
 
     def get_skills(self) -> dict[str, str]:
-        """Return read-only bundled SKILL.md and OPERATOR.md contents."""
+        """Return read-only bundled SKILL.md contents (with backward-compatible operator_md key)."""
         skill_path = self._skills_dir / "SKILL.md"
         operator_path = self._skills_dir / "OPERATOR.md"
         return {
