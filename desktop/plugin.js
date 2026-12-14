@@ -1,0 +1,1943 @@
+/**
+ * Hermes Waltz - Native Hermes Gateway Webapp / Desktop sidebar plugin.
+ *
+ * Uncompiled single-file ESM loaded directly by Hermes Desktop / Webapp.
+ * Uses only the three allowed module specifiers, jsx()/jsxs() calls (no JSX
+ * syntax), and Hermes CSS theme variables (zero hex or rgb literals).
+ */
+
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Input,
+  PALETTE_AREA,
+  ROUTES_AREA,
+  SIDEBAR_NAV_AREA,
+  Switch,
+  Textarea,
+  host,
+} from '@hermes/plugin-sdk'
+import { useCallback, useEffect, useState } from 'react'
+import { jsx, jsxs } from 'react/jsx-runtime'
+
+const ROUTE = '/hermes-waltz'
+const STYLE_ID = 'hermes-waltz-styles'
+const MAX_CUSTOM_INSTRUCTIONS = 2000
+
+const CSS = `
+.hw-page {
+  height: 100%;
+  overflow-y: auto;
+  background: var(--ui-surface-background);
+  color: var(--ui-text-primary);
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+}
+
+.hw-container {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 24px 28px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.hw-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+}
+
+.hw-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hw-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.hw-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ui-text-primary);
+}
+
+.hw-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hw-mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+}
+
+.hw-db-badge {
+  max-width: 440px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hw-card {
+  background: var(--ui-surface-secondary);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.hw-card-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-card-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hw-card-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hw-route-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hw-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 16px;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-meta-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hw-meta-label {
+  color: var(--ui-text-quaternary);
+  flex-shrink: 0;
+}
+
+.hw-code-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--ui-surface-background);
+  border: 1px solid var(--ui-stroke-secondary);
+  color: var(--ui-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hw-card-body {
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.hw-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-stroke-secondary);
+}
+
+.hw-section-first {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.hw-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-field-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.hw-field-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.hw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hw-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-text-secondary);
+}
+
+.hw-hint {
+  font-size: 11.5px;
+  color: var(--ui-text-quaternary);
+}
+
+.hw-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.hw-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  font-size: 13px;
+  color: var(--ui-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hw-subpanel {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-subpanel-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-secondary);
+}
+
+.hw-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hw-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hw-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.hw-status-ok {
+  font-size: 12px;
+  color: var(--ui-accent, var(--ui-text-primary));
+}
+
+.hw-status-err {
+  font-size: 12px;
+  color: var(--ui-red, var(--ui-text-primary));
+}
+
+.hw-wake-queued {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-accent, var(--ui-text-primary));
+}
+
+.hw-timer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-timer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+}
+
+.hw-timer-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hw-timer-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ui-text-primary);
+}
+
+.hw-timer-meta {
+  font-size: 11.5px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.hw-inline-grow {
+  flex: 1 1 220px;
+}
+
+.hw-inline-delay {
+  width: 128px;
+}
+
+.hw-runs-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 8px;
+  background: var(--ui-surface-background);
+}
+
+.hw-runs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.hw-runs-table th,
+.hw-runs-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--ui-stroke-secondary);
+  vertical-align: top;
+}
+
+.hw-runs-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.hw-runs-table th {
+  font-weight: 600;
+  color: var(--ui-text-secondary);
+  background: var(--ui-surface-secondary);
+  white-space: nowrap;
+}
+
+.hw-error-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--ui-red, var(--ui-text-primary));
+  font-size: 11.5px;
+}
+
+.hw-docs-panel {
+  background: var(--ui-surface-secondary);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 12px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hw-docs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hw-docs-pre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-primary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.hw-empty {
+  padding: 28px 24px;
+  border-radius: 12px;
+  border: 1px dashed var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-empty-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-empty-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ui-text-secondary);
+}
+
+.hw-alert-box {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hw-char-count {
+  font-size: 11px;
+  color: var(--ui-text-quaternary);
+  text-align: right;
+}
+`
+
+function installStyles() {
+  if (typeof document === 'undefined') {
+    return () => undefined
+  }
+  const existing = document.getElementById(STYLE_ID)
+  if (existing) {
+    return () => undefined
+  }
+  const node = document.createElement('style')
+  node.id = STYLE_ID
+  node.textContent = CSS
+  document.head.append(node)
+  return () => node.remove()
+}
+
+function errorMessage(err, fallback) {
+  if (!err) {
+    return fallback
+  }
+  if (typeof err === 'string') {
+    return err
+  }
+  if (typeof err.message === 'string' && err.message.trim()) {
+    return err.message
+  }
+  if (typeof err.detail === 'string' && err.detail.trim()) {
+    return err.detail
+  }
+  return fallback
+}
+
+function normalizeSourceName(entry) {
+  if (typeof entry === 'string') {
+    return entry.trim().toLowerCase()
+  }
+  if (entry && typeof entry === 'object' && typeof entry.type === 'string') {
+    return entry.type.trim().toLowerCase()
+  }
+  return ''
+}
+
+function normalizeSourceList(entries) {
+  const seen = new Set()
+  const out = []
+  for (const entry of entries || []) {
+    const name = normalizeSourceName(entry)
+    if (name && !seen.has(name)) {
+      seen.add(name)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+function formatTimestamp(isoString) {
+  if (!isoString) {
+    return '—'
+  }
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) {
+    return String(isoString)
+  }
+  return parsed.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function formatSourceError(errItem) {
+  if (typeof errItem === 'string') {
+    return errItem
+  }
+  if (errItem && typeof errItem === 'object') {
+    const src = errItem.source ? String(errItem.source) : 'source'
+    const msg = errItem.error ? String(errItem.error) : JSON.stringify(errItem)
+    return `${src}: ${msg}`
+  }
+  return String(errItem)
+}
+
+function decisionVariant(decision) {
+  const value = String(decision || '').toUpperCase()
+  if (value === 'DELIVERED' || value === 'NOTIFIED') {
+    return 'default'
+  }
+  if (value === 'DELIVERY_FAILED' || value === 'ERROR' || value === 'FAILED') {
+    return 'destructive'
+  }
+  return 'secondary'
+}
+
+function readSourceConfig(settings, name) {
+  const configs = settings && typeof settings.source_configs === 'object' && settings.source_configs
+    ? settings.source_configs
+    : {}
+  const cfg = configs[name]
+  return cfg && typeof cfg === 'object' ? cfg : {}
+}
+
+function initialDraft(route) {
+  const settings = route && typeof route.settings === 'object' && route.settings ? route.settings : {}
+  const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
+  const gmailCfg = readSourceConfig(settings, 'gmail')
+  const gcalCfg = readSourceConfig(settings, 'googlecalendar')
+  const weatherCfg = readSourceConfig(settings, 'weather')
+
+  return {
+    sources: normalizeSourceList(route.sources),
+    pollInterval:
+      route.poll_interval_sec !== undefined && route.poll_interval_sec !== null
+        ? String(route.poll_interval_sec)
+        : '600',
+    dailyBriefTime: route.daily_brief_time || '',
+    timezone: route.timezone || 'UTC',
+    gmailQuery: typeof gmailCfg.query === 'string' ? gmailCfg.query : 'in:inbox is:unread',
+    gmailMaxResults:
+      gmailCfg.max_results !== undefined && gmailCfg.max_results !== null
+        ? String(gmailCfg.max_results)
+        : '',
+    gcalCalendarId:
+      typeof gcalCfg.calendar_id === 'string' && gcalCfg.calendar_id.trim()
+        ? gcalCfg.calendar_id
+        : 'primary',
+    gcalLookaheadHours:
+      gcalCfg.lookahead_hours !== undefined && gcalCfg.lookahead_hours !== null
+        ? String(gcalCfg.lookahead_hours)
+        : '24',
+    gcalMaxResults:
+      gcalCfg.max_results !== undefined && gcalCfg.max_results !== null
+        ? String(gcalCfg.max_results)
+        : '20',
+    weatherLabel: typeof weatherCfg.label === 'string' ? weatherCfg.label : '',
+    weatherLat:
+      weatherCfg.latitude !== undefined && weatherCfg.latitude !== null
+        ? String(weatherCfg.latitude)
+        : '',
+    weatherLon:
+      weatherCfg.longitude !== undefined && weatherCfg.longitude !== null
+        ? String(weatherCfg.longitude)
+        : '',
+    quietEnabled: Boolean(quiet.enabled),
+    quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
+    quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
+    triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
+    customInstructions:
+      typeof settings.custom_instructions === 'string' ? settings.custom_instructions : '',
+  }
+}
+
+function OperatorDocsPanel({ ctx, onClose }) {
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [docs, setDocs] = useState({ skill_md: '', operator_md: '' })
+  const [activeDoc, setActiveDoc] = useState('skill')
+
+  const loadSkills = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await ctx.rest('/skills')
+      setDocs({
+        skill_md: data && typeof data.skill_md === 'string' ? data.skill_md : '',
+        operator_md: data && typeof data.operator_md === 'string' ? data.operator_md : '',
+      })
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to load operator documentation.'))
+    } finally {
+      setLoading(false)
+    }
+  }, [ctx])
+
+  useEffect(() => {
+    void loadSkills()
+  }, [loadSkills])
+
+  const content = activeDoc === 'skill' ? docs.skill_md : docs.operator_md
+
+  return jsxs('section', {
+    className: 'hw-docs-panel',
+    'aria-label': 'Operator Documentation',
+    children: [
+      jsxs('div', {
+        className: 'hw-docs-tabs',
+        children: [
+          jsxs('div', {
+            className: 'hw-header-actions',
+            children: [
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: activeDoc === 'skill' ? 'default' : 'outline',
+                onClick: () => setActiveDoc('skill'),
+                children: 'SKILL.md',
+              }),
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: activeDoc === 'operator' ? 'default' : 'outline',
+                onClick: () => setActiveDoc('operator'),
+                children: 'OPERATOR.md',
+              }),
+            ],
+          }),
+          jsx(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            onClick: onClose,
+            children: 'Hide Docs',
+          }),
+        ],
+      }),
+      loading
+        ? jsx('p', { className: 'hw-subtitle', children: 'Loading SKILL.md and OPERATOR.md…' })
+        : error
+          ? jsxs('div', {
+              className: 'hw-status-bar',
+              children: [
+                jsx('span', { className: 'hw-status-err', role: 'alert', children: error }),
+                jsx(Button, {
+                  type: 'button',
+                  size: 'sm',
+                  variant: 'outline',
+                  onClick: () => void loadSkills(),
+                  children: 'Retry',
+                }),
+              ],
+            })
+          : jsx('pre', {
+              className: 'hw-docs-pre',
+              children: content || 'No documentation file found.',
+            }),
+    ],
+  })
+}
+
+function RouteCard({ ctx, entry, availableSources, onRefresh }) {
+  const route = entry.route || {}
+  const routeId = route.route_id || ''
+  const activeTimers = Array.isArray(entry.active_timers) ? entry.active_timers : []
+  const recentRuns = Array.isArray(entry.recent_runs) ? entry.recent_runs : []
+  const routeSourceErrors = Array.isArray(entry.source_errors) ? entry.source_errors : []
+  const trackedCount = Number(entry.tracked_events_count || 0)
+  const pendingManualWake = Boolean(route.pending_manual_wake)
+
+  const syncKey = JSON.stringify({
+    routeId,
+    updatedAt: route.updated_at,
+    sources: route.sources,
+    poll: route.poll_interval_sec,
+    brief: route.daily_brief_time,
+    tz: route.timezone,
+    settings: route.settings,
+  })
+
+  const [draft, setDraft] = useState(() => initialDraft(route))
+  const [saving, setSaving] = useState(false)
+  const [saveFeedback, setSaveFeedback] = useState(null)
+  const [waking, setWaking] = useState(false)
+  const [wakeFeedback, setWakeFeedback] = useState(null)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  const [followupTitle, setFollowupTitle] = useState('')
+  const [followupDelay, setFollowupDelay] = useState('30')
+  const [addingTimer, setAddingTimer] = useState(false)
+  const [cancellingTimerId, setCancellingTimerId] = useState(null)
+  const [timerFeedback, setTimerFeedback] = useState(null)
+
+  useEffect(() => {
+    setDraft(initialDraft(route))
+  }, [syncKey])
+
+  const updateDraft = (patch) => {
+    setSaveFeedback(null)
+    setDraft((prev) => Object.assign({}, prev, patch))
+  }
+
+  const allSourceOptions = normalizeSourceList([
+    'googlecalendar',
+    'gmail',
+    'weather',
+    ...(availableSources || []),
+    ...(route.sources || []),
+    ...draft.sources,
+  ])
+
+  const toggleSource = (sourceName, checked) => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      const has = prev.sources.includes(sourceName)
+      const nextChecked = typeof checked === 'boolean' ? checked : !has
+      const nextSources = nextChecked
+        ? (has ? prev.sources : [...prev.sources, sourceName])
+        : prev.sources.filter((item) => item !== sourceName)
+      return Object.assign({}, prev, { sources: nextSources })
+    })
+  }
+
+  const handleWakeNow = async () => {
+    setWaking(true)
+    setWakeFeedback(null)
+    try {
+      await ctx.rest('/routes/' + encodeURIComponent(routeId) + '/wake', {
+        method: 'POST',
+      })
+      setWakeFeedback({ kind: 'ok', text: 'Queued for next tick' })
+      await onRefresh()
+    } catch (err) {
+      setWakeFeedback({
+        kind: 'error',
+        text: errorMessage(err, 'Failed to queue manual wake.'),
+      })
+    } finally {
+      setWaking(false)
+    }
+  }
+
+  const handleSaveSettings = async (event) => {
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault()
+    }
+    setSaveFeedback(null)
+
+    const parsedPoll = Number(draft.pollInterval)
+    if (!Number.isInteger(parsedPoll) || parsedPoll < 0) {
+      setSaveFeedback({
+        kind: 'error',
+        text: 'Poll interval must be a non-negative integer.',
+      })
+      return
+    }
+
+    const trimmedTz = draft.timezone.trim()
+    if (!trimmedTz) {
+      setSaveFeedback({
+        kind: 'error',
+        text: 'Timezone is required (IANA format, e.g. Asia/Tokyo or UTC).',
+      })
+      return
+    }
+
+    const existingConfigs =
+      route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
+        ? Object.assign({}, route.settings.source_configs)
+        : {}
+
+    if (draft.sources.includes('gmail')) {
+      const gmailCfg = {
+        query: draft.gmailQuery.trim() || 'in:inbox is:unread',
+      }
+      if (draft.gmailMaxResults.trim() !== '') {
+        const maxRes = Number(draft.gmailMaxResults)
+        if (!Number.isInteger(maxRes) || maxRes < 1 || maxRes > 100) {
+          setSaveFeedback({
+            kind: 'error',
+            text: 'Gmail max_results must be an integer between 1 and 100.',
+          })
+          return
+        }
+        gmailCfg.max_results = maxRes
+      }
+      existingConfigs.gmail = gmailCfg
+    }
+
+    if (draft.sources.includes('googlecalendar')) {
+      const calId = draft.gcalCalendarId.trim() || 'primary'
+      const lookahead = Number(draft.gcalLookaheadHours)
+      if (!Number.isInteger(lookahead) || lookahead < 1 || lookahead > 720) {
+        setSaveFeedback({
+          kind: 'error',
+          text: 'Google Calendar lookahead_hours must be an integer between 1 and 720.',
+        })
+        return
+      }
+      const maxRes = Number(draft.gcalMaxResults)
+      if (!Number.isInteger(maxRes) || maxRes < 1 || maxRes > 100) {
+        setSaveFeedback({
+          kind: 'error',
+          text: 'Google Calendar max_results must be an integer between 1 and 100.',
+        })
+        return
+      }
+      existingConfigs.googlecalendar = {
+        calendar_id: calId,
+        lookahead_hours: lookahead,
+        max_results: maxRes,
+      }
+    }
+
+    if (draft.sources.includes('weather')) {
+      const weatherCfg = {}
+      if (draft.weatherLabel.trim()) {
+        weatherCfg.label = draft.weatherLabel.trim()
+      }
+      if (draft.weatherLat.trim() !== '') {
+        const lat = Number(draft.weatherLat)
+        if (Number.isNaN(lat) || lat < -90 || lat > 90) {
+          setSaveFeedback({
+            kind: 'error',
+            text: 'Weather latitude must be a number between -90 and 90.',
+          })
+          return
+        }
+        weatherCfg.latitude = lat
+      }
+      if (draft.weatherLon.trim() !== '') {
+        const lon = Number(draft.weatherLon)
+        if (Number.isNaN(lon) || lon < -180 || lon > 180) {
+          setSaveFeedback({
+            kind: 'error',
+            text: 'Weather longitude must be a number between -180 and 180.',
+          })
+          return
+        }
+        weatherCfg.longitude = lon
+      }
+      existingConfigs.weather = weatherCfg
+    }
+
+    if (draft.customInstructions.length > MAX_CUSTOM_INSTRUCTIONS) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Custom instructions must be at most ${MAX_CUSTOM_INSTRUCTIONS} characters.`,
+      })
+      return
+    }
+
+    const body = {
+      sources: draft.sources,
+      poll_interval_sec: parsedPoll,
+      daily_brief_time: draft.dailyBriefTime.trim() ? draft.dailyBriefTime.trim() : null,
+      timezone: trimmedTz,
+      source_configs: existingConfigs,
+      quiet_hours: {
+        enabled: draft.quietEnabled,
+        start: draft.quietStart.trim() || '23:00',
+        end: draft.quietEnd.trim() || '07:00',
+      },
+      triage_enabled: draft.triageEnabled,
+      custom_instructions: draft.customInstructions,
+    }
+
+    setSaving(true)
+    try {
+      await ctx.rest('/routes/' + encodeURIComponent(routeId), {
+        method: 'PUT',
+        body,
+      })
+      setSaveFeedback({ kind: 'ok', text: 'Settings saved.' })
+      await onRefresh()
+    } catch (err) {
+      setSaveFeedback({
+        kind: 'error',
+        text: errorMessage(err, 'Failed to save route settings.'),
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDeleteRoute = async () => {
+    setDeleting(true)
+    setSaveFeedback(null)
+    try {
+      await ctx.rest('/routes/' + encodeURIComponent(routeId), {
+        method: 'DELETE',
+      })
+      await onRefresh()
+    } catch (err) {
+      setSaveFeedback({
+        kind: 'error',
+        text: errorMessage(err, 'Failed to delete route.'),
+      })
+      setDeleting(false)
+      setConfirmingDelete(false)
+    }
+  }
+
+  const handleAddTimer = async (event) => {
+    event.preventDefault()
+    setTimerFeedback(null)
+
+    const title = followupTitle.trim()
+    if (!title) {
+      setTimerFeedback({ kind: 'error', text: 'Enter a follow-up title.' })
+      return
+    }
+    const delay = Number(followupDelay)
+    if (Number.isNaN(delay) || delay < 0) {
+      setTimerFeedback({ kind: 'error', text: 'Delay minutes must be a non-negative number.' })
+      return
+    }
+
+    setAddingTimer(true)
+    try {
+      await ctx.rest('/routes/' + encodeURIComponent(routeId) + '/timers', {
+        method: 'POST',
+        body: {
+          title,
+          delay_minutes: delay,
+        },
+      })
+      setFollowupTitle('')
+      setTimerFeedback({ kind: 'ok', text: 'Follow-up scheduled.' })
+      await onRefresh()
+    } catch (err) {
+      setTimerFeedback({
+        kind: 'error',
+        text: errorMessage(err, 'Failed to schedule follow-up.'),
+      })
+    } finally {
+      setAddingTimer(false)
+    }
+  }
+
+  const handleCancelTimer = async (timerId) => {
+    setTimerFeedback(null)
+    setCancellingTimerId(timerId)
+    try {
+      await ctx.rest(
+        '/routes/' + encodeURIComponent(routeId) + '/timers/' + encodeURIComponent(timerId),
+        { method: 'DELETE' }
+      )
+      await onRefresh()
+    } catch (err) {
+      setTimerFeedback({
+        kind: 'error',
+        text: errorMessage(err, 'Failed to cancel timer.'),
+      })
+    } finally {
+      setCancellingTimerId(null)
+    }
+  }
+
+  const gmailEnabled = draft.sources.includes('gmail')
+  const gcalEnabled = draft.sources.includes('googlecalendar')
+  const weatherEnabled = draft.sources.includes('weather')
+
+  return jsxs('article', {
+    className: 'hw-card',
+    children: [
+      /* Route Header */
+      jsxs('header', {
+        className: 'hw-card-header',
+        children: [
+          jsxs('div', {
+            className: 'hw-card-header-top',
+            children: [
+              jsxs('div', {
+                className: 'hw-card-title-group',
+                children: [
+                  jsx('h2', { className: 'hw-route-title', children: routeId }),
+                  jsx(Badge, {
+                    variant: 'secondary',
+                    children: `${trackedCount} tracked ${trackedCount === 1 ? 'event' : 'events'}`,
+                  }),
+                  pendingManualWake
+                    ? jsx(Badge, { variant: 'default', children: 'Queued for next tick' })
+                    : null,
+                  routeSourceErrors.length > 0
+                    ? jsx(Badge, {
+                        variant: 'destructive',
+                        children: `${routeSourceErrors.length} source ${
+                          routeSourceErrors.length === 1 ? 'error' : 'errors'
+                        }`,
+                      })
+                    : null,
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-card-actions',
+                children: [
+                  jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: waking || deleting,
+                    onClick: () => void handleWakeNow(),
+                    children: waking ? 'Queuing…' : 'Wake Now',
+                  }),
+                  jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    disabled: saving || deleting,
+                    onClick: () => void handleSaveSettings(),
+                    children: saving ? 'Saving…' : 'Save Settings',
+                  }),
+                  confirmingDelete
+                    ? jsxs('div', {
+                        className: 'hw-card-actions',
+                        children: [
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'destructive',
+                            disabled: deleting,
+                            onClick: () => void handleDeleteRoute(),
+                            children: deleting ? 'Deleting…' : 'Confirm Delete',
+                          }),
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'outline',
+                            disabled: deleting,
+                            onClick: () => setConfirmingDelete(false),
+                            children: 'Cancel',
+                          }),
+                        ],
+                      })
+                    : jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: saving || deleting,
+                        onClick: () => setConfirmingDelete(true),
+                        children: 'Delete Route',
+                      }),
+                ],
+              }),
+            ],
+          }),
+          (pendingManualWake || wakeFeedback || saveFeedback)
+            ? jsxs('div', {
+                className: 'hw-status-bar',
+                children: [
+                  pendingManualWake && (!wakeFeedback || wakeFeedback.kind === 'ok')
+                    ? jsx('span', {
+                        role: 'status',
+                        className: 'hw-wake-queued',
+                        children: 'Manual wake queued for next tick.',
+                      })
+                    : null,
+                  wakeFeedback && wakeFeedback.kind === 'error'
+                    ? jsx('span', {
+                        role: 'alert',
+                        className: 'hw-status-err',
+                        children: wakeFeedback.text,
+                      })
+                    : null,
+                  saveFeedback
+                    ? jsx('span', {
+                        role: saveFeedback.kind === 'error' ? 'alert' : 'status',
+                        className:
+                          saveFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
+                        children: saveFeedback.text,
+                      })
+                    : null,
+                ],
+              })
+            : null,
+          jsxs('div', {
+            className: 'hw-meta-grid',
+            children: [
+              jsxs('div', {
+                className: 'hw-meta-item',
+                title: route.session_key || '',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Session:' }),
+                  jsx('code', {
+                    className: 'hw-mono hw-code-pill',
+                    children: route.session_key || '—',
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-meta-item',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Seeded:' }),
+                  jsx('span', { children: formatTimestamp(route.seeded_at) }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-meta-item',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Last daily brief:' }),
+                  jsx('span', { children: route.last_daily_brief_date || '—' }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+
+      /* Card Body */
+      jsxs('div', {
+        className: 'hw-card-body',
+        children: [
+          /* Settings Form */
+          jsxs('form', {
+            onSubmit: handleSaveSettings,
+            className: 'hw-section hw-section-first',
+            children: [
+              /* Core Schedule Settings */
+              jsx('h3', { className: 'hw-section-title', children: 'Core Schedule' }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Poll Interval (seconds)',
+                      }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 0,
+                        step: 1,
+                        value: draft.pollInterval,
+                        onChange: (e) => updateDraft({ pollInterval: e.target.value }),
+                        'aria-label': `Poll interval for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Daily Brief Time (HH:MM)',
+                      }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: '08:00',
+                        value: draft.dailyBriefTime,
+                        onChange: (e) => updateDraft({ dailyBriefTime: e.target.value }),
+                        'aria-label': `Daily brief time for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'Timezone (IANA)' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'Asia/Tokyo',
+                        value: draft.timezone,
+                        onChange: (e) => updateDraft({ timezone: e.target.value }),
+                        'aria-label': `Timezone for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+
+              /* Inbox Sources & Per-Source Config */
+              jsxs('div', {
+                className: 'hw-section',
+                children: [
+                  jsx('h3', {
+                    className: 'hw-section-title',
+                    children: 'Inbox Sources & Source Config',
+                  }),
+                  jsx('div', {
+                    className: 'hw-source-list',
+                    children: allSourceOptions.map((sourceName) => {
+                      const checked = draft.sources.includes(sourceName)
+                      return jsxs(
+                        'label',
+                        {
+                          className: 'hw-source-chip',
+                          children: [
+                            jsx(Checkbox, {
+                              checked,
+                              onCheckedChange: (val) => toggleSource(sourceName, Boolean(val)),
+                              'aria-label': `Enable ${sourceName} for ${routeId}`,
+                            }),
+                            jsx('span', { children: sourceName }),
+                          ],
+                        },
+                        sourceName
+                      )
+                    }),
+                  }),
+
+                  gcalEnabled
+                    ? jsxs('div', {
+                        className: 'hw-subpanel',
+                        children: [
+                          jsx('h4', {
+                            className: 'hw-subpanel-title',
+                            children: 'googlecalendar config',
+                          }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-3',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'calendar_id' }),
+                                  jsx(Input, {
+                                    type: 'text',
+                                    placeholder: 'primary',
+                                    value: draft.gcalCalendarId,
+                                    onChange: (e) =>
+                                      updateDraft({ gcalCalendarId: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', {
+                                    className: 'hw-label',
+                                    children: 'lookahead_hours',
+                                  }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    min: 1,
+                                    max: 720,
+                                    step: 1,
+                                    value: draft.gcalLookaheadHours,
+                                    onChange: (e) =>
+                                      updateDraft({ gcalLookaheadHours: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'max_results' }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    min: 1,
+                                    max: 100,
+                                    step: 1,
+                                    value: draft.gcalMaxResults,
+                                    onChange: (e) =>
+                                      updateDraft({ gcalMaxResults: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
+                        ],
+                      })
+                    : null,
+
+                  gmailEnabled
+                    ? jsxs('div', {
+                        className: 'hw-subpanel',
+                        children: [
+                          jsx('h4', {
+                            className: 'hw-subpanel-title',
+                            children: 'gmail config',
+                          }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-2',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'query' }),
+                                  jsx(Input, {
+                                    type: 'text',
+                                    placeholder: 'in:inbox is:unread',
+                                    value: draft.gmailQuery,
+                                    onChange: (e) => updateDraft({ gmailQuery: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'max_results' }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    min: 1,
+                                    max: 100,
+                                    step: 1,
+                                    placeholder: '20',
+                                    value: draft.gmailMaxResults,
+                                    onChange: (e) =>
+                                      updateDraft({ gmailMaxResults: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
+                        ],
+                      })
+                    : null,
+
+                  weatherEnabled
+                    ? jsxs('div', {
+                        className: 'hw-subpanel',
+                        children: [
+                          jsx('h4', {
+                            className: 'hw-subpanel-title',
+                            children: 'weather config',
+                          }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-3',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'label' }),
+                                  jsx(Input, {
+                                    type: 'text',
+                                    placeholder: 'Tokyo',
+                                    value: draft.weatherLabel,
+                                    onChange: (e) => updateDraft({ weatherLabel: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'latitude' }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    step: 'any',
+                                    min: -90,
+                                    max: 90,
+                                    placeholder: '35.6762',
+                                    value: draft.weatherLat,
+                                    onChange: (e) => updateDraft({ weatherLat: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'longitude' }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    step: 'any',
+                                    min: -180,
+                                    max: 180,
+                                    placeholder: '139.6503',
+                                    value: draft.weatherLon,
+                                    onChange: (e) => updateDraft({ weatherLon: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
+                        ],
+                      })
+                    : null,
+                ],
+              }),
+
+              /* Quiet Hours */
+              jsxs('div', {
+                className: 'hw-section',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-switch-row',
+                    children: [
+                      jsxs('div', {
+                        className: 'hw-switch-copy',
+                        children: [
+                          jsx('h3', { className: 'hw-section-title', children: 'Quiet Hours' }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children:
+                              'Suppress ordinary poll alerts during local quiet hours (daily briefs and follow-ups still fire).',
+                          }),
+                        ],
+                      }),
+                      jsx(Switch, {
+                        checked: draft.quietEnabled,
+                        onCheckedChange: (val) => updateDraft({ quietEnabled: Boolean(val) }),
+                        'aria-label': `Enable quiet hours for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  draft.quietEnabled
+                    ? jsxs('div', {
+                        className: 'hw-field-grid-2',
+                        children: [
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'Start (HH:MM)' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: '23:00',
+                                value: draft.quietStart,
+                                onChange: (e) => updateDraft({ quietStart: e.target.value }),
+                              }),
+                            ],
+                          }),
+                          jsxs('label', {
+                            className: 'hw-field',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'End (HH:MM)' }),
+                              jsx(Input, {
+                                type: 'text',
+                                placeholder: '07:00',
+                                value: draft.quietEnd,
+                                onChange: (e) => updateDraft({ quietEnd: e.target.value }),
+                              }),
+                            ],
+                          }),
+                        ],
+                      })
+                    : null,
+                ],
+              }),
+
+              /* Triage & Briefing Policy */
+              jsxs('div', {
+                className: 'hw-section',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-switch-row',
+                    children: [
+                      jsxs('div', {
+                        className: 'hw-switch-copy',
+                        children: [
+                          jsx('h3', {
+                            className: 'hw-section-title',
+                            children: 'Triage & Briefing Policy',
+                          }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children:
+                              'Run lightweight LLM triage on ordinary Inbox changes before interrupting you.',
+                          }),
+                        ],
+                      }),
+                      jsx(Switch, {
+                        checked: draft.triageEnabled,
+                        onCheckedChange: (val) => updateDraft({ triageEnabled: Boolean(val) }),
+                        'aria-label': `Enable LLM triage for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Custom Instructions (route-specific alert & briefing rules)',
+                      }),
+                      jsx(Textarea, {
+                        rows: 3,
+                        maxLength: MAX_CUSTOM_INSTRUCTIONS,
+                        placeholder:
+                          'Example: Always alert on flight changes or emails marked urgent; ignore newsletters and promotional mail; keep morning briefs under 5 bullet points.',
+                        value: draft.customInstructions,
+                        onChange: (e) => updateDraft({ customInstructions: e.target.value }),
+                        'aria-label': `Custom instructions for ${routeId}`,
+                      }),
+                      jsx('span', {
+                        className: 'hw-char-count',
+                        children: `${draft.customInstructions.length} / ${MAX_CUSTOM_INSTRUCTIONS}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+
+          /* Active Follow-up Timers */
+          jsxs('section', {
+            className: 'hw-section',
+            children: [
+              jsxs('div', {
+                className: 'hw-section-head',
+                children: [
+                  jsx('h3', { className: 'hw-section-title', children: 'Active Follow-up Timers' }),
+                  jsx(Badge, { variant: 'secondary', children: String(activeTimers.length) }),
+                ],
+              }),
+              activeTimers.length === 0
+                ? jsx('p', { className: 'hw-hint', children: 'No pending follow-up timers.' })
+                : jsx('div', {
+                    className: 'hw-timer-list',
+                    children: activeTimers.map((timer) =>
+                      jsxs(
+                        'div',
+                        {
+                          className: 'hw-timer-row',
+                          children: [
+                            jsxs('div', {
+                              className: 'hw-timer-info',
+                              children: [
+                                jsx('span', { className: 'hw-timer-title', children: timer.title }),
+                                jsxs('span', {
+                                  className: 'hw-timer-meta',
+                                  children: [
+                                    `Due: ${formatTimestamp(timer.due_at)} · ID: `,
+                                    jsx('code', { className: 'hw-mono', children: timer.id }),
+                                  ],
+                                }),
+                              ],
+                            }),
+                            jsx(Button, {
+                              type: 'button',
+                              size: 'sm',
+                              variant: 'outline',
+                              disabled: cancellingTimerId === timer.id,
+                              onClick: () => void handleCancelTimer(timer.id),
+                              children: cancellingTimerId === timer.id ? 'Cancelling…' : 'Cancel',
+                            }),
+                          ],
+                        },
+                        timer.id
+                      )
+                    ),
+                  }),
+              jsxs('form', {
+                onSubmit: handleAddTimer,
+                className: 'hw-inline-form',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field hw-inline-grow',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'Add Follow-up' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'Check whether the dentist confirmed Thursday',
+                        value: followupTitle,
+                        onChange: (e) => {
+                          setTimerFeedback(null)
+                          setFollowupTitle(e.target.value)
+                        },
+                        'aria-label': `Follow-up title for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field hw-inline-delay',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'Delay (min)' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 0,
+                        step: 1,
+                        value: followupDelay,
+                        onChange: (e) => {
+                          setTimerFeedback(null)
+                          setFollowupDelay(e.target.value)
+                        },
+                        'aria-label': `Follow-up delay minutes for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsx(Button, {
+                    type: 'submit',
+                    size: 'sm',
+                    disabled: addingTimer,
+                    children: addingTimer ? 'Adding…' : 'Add',
+                  }),
+                ],
+              }),
+              timerFeedback
+                ? jsx('span', {
+                    role: timerFeedback.kind === 'error' ? 'alert' : 'status',
+                    className:
+                      timerFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
+                    children: timerFeedback.text,
+                  })
+                : null,
+            ],
+          }),
+
+          /* Recent Wake Runs & Source Errors */
+          jsxs('section', {
+            className: 'hw-section',
+            children: [
+              jsxs('div', {
+                className: 'hw-section-head',
+                children: [
+                  jsx('h3', {
+                    className: 'hw-section-title',
+                    children: 'Recent Wake Runs & Source Errors',
+                  }),
+                  jsx(Badge, { variant: 'secondary', children: String(recentRuns.length) }),
+                ],
+              }),
+              recentRuns.length === 0
+                ? jsx('p', { className: 'hw-hint', children: 'No wake runs recorded yet.' })
+                : jsx('div', {
+                    className: 'hw-runs-table-wrap',
+                    children: jsxs('table', {
+                      className: 'hw-runs-table',
+                      children: [
+                        jsx('thead', {
+                          children: jsxs('tr', {
+                            children: [
+                              jsx('th', { children: 'Trigger' }),
+                              jsx('th', { children: 'Decision' }),
+                              jsx('th', { children: 'Changed' }),
+                              jsx('th', { children: 'Due Timers' }),
+                              jsx('th', { children: 'Finished' }),
+                              jsx('th', { children: 'Source Errors' }),
+                            ],
+                          }),
+                        }),
+                        jsx('tbody', {
+                          children: recentRuns.map((run) => {
+                            const errs = Array.isArray(run.source_errors) ? run.source_errors : []
+                            return jsxs(
+                              'tr',
+                              {
+                                children: [
+                                  jsx('td', { children: run.trigger || 'poll' }),
+                                  jsx('td', {
+                                    children: jsx(Badge, {
+                                      variant: decisionVariant(run.decision),
+                                      children: run.decision || 'unknown',
+                                    }),
+                                  }),
+                                  jsx('td', { children: String(run.changed_events ?? 0) }),
+                                  jsx('td', { children: String(run.due_timers ?? 0) }),
+                                  jsx('td', { children: formatTimestamp(run.finished_at) }),
+                                  jsx('td', {
+                                    children:
+                                      errs.length === 0
+                                        ? '—'
+                                        : jsx('ul', {
+                                            className: 'hw-error-list',
+                                            children: errs.map((errItem, idx) =>
+                                              jsx(
+                                                'li',
+                                                { children: formatSourceError(errItem) },
+                                                `${run.id}-err-${idx}`
+                                              )
+                                            ),
+                                          }),
+                                  }),
+                                ],
+                              },
+                              String(run.id)
+                            )
+                          }),
+                        }),
+                      ],
+                    }),
+                  }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  })
+}
+
+function WaltzPage({ ctx }) {
+  const [overview, setOverview] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState(null)
+  const [showDocs, setShowDocs] = useState(false)
+
+  useEffect(() => {
+    installStyles()
+  }, [])
+
+  const loadOverview = useCallback(
+    async (isInitial) => {
+      if (isInitial) {
+        setLoading(true)
+      } else {
+        setRefreshing(true)
+      }
+      setError(null)
+      try {
+        const data = await ctx.rest('/overview')
+        setOverview(data)
+      } catch (err) {
+        setError(errorMessage(err, 'Failed to load Hermes Waltz overview.'))
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [ctx]
+  )
+
+  useEffect(() => {
+    void loadOverview(true)
+  }, [loadOverview])
+
+  const routes = overview && Array.isArray(overview.routes) ? overview.routes : []
+  const availableSources =
+    overview && Array.isArray(overview.available_sources) ? overview.available_sources : []
+  const dbPath = overview ? overview.db_path : null
+
+  return jsx('div', {
+    className: 'hw-page',
+    children: jsxs('div', {
+      className: 'hw-container',
+      children: [
+        /* Header Bar */
+        jsxs('header', {
+          className: 'hw-header',
+          children: [
+            jsxs('div', {
+              className: 'hw-header-left',
+              children: [
+                jsxs('div', {
+                  className: 'hw-title-row',
+                  children: [
+                    jsx('h1', { className: 'hw-title', children: 'Hermes Waltz' }),
+                    jsx(Badge, {
+                      variant: dbPath ? 'secondary' : 'outline',
+                      className: 'hw-mono hw-db-badge',
+                      title: dbPath || 'Database not initialized yet',
+                      children: dbPath ? `DB: ${dbPath}` : 'Not initialized yet',
+                    }),
+                  ],
+                }),
+                jsx('p', {
+                  className: 'hw-subtitle',
+                  children:
+                    'Configure proactive routes, Inbox sources, quiet hours, triage policy, and follow-up timers.',
+                }),
+              ],
+            }),
+            jsxs('div', {
+              className: 'hw-header-actions',
+              children: [
+                jsx(Button, {
+                  type: 'button',
+                  size: 'sm',
+                  variant: showDocs ? 'default' : 'outline',
+                  onClick: () => setShowDocs((prev) => !prev),
+                  children: showDocs ? 'Hide Operator Docs' : 'Operator Docs',
+                }),
+                jsx(Button, {
+                  type: 'button',
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled: loading || refreshing,
+                  onClick: () => void loadOverview(false),
+                  children: refreshing ? 'Refreshing…' : 'Refresh',
+                }),
+              ],
+            }),
+          ],
+        }),
+
+        /* Collapsible Operator Docs Panel */
+        showDocs
+          ? jsx(OperatorDocsPanel, {
+              ctx,
+              onClose: () => setShowDocs(false),
+            })
+          : null,
+
+        /* Error Banner */
+        error
+          ? jsxs('div', {
+              className: 'hw-alert-box',
+              role: 'alert',
+              children: [
+                jsx('span', {
+                  className: 'hw-status-err',
+                  children: `Failed to load Hermes Waltz data: ${error}`,
+                }),
+                jsx(Button, {
+                  type: 'button',
+                  size: 'sm',
+                  variant: 'outline',
+                  onClick: () => void loadOverview(false),
+                  children: 'Retry',
+                }),
+              ],
+            })
+          : null,
+
+        /* Body: Loading, Empty State, or Route Cards */
+        loading && !overview
+          ? jsx('p', { className: 'hw-subtitle', children: 'Loading Hermes Waltz routes…' })
+          : routes.length === 0
+            ? jsxs('section', {
+                className: 'hw-empty',
+                children: [
+                  jsx('h2', { className: 'hw-empty-title', children: 'No bound Waltz routes yet' }),
+                  jsxs('p', {
+                    className: 'hw-empty-body',
+                    children: [
+                      'Bind a route inside any active Hermes chat channel (Discord, Telegram, Hermes Web, or CLI) by running ',
+                      jsx('code', { className: 'hw-mono hw-code-pill', children: 'waltz_bind' }),
+                      ' (for example: ',
+                      jsx('code', {
+                        className: 'hw-mono hw-code-pill',
+                        children: 'waltz_bind(route_id="personal", sources=["googlecalendar", "gmail"])',
+                      }),
+                      '). Once bound, your routes will appear here for live configuration.',
+                    ],
+                  }),
+                ],
+              })
+            : routes.map((entry) =>
+                jsx(
+                  RouteCard,
+                  {
+                    ctx,
+                    entry,
+                    availableSources,
+                    onRefresh: () => loadOverview(false),
+                  },
+                  entry.route && entry.route.route_id ? entry.route.route_id : 'route'
+                )
+              ),
+      ],
+    }),
+  })
+}
+
+export default {
+  id: 'hermes-waltz',
+  name: 'Hermes Waltz',
+  register(ctx) {
+    if (typeof ctx.onDispose === 'function') {
+      ctx.onDispose(installStyles())
+    } else {
+      installStyles()
+    }
+
+    const contributions = [
+      {
+        id: 'nav',
+        area: SIDEBAR_NAV_AREA,
+        data: { path: ROUTE, label: 'Waltz', codicon: 'bell' },
+      },
+      {
+        id: 'page',
+        area: ROUTES_AREA,
+        data: { path: ROUTE },
+        render: () => jsx(WaltzPage, { ctx }),
+        title: 'Waltz',
+      },
+      {
+        id: 'open',
+        area: PALETTE_AREA,
+        data: {
+          id: 'hermes-waltz.open',
+          label: 'Open Hermes Waltz',
+          keywords: ['waltz', 'hermes-waltz', 'proactive', 'brief', 'followup', 'inbox'],
+          run: () => host.navigate(ROUTE),
+        },
+      },
+    ]
+
+    if (typeof ctx.registerMany === 'function') {
+      ctx.registerMany(contributions)
+    } else if (typeof ctx.register === 'function') {
+      for (const item of contributions) {
+        ctx.register(item)
+      }
+    }
+  },
+}
