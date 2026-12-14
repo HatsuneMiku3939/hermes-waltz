@@ -3,7 +3,7 @@
   "label": "Waltz",
   "description": "View and edit Hermes Waltz routes, Inbox sources, follow-up timers, and recent wake runs",
   "icon": "Music",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "tab": {
     "path": "/hermes-waltz",
     "position": "after:sessions"

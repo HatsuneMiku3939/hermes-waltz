@@ -24,6 +24,9 @@ from waltz.sources.registry import SourceRegistry  # noqa: E402
 from waltz.sources.validation import apply_route_update  # noqa: E402
 
 
+DEFAULT_AVAILABLE_SOURCES: tuple[str, ...] = ("googlecalendar", "gmail")
+
+
 def _timer_to_dict(timer: TimerRecord) -> dict[str, Any]:
     return {
         "id": timer.id,
@@ -74,7 +77,10 @@ class WaltzDashboardService:
 
     def overview(self) -> dict[str, Any]:
         """Return DB status, available source types, and status for all bound routes."""
-        available_sources = list(self._registry.available_types())
+        registered_types = set(self._registry.available_types())
+        available_sources = [
+            source for source in DEFAULT_AVAILABLE_SOURCES if source in registered_types
+        ]
         path = self._resolve_db_path()
         if path is None or not path.is_file():
             return {

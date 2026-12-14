@@ -864,7 +864,6 @@ function initialDraft(route) {
   const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
   const gmailCfg = readSourceConfig(settings, 'gmail')
   const gcalCfg = readSourceConfig(settings, 'googlecalendar')
-  const weatherCfg = readSourceConfig(settings, 'weather')
 
   return {
     sources: normalizeSourceList(route.sources),
@@ -899,15 +898,6 @@ function initialDraft(route) {
         ? (typeof gcalCfg.order_by === 'string' ? gcalCfg.order_by : '')
         : 'startTime',
     gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
-    weatherLabel: typeof weatherCfg.label === 'string' ? weatherCfg.label : '',
-    weatherLat:
-      weatherCfg.latitude !== undefined && weatherCfg.latitude !== null
-        ? String(weatherCfg.latitude)
-        : '',
-    weatherLon:
-      weatherCfg.longitude !== undefined && weatherCfg.longitude !== null
-        ? String(weatherCfg.longitude)
-        : '',
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
@@ -1506,11 +1496,10 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
   const allSourceOptions = normalizeSourceList([
     'googlecalendar',
     'gmail',
-    'weather',
     ...(availableSources || []),
     ...(route.sources || []),
     ...draft.sources,
-  ]).filter((name) => name !== 'connector')
+  ]).filter((name) => name !== 'connector' && name !== 'weather')
 
   const updateCustomSource = (index, patch) => {
     setSaveFeedback(null)
@@ -1539,7 +1528,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
 
     const name = newConnector.name.trim()
     if (!name) {
-      setConnectorFeedback({ kind: 'error', text: 'Connector source name is required.' })
+      setConnectorFeedback({ kind: 'error', text: 'Custom connector name is required.' })
       return
     }
     const tool = newConnector.tool.trim()
@@ -1553,7 +1542,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     if (duplicate) {
       setConnectorFeedback({
         kind: 'error',
-        text: `A connector source named "${name}" already exists.`,
+        text: `A custom connector named "${name}" already exists.`,
       })
       return
     }
@@ -1703,36 +1692,6 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       }
     }
 
-    if (draft.sources.includes('weather')) {
-      const weatherCfg = {}
-      if (draft.weatherLabel.trim()) {
-        weatherCfg.label = draft.weatherLabel.trim()
-      }
-      if (draft.weatherLat.trim() !== '') {
-        const lat = Number(draft.weatherLat)
-        if (Number.isNaN(lat) || lat < -90 || lat > 90) {
-          setSaveFeedback({
-            kind: 'error',
-            text: 'Weather latitude must be a number between -90 and 90.',
-          })
-          return
-        }
-        weatherCfg.latitude = lat
-      }
-      if (draft.weatherLon.trim() !== '') {
-        const lon = Number(draft.weatherLon)
-        if (Number.isNaN(lon) || lon < -180 || lon > 180) {
-          setSaveFeedback({
-            kind: 'error',
-            text: 'Weather longitude must be a number between -180 and 180.',
-          })
-          return
-        }
-        weatherCfg.longitude = lon
-      }
-      existingConfigs.weather = weatherCfg
-    }
-
     const validatedCustomSources = []
     const seenConnectorNames = new Set()
     for (let idx = 0; idx < draft.customSources.length; idx += 1) {
@@ -1741,7 +1700,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       if (!name) {
         setSaveFeedback({
           kind: 'error',
-          text: `Connector source ${idx + 1} requires a non-empty name.`,
+          text: `Custom connector ${idx + 1} requires a non-empty name.`,
         })
         return
       }
@@ -1749,7 +1708,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       if (seenConnectorNames.has(lowerName)) {
         setSaveFeedback({
           kind: 'error',
-          text: `Duplicate connector source name: "${name}".`,
+          text: `Duplicate custom connector name: "${name}".`,
         })
         return
       }
@@ -1759,7 +1718,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       if (!tool) {
         setSaveFeedback({
           kind: 'error',
-          text: `Connector source "${name}" requires a non-empty tool name.`,
+          text: `Custom connector "${name}" requires a non-empty tool name.`,
         })
         return
       }
@@ -1900,7 +1859,6 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
 
   const gmailEnabled = draft.sources.includes('gmail')
   const gcalEnabled = draft.sources.includes('googlecalendar')
-  const weatherEnabled = draft.sources.includes('weather')
 
   return jsxs('article', {
     className: 'hw-card',
@@ -2348,76 +2306,17 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         ],
                       })
                     : null,
-
-                  weatherEnabled
-                    ? jsxs('div', {
-                        className: 'hw-subpanel',
-                        children: [
-                          jsx('h4', {
-                            className: 'hw-subpanel-title',
-                            children: 'weather config',
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-3',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'label' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'Tokyo',
-                                    value: draft.weatherLabel,
-                                    onChange: (e) => updateDraft({ weatherLabel: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'latitude' }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    step: 'any',
-                                    min: -90,
-                                    max: 90,
-                                    placeholder: '35.6762',
-                                    value: draft.weatherLat,
-                                    onChange: (e) => updateDraft({ weatherLat: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'longitude' }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    step: 'any',
-                                    min: -180,
-                                    max: 180,
-                                    placeholder: '139.6503',
-                                    value: draft.weatherLon,
-                                    onChange: (e) => updateDraft({ weatherLon: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                        ],
-                      })
-                    : null,
                 ],
               }),
 
-              /* Connector Sources */
+              /* Custom Connectors */
               jsxs('div', {
                 className: 'hw-section',
                 children: [
                   jsxs('div', {
                     className: 'hw-section-head',
                     children: [
-                      jsx('h3', { className: 'hw-section-title', children: 'Connector Sources' }),
+                      jsx('h3', { className: 'hw-section-title', children: 'Custom Connectors' }),
                       jsx(Badge, {
                         variant: 'secondary',
                         children: String(draft.customSources.length),
@@ -2432,14 +2331,14 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                   draft.customSources.length === 0
                     ? jsx('p', {
                         className: 'hw-hint',
-                        children: 'No connector sources configured for this route.',
+                        children: 'No custom connectors configured for this route.',
                       })
                     : jsx('div', {
                         className: 'hw-connector-list',
                         children: draft.customSources.map((src, idx) => {
                           const paramsCheck = parseJsonObject(
                             src.paramsText,
-                            `Connector source "${src.name || idx + 1}" params`
+                            `Custom connector "${src.name || idx + 1}" params`
                           )
                           return jsxs(
                             'div',
@@ -2451,7 +2350,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                                   children: [
                                     jsx('h4', {
                                       className: 'hw-subpanel-title',
-                                      children: src.name || `Connector Source ${idx + 1}`,
+                                      children: src.name || `Custom Connector ${idx + 1}`,
                                     }),
                                     jsx(Button, {
                                       type: 'button',
@@ -2626,7 +2525,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                     children: [
                       jsx('h4', {
                         className: 'hw-subpanel-title',
-                        children: 'Add Connector Source',
+                        children: 'Add Custom Connector',
                       }),
                       jsxs('div', {
                         className: 'hw-field-grid-2',
@@ -2778,7 +2677,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                             size: 'sm',
                             variant: 'outline',
                             onClick: handleAddConnectorSource,
-                            children: 'Add Connector Source',
+                            children: 'Add Custom Connector',
                           }),
                           connectorFeedback
                             ? jsx('span', {
