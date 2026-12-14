@@ -196,6 +196,25 @@ Every edit writes to `waltz.db` and is picked up automatically by `waltz-schedul
 
 ---
 
+## Supported Inbox Connectors
+
+### Built-in Connectors (First-Class Options)
+
+The following Hermes hosted connectors ship with dedicated configuration forms in the Webapp UI and `waltz_configure`:
+
+| Connector | Dedicated Options | Defaults |
+| --- | --- | --- |
+| **`googlecalendar`** | `calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` (JSON) | `primary`, `24h`, `10`, `single_events: true`, `order_by: "startTime"` |
+| **`gmail`** | `query`, `max_results`, `extra_params` (JSON) | `in:inbox is:unread`, `10` |
+
+> Want first-class options for another connector (such as Linear, GitHub, Notion, or Slack)? Open an issue or PR — more built-in connectors will be added upon request.
+
+### Custom Connectors (Any Read-Only Hermes Connector)
+
+For any connector not listed above, add a **Custom Connector** directly in the Webapp UI or via `waltz_configure` (`custom_sources`) by specifying its read-only tool name (`connectors__<app>__<ACTION>`), JSON `params`, and response field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`) — no code changes or redeployment required.
+
+---
+
 ## Built on Hermes, not around it
 
 Hermes Waltz deliberately keeps its boundary thin:
