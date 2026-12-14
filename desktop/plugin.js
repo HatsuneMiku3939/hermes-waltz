@@ -931,20 +931,16 @@ function initialDraft(route) {
 function OperatorDocsPanel({ ctx, onClose }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [docs, setDocs] = useState({ skill_md: '', operator_md: '' })
-  const [activeDoc, setActiveDoc] = useState('skill')
+  const [skillMd, setSkillMd] = useState('')
 
   const loadSkills = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
       const data = await ctx.rest('/skills')
-      setDocs({
-        skill_md: data && typeof data.skill_md === 'string' ? data.skill_md : '',
-        operator_md: data && typeof data.operator_md === 'string' ? data.operator_md : '',
-      })
+      setSkillMd(data && typeof data.skill_md === 'string' ? data.skill_md : '')
     } catch (err) {
-      setError(errorMessage(err, 'Failed to load operator documentation.'))
+      setError(errorMessage(err, 'Failed to load operator skill documentation.'))
     } finally {
       setLoading(false)
     }
@@ -954,45 +950,25 @@ function OperatorDocsPanel({ ctx, onClose }) {
     void loadSkills()
   }, [loadSkills])
 
-  const content = activeDoc === 'skill' ? docs.skill_md : docs.operator_md
-
   return jsxs('section', {
     className: 'hw-docs-panel',
-    'aria-label': 'Operator Documentation',
+    'aria-label': 'Operator Skill (SKILL.md)',
     children: [
       jsxs('div', {
         className: 'hw-docs-tabs',
         children: [
-          jsxs('div', {
-            className: 'hw-header-actions',
-            children: [
-              jsx(Button, {
-                type: 'button',
-                size: 'sm',
-                variant: activeDoc === 'skill' ? 'default' : 'outline',
-                onClick: () => setActiveDoc('skill'),
-                children: 'SKILL.md',
-              }),
-              jsx(Button, {
-                type: 'button',
-                size: 'sm',
-                variant: activeDoc === 'operator' ? 'default' : 'outline',
-                onClick: () => setActiveDoc('operator'),
-                children: 'OPERATOR.md',
-              }),
-            ],
-          }),
+          jsx('span', { className: 'hw-card-title', children: 'Operator Skill (SKILL.md)' }),
           jsx(Button, {
             type: 'button',
             size: 'sm',
             variant: 'outline',
             onClick: onClose,
-            children: 'Hide Docs',
+            children: 'Hide',
           }),
         ],
       }),
       loading
-        ? jsx('p', { className: 'hw-subtitle', children: 'Loading SKILL.md and OPERATOR.md…' })
+        ? jsx('p', { className: 'hw-subtitle', children: 'Loading SKILL.md…' })
         : error
           ? jsxs('div', {
               className: 'hw-status-bar',
@@ -1009,7 +985,7 @@ function OperatorDocsPanel({ ctx, onClose }) {
             })
           : jsx('pre', {
               className: 'hw-docs-pre',
-              children: content || 'No documentation file found.',
+              children: skillMd || 'No SKILL.md found.',
             }),
     ],
   })
@@ -3281,7 +3257,7 @@ function WaltzPage({ ctx }) {
                   size: 'sm',
                   variant: showDocs ? 'default' : 'outline',
                   onClick: () => setShowDocs((prev) => !prev),
-                  children: showDocs ? 'Hide Operator Docs' : 'Operator Docs',
+                  children: showDocs ? 'Hide Operator Skill' : 'Operator Skill (SKILL.md)',
                 }),
                 jsx(Button, {
                   type: 'button',
@@ -3296,7 +3272,7 @@ function WaltzPage({ ctx }) {
           ],
         }),
 
-        /* Collapsible Operator Docs Panel */
+        /* Collapsible Operator Skill (SKILL.md) Panel */
         showDocs
           ? jsx(OperatorDocsPanel, {
               ctx,

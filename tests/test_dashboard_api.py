@@ -465,7 +465,8 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         self.assertEqual(skills_resp.status_code, 200)
         skills_data = skills_resp.json()
         self.assertIn("Hermes Waltz Operator Skill", skills_data["skill_md"])
-        self.assertTrue(len(skills_data["operator_md"]) > 0)
+        self.assertIn("Source & Query Pitfalls", skills_data["skill_md"])
+        self.assertEqual(skills_data["operator_md"], "")
 
     def test_fastapi_extra_params_and_custom_sources(self) -> None:
         resp = self.client.put(
