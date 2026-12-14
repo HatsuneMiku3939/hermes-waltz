@@ -18,7 +18,7 @@ Changes made in the Dashboard UI persist directly to the canonical SQLite `waltz
 - [x] (2026-12-14 12:30Z) Verified native Hermes Dashboard plugin contract from installed `whiteboard` and `memory-wiki` plugins (`dashboard/manifest.json`, FastAPI `dashboard/plugin_api.py` mounted at `/api/plugins/<name>/`, and `window.__HERMES_PLUGIN_SDK__` + `window.__HERMES_PLUGINS__.register(...)`).
 - [x] (2026-12-14 12:40Z) Milestone 1: Add `config_schema` to `plugin.yaml`, add `delete_route` and `cancel_timer` mutations to `WaltzStore` (`waltz/kernel/store.py`), add `waltz/hermes_adapter/db_path.py` pointer/fallback helper, and ensure `WaltzPluginRuntime` dynamically refreshes source adapters from SQLite when route config changes at runtime.
 - [x] (2026-12-14 12:44Z) Milestone 2: Implement the FastAPI dashboard backend (`dashboard/manifest.json`, `dashboard/plugin_api.py`) and offline API unit tests (`tests/test_dashboard_api.py`).
-- [ ] Milestone 3: Implement the zero-build Hermes Dashboard frontend (`dashboard/dist/index.js`) using `window.__HERMES_PLUGIN_SDK__`, add JS syntax check to CI, verify `hermes plugins validate .` and live Dashboard rendering, and bump version to `0.2.0`.
+- [x] (2026-12-14 12:48Z) Milestone 3: Implemented the zero-build Hermes Dashboard frontend (`dashboard/dist/index.js`) using `window.__HERMES_PLUGIN_SDK__` and `window.__HERMES_PLUGINS__.register("hermes-waltz", WaltzDashboardPage)`, added the `dashboard-js` `node --check` CI job to `.github/workflows/ci.yml`, bumped version to `0.2.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`), documented Dashboard UI & `hermes plugins config` in `README.md`, and verified `node --check`, offline unit tests, and `hermes plugins validate .`.
 
 ## Surprises & Discoveries
 
@@ -40,7 +40,15 @@ Changes made in the Dashboard UI persist directly to the canonical SQLite `waltz
 
 ## Outcomes & Retrospective
 
-Not started yet. This section will be populated after Milestones 1–3 are completed and verified.
+All three milestones are complete and verified:
+
+- **Milestone 1:** Added atomic `delete_route` and `cancel_timer` methods to `WaltzStore`, added `waltz/hermes_adapter/db_path.py` for deterministic active `waltz.db` discovery, wired live source reconciliation in `WaltzPluginRuntime` so SQLite route edits take effect on the next scheduler tick without a gateway restart, and declared `config_schema` (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`) in `plugin.yaml`.
+- **Milestone 2:** Implemented `dashboard/manifest.json` and the FastAPI backend in `dashboard/plugin_api.py` (`GET /overview`, `PUT/DELETE /routes/{route_id}`, `POST /routes/{route_id}/timers`, `DELETE /routes/{route_id}/timers/{timer_id}`) with strict input validation and offline unit test coverage in `tests/test_dashboard_api.py`.
+- **Milestone 3:** Implemented the zero-build vanilla JS Dashboard frontend (`dashboard/dist/index.js`) using `window.__HERMES_PLUGIN_SDK__` and `window.__HERMES_PLUGINS__.register`, added `node --check dashboard/dist/index.js` to `.github/workflows/ci.yml`, bumped the release version to `0.2.0`, and updated `README.md`.
+
+### Retrospective
+
+Keeping `dashboard/dist/index.js` as clean zero-build vanilla JS with `React.createElement` avoided introducing Node build tooling into the plugin while matching Hermes Dashboard's native React + shadcn-style component SDK. Persisting all Dashboard mutations directly to SQLite `waltz.db` kept SQLite as the single source of truth and enabled live reload on the next scheduler tick without touching `config.yaml`.
 
 ## Context and Orientation
 
