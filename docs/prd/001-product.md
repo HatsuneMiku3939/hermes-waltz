@@ -8,7 +8,7 @@ Hermes Waltz brings the always-on proactive personal assistant experience (compa
 
 1. **Daily Summary**: Proactively starts the day with a concise briefing anchored on the user's schedule and pending context.
 2. **Context-Switch Alerts**: Interrupts during the day only when the user's current action or context needs to change — for example, time to prepare or leave for the next appointment, or rain/snow starting while the user is out (inferred from calendar events and conversation context, without requiring GPS sensors).
-3. **Follow-Up Execution**: Carries out user-requested follow-ups in the background (such as drafting/replying to emails or taking web actions), gated by risk.
+3. **Follow-Up Execution**: Carries out user-requested follow-ups in the background (such as drafting/replying to emails or taking web actions), governed by the bound session's Hermes approval policy.
 
 ## Interaction & Channel Model
 
@@ -17,27 +17,26 @@ Hermes Waltz brings the always-on proactive personal assistant experience (compa
 - **Single Continuous Stream per Route**: Within each route's target channel, summaries, context-switch alerts, and follow-up conversations continue in one stream without per-item thread branching.
 - **Delegated Channel UX**: The plugin delegates channel-specific presentation and delivery to Hermes's native gateway behavior rather than re-implementing per-platform UIs.
 - **Conversational State Lookup**: Users check in-flight or awaiting-approval work naturally in chat (for example, asking *"What were we working on earlier?"*), answered from the deterministic SQLite state store rather than a mandatory dashboard.
-- **Risk-Tiered Execution & Quiet Waiting**: Actions are classified into four permission levels (defined below). Low-risk actions may run automatically and report afterward; high-risk or irreversible external actions prepare drafts/inputs and wait at an approval gate (`awaiting-approval`). Pending approvals wait silently without nagging the user.
+- **Delegated Approval & Quiet Waiting**: Execution permissions and approval gates are delegated directly to the bound channel/session's Hermes approval policy rather than a duplicate Waltz approval state machine. When an action requires confirmation under Hermes's policy, the session waits silently without nagging the user.
 - **Quiet-by-Default**: When no meaningful change or due timer exists, wake cycles stay silent.
 
-## Action Risk & Permission Levels
+## Execution & Approval Model
 
-To make unattended background behavior predictable and safe, Hermes Waltz classifies every action into four levels:
+Hermes Waltz enforces a clean three-role boundary instead of maintaining a separate approval engine:
 
-- **Level 1 — Read-only & local state**: Reading Inbox sources, updating local SQLite state, and sending briefings or alerts to the user's bound channel. No external state is modified. *(v0.1 scope)*
-- **Level 2 — Low-risk reversible / staging writes**: Local or easily reversible staging writes with minimal blast radius (for example, saving an email draft, applying a label, or updating a private note). Eligible for automatic execution with post-action reporting.
-- **Level 3 — Reversible external writes**: External writes visible to others that can be edited or reverted afterward (for example, posting a comment, changing a ticket status, or creating a calendar event). Requires approval by default and may only be promoted to auto-execution after explicit user opt-in based on observed accuracy.
-- **Level 4 — Irreversible or high-impact external actions**: Actions that cannot be undone or carry financial, legal, or reputational risk (for example, sending emails, submitting web forms or bookings, making payments, deleting records, or pushing/merging code). Always stops at `awaiting-approval` and waits silently for explicit user confirmation.
+1. **Deterministic Inbox Polling (`Sources` & `Custom Connectors`)**: Strictly read-only, enforced in code. Both built-in source adapters and user-defined `Custom Connectors` enforce read-only verb policies at configuration save time and before dispatch at poll time.
+2. **Background Triage (`light` vs `full`)**:
+   - **`light`**: Classification-only with no tool access (`ctx.llm` structured output enriched with a compact excerpt of Hermes memory context).
+   - **`full`**: Runs inside the bound workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) under the bound session's Hermes approval policy. It MAY perform permitted background housekeeping (for example, marking FYI emails as read, archiving, or moving noise to trash per `custom_instructions` / workspace skills) and return `notify: false` so noise never hits the channel.
+   - **Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `custom_instructions` and workspace rules.
+3. **Woken Channel Turns & Follow-Up Execution**: Delegated directly to the bound channel/session's Hermes approval state. When approval is pending, Hermes waits quietly without nagging; Waltz does not duplicate Hermes's approval state machine.
 
 ## Release Scope
 
-### v0.1 (Read-Only MVP — Level 1)
+### v0.1–v0.5 Capabilities
 
-- Per-route channel binding (`waltz_bind`) with initial baseline seeding (records current snapshots without flooding the user with historical items).
-- Customizable read-only Inbox source adapters (example built-ins: `googlecalendar`, `gmail`, plus extension slots for weather, Linear, webhooks, and custom adapters).
-- Deterministic SQLite core with deduplication, daily brief schedules, 1-shot follow-up timers, two-stage triage filtering, and quiet-by-default outbox.
-- Conversational tools (`waltz_bind`, `waltz_status`, `waltz_followup`, `waltz_wake_now`) and bundled operator skills (`SKILL.md` + `OPERATOR.md`).
-
-### Deferred to v0.2+
-
-- External write execution and interactive approval gates (`waltz_apply`, `waltz_approve`) for Level 2–4 actions (sending emails, submitting web forms, modifying external tickets).
+- Per-route channel binding (`waltz_bind`), live chat configuration (`waltz_configure`), and initial baseline seeding (records current snapshots without flooding the user with historical items).
+- Strictly read-only Inbox polling across built-in adapters (`googlecalendar`, `gmail`) and user-defined `Custom Connectors` enforced in code.
+- Deterministic SQLite core with deduplication, quiet hours, daily brief schedules, 1-shot follow-up timers (`waltz_followup`), run-level trace logging, and quiet-by-default outbox.
+- Two-mode background triage (`light` via `ctx.llm` + compact Hermes memory; `full` via workspace-scoped `hermes chat --oneshot -Q --in <workspace_dir>` with permitted background housekeeping under Hermes's approval policy).
+- Native Webapp/Desktop Settings UI (`desktop/plugin.js`), legacy dashboard compatibility, conversational status/wake tools (`waltz_status`, `waltz_wake_now`), and bundled operator skills (`SKILL.md` + `OPERATOR.md`).
