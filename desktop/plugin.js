@@ -25,6 +25,9 @@ const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_INSTRUCTIONS = 10000
 const MAX_WORKSPACE_DIR = 1024
+const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
+const MIN_TRIAGE_TIMEOUT_SEC = 10
+const MAX_TRIAGE_TIMEOUT_SEC = 1800
 const RUNS_PAGE_SIZE = 20
 const DEFAULT_BRIEF_INSTRUCTIONS =
   "Summarize today's schedule in chronological order, highlight urgent unread emails and active follow-up timers, and keep the briefing concise."
@@ -932,6 +935,11 @@ function initialDraft(route) {
     quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
     triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
     triageMode: settings.triage_mode === 'full' ? 'full' : 'light',
+    triageTimeoutSec:
+      typeof settings.triage_timeout_sec === 'number' &&
+      Number.isInteger(settings.triage_timeout_sec)
+        ? String(settings.triage_timeout_sec)
+        : String(DEFAULT_TRIAGE_TIMEOUT_SEC),
     workspaceDir: typeof settings.workspace_dir === 'string' ? settings.workspace_dir : '',
     triageInstructions:
       typeof settings.triage_instructions === 'string'
@@ -1794,6 +1802,20 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       return
     }
 
+    const rawTriageTimeout = String(draft.triageTimeoutSec ?? '').trim()
+    const parsedTriageTimeout = rawTriageTimeout ? Number(rawTriageTimeout) : NaN
+    if (
+      !Number.isInteger(parsedTriageTimeout) ||
+      parsedTriageTimeout < MIN_TRIAGE_TIMEOUT_SEC ||
+      parsedTriageTimeout > MAX_TRIAGE_TIMEOUT_SEC
+    ) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
+      })
+      return
+    }
+
     const body = {
       sources: draft.sources,
       poll_interval_sec: parsedPoll,
@@ -1810,6 +1832,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       },
       triage_enabled: draft.triageEnabled,
       triage_mode: draft.triageMode,
+      triage_timeout_sec: parsedTriageTimeout,
       workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
     }
@@ -2917,6 +2940,30 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         className: 'hw-hint',
                         children:
                           'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'Triage Timeout (sec)',
+                      }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: MIN_TRIAGE_TIMEOUT_SEC,
+                        max: MAX_TRIAGE_TIMEOUT_SEC,
+                        step: 1,
+                        placeholder: String(DEFAULT_TRIAGE_TIMEOUT_SEC),
+                        value: draft.triageTimeoutSec,
+                        disabled: !draft.triageEnabled,
+                        onChange: (e) => updateDraft({ triageTimeoutSec: e.target.value }),
+                        'aria-label': `Triage timeout seconds for ${routeId}`,
+                      }),
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children: `Maximum time allowed for triage execution (${MIN_TRIAGE_TIMEOUT_SEC}-${MAX_TRIAGE_TIMEOUT_SEC}s, default ${DEFAULT_TRIAGE_TIMEOUT_SEC}s).`,
                       }),
                     ],
                   }),

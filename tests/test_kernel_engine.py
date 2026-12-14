@@ -984,6 +984,61 @@ class TestWaltzKernel(unittest.TestCase):
                 settings={"triage_mode": "invalid_mode"},
             )
 
+    def test_triage_timeout_sec_default_and_forwarded_to_filter(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        dlv = FakeDelivery(accept=True)
+        recorded_timeouts: list[int] = []
+
+        class TimeoutAwareFilter:
+            def triage(
+                self,
+                route_id: str,
+                items: list[InboxItem],
+                context_summary: str,
+                *,
+                triage_mode: str = "light",
+                workspace_dir: str = "",
+                triage_timeout_sec: int = 300,
+            ) -> TriageDecision:
+                del route_id, context_summary, triage_mode, workspace_dir
+                recorded_timeouts.append(triage_timeout_sec)
+                return TriageDecision(
+                    should_notify=True,
+                    urgency="normal",
+                    reason="ok",
+                    selected_item_ids=(items[0].item_id,),
+                )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src], "default_route": [src]},
+                filter_port=TimeoutAwareFilter(),
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            default_cfg = RouteConfig(
+                route_id="default_route",
+                session_key="discord:1",
+                sources=("gmail",),
+            )
+            self.assertEqual(default_cfg.settings["triage_timeout_sec"], 300)
+            kernel.bind_route(default_cfg, seed=True)
+
+            custom_cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail",),
+                settings={"triage_timeout_sec": 600},
+            )
+            kernel.bind_route(custom_cfg, seed=True)
+
+            src.items = [_make_item("gmail", "m-timeout", "v1", "Urgent")]
+            kernel.wake_route("default_route")
+            kernel.wake_route("personal")
+            self.assertEqual(recorded_timeouts, [300, 600])
+
 
 if __name__ == "__main__":
     unittest.main()

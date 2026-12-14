@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
+    DEFAULT_TRIAGE_TIMEOUT_SEC,
     InboxItem,
     RouteConfig,
     SourceError,
@@ -74,6 +75,7 @@ def _call_filter_triage(
     *,
     triage_mode: str,
     workspace_dir: str = "",
+    triage_timeout_sec: int = DEFAULT_TRIAGE_TIMEOUT_SEC,
 ) -> TriageDecision:
     """Invoke filter_port.triage, passing optional kwargs supported by the signature."""
     kwargs: dict[str, Any] = {}
@@ -86,6 +88,8 @@ def _call_filter_triage(
             kwargs["triage_mode"] = triage_mode
         if has_var_kw or "workspace_dir" in sig.parameters:
             kwargs["workspace_dir"] = workspace_dir
+        if has_var_kw or "triage_timeout_sec" in sig.parameters:
+            kwargs["triage_timeout_sec"] = triage_timeout_sec
     except (TypeError, ValueError):
         pass
     return filter_port.triage(route_id, items, context_summary, **kwargs)
@@ -243,6 +247,9 @@ class WaltzKernel:
             triage_mode = str(
                 route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
             )
+            triage_timeout_sec = int(
+                route.settings.get("triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC)
+            )
             workspace_dir = str(route.settings.get("workspace_dir") or "").strip()
             triage_trace: dict[str, Any] = {
                 "ran": False,
@@ -368,6 +375,7 @@ class WaltzKernel:
                         context_summary,
                         triage_mode=triage_mode,
                         workspace_dir=workspace_dir,
+                        triage_timeout_sec=triage_timeout_sec,
                     )
                 except Exception as exc:
                     finished_iso = format_utc_timestamp(self._now_utc())

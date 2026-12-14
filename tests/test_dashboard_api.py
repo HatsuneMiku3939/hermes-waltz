@@ -147,6 +147,7 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
                 "triage_enabled": True,
                 "triage_mode": "light",
+                "triage_timeout_sec": 300,
                 "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
                 "workspace_dir": "",
             },
@@ -447,13 +448,18 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             DEFAULT_TRIAGE_INSTRUCTIONS,
         )
 
-        # Switch triage_mode back to 'light' and set workspace_dir
+        # Switch triage_mode back to 'light', set triage_timeout_sec and workspace_dir
         resp_light = self.client.put(
             "/api/plugins/hermes-waltz/routes/personal",
-            json={"triage_mode": "light", "workspace_dir": "  /srv/workspaces/personal  "},
+            json={
+                "triage_mode": "light",
+                "triage_timeout_sec": 450,
+                "workspace_dir": "  /srv/workspaces/personal  ",
+            },
         )
         self.assertEqual(resp_light.status_code, 200)
         self.assertEqual(resp_light.json()["route"]["settings"]["triage_mode"], "light")
+        self.assertEqual(resp_light.json()["route"]["settings"]["triage_timeout_sec"], 450)
         self.assertEqual(
             resp_light.json()["route"]["settings"]["workspace_dir"],
             "/srv/workspaces/personal",
@@ -469,6 +475,10 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"triage_enabled": "yes"},
             {"triage_mode": "invalid"},
             {"triage_mode": 123},
+            {"triage_timeout_sec": 9},
+            {"triage_timeout_sec": 1801},
+            {"triage_timeout_sec": True},
+            {"triage_timeout_sec": "300"},
             {"workspace_dir": 123},
             {"workspace_dir": "x" * 1025},
             {"triage_instructions": 123},

@@ -11,7 +11,9 @@ from waltz.kernel.models import (
     DEFAULT_BRIEF_INSTRUCTIONS,
     DEFAULT_TRIAGE_INSTRUCTIONS,
     MAX_INSTRUCTIONS_LEN,
+    MAX_TRIAGE_TIMEOUT_SEC,
     MAX_WORKSPACE_DIR_LEN,
+    MIN_TRIAGE_TIMEOUT_SEC,
     VALID_TRIAGE_MODES,
     RouteConfig,
     normalize_route_settings,
@@ -174,6 +176,16 @@ def validate_triage_mode(raw_mode: Any) -> str:
         allowed = ", ".join(VALID_TRIAGE_MODES)
         raise ValueError(f"Invalid 'triage_mode': {raw_mode!r}. Must be one of: {allowed}.")
     return normalized
+
+
+def validate_triage_timeout_sec(raw_timeout: Any) -> int:
+    """Validate triage_timeout_sec (integer between MIN_TRIAGE_TIMEOUT_SEC and MAX_TRIAGE_TIMEOUT_SEC)."""
+    return _validate_int_bounds(
+        raw_timeout,
+        "triage_timeout_sec",
+        minimum=MIN_TRIAGE_TIMEOUT_SEC,
+        maximum=MAX_TRIAGE_TIMEOUT_SEC,
+    )
 
 
 def validate_triage_instructions(raw_instructions: Any) -> str:
@@ -441,6 +453,7 @@ def apply_route_update(
         "brief_instructions",
         "triage_enabled",
         "triage_mode",
+        "triage_timeout_sec",
         "triage_instructions",
         "workspace_dir",
     ):
@@ -485,6 +498,11 @@ def apply_route_update(
         if "triage_mode" in merged_input
         else existing_settings["triage_mode"]
     )
+    triage_timeout_sec = (
+        validate_triage_timeout_sec(merged_input["triage_timeout_sec"])
+        if "triage_timeout_sec" in merged_input
+        else existing_settings["triage_timeout_sec"]
+    )
     triage_instructions = (
         validate_triage_instructions(merged_input["triage_instructions"])
         if "triage_instructions" in merged_input
@@ -511,6 +529,7 @@ def apply_route_update(
             "brief_instructions": brief_instructions,
             "triage_enabled": triage_enabled,
             "triage_mode": triage_mode,
+            "triage_timeout_sec": triage_timeout_sec,
             "triage_instructions": triage_instructions,
             "workspace_dir": workspace_dir,
         },

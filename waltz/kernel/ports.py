@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Protocol
 
-from waltz.kernel.models import InboxItem, TriageDecision
+from waltz.kernel.models import DEFAULT_TRIAGE_TIMEOUT_SEC, InboxItem, TriageDecision
 
 
 class Clock(Protocol):
@@ -40,6 +40,7 @@ class FilterPort(Protocol):
         *,
         triage_mode: str = "light",
         workspace_dir: str = "",
+        triage_timeout_sec: int = DEFAULT_TRIAGE_TIMEOUT_SEC,
     ) -> TriageDecision: ...
 
 
