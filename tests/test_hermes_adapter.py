@@ -398,6 +398,25 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
             ctx.trigger_unload()
             self.assertTrue(runtime._stopped)
 
+    def test_root_init_bootstraps_sys_path_when_repo_root_absent(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        root_init = repo_root / "__init__.py"
+        filtered_path = [entry for entry in sys.path if Path(entry or ".").resolve() != repo_root]
+        with (
+            mock.patch.object(sys, "path", filtered_path),
+            mock.patch.dict(sys.modules),
+        ):
+            for mod_name in [
+                name for name in sys.modules if name == "waltz" or name.startswith("waltz.")
+            ]:
+                sys.modules.pop(mod_name, None)
+            spec = importlib.util.spec_from_file_location("hermes_waltz_isolated_plugin", root_init)
+            assert spec is not None and spec.loader is not None
+            root_plugin = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(root_plugin)
+            self.assertIn(str(repo_root), sys.path)
+            self.assertTrue(callable(root_plugin.register))
+
     def test_async_scheduler_spawns_and_cancels_on_unload(self) -> None:
         async def _run() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
