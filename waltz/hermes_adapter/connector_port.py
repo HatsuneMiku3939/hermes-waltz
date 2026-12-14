@@ -18,6 +18,7 @@ from typing import Any
 from waltz.sources.connector_port import (
     READONLY_CONNECTOR_ALLOWLIST,
     enforce_readonly_allowlist,
+    is_readonly_connector_tool,
 )
 
 DispatchFn = Callable[..., Any]
@@ -30,7 +31,7 @@ class HermesConnectorAdapter:
         self,
         *,
         owner_home: Path | str | None = None,
-        allowlist: frozenset[str] = READONLY_CONNECTOR_ALLOWLIST,
+        allowlist: frozenset[str] | None = None,
         dispatch_fn: DispatchFn | None = None,
     ) -> None:
         self._owner_home = Path(owner_home) if owner_home is not None else None
@@ -44,10 +45,20 @@ class HermesConnectorAdapter:
         arguments: dict[str, Any],
         call_id: str,
     ) -> dict[str, Any]:
-        """Dispatch an allowlisted read-only connector call and return a dict payload."""
-        denied = enforce_readonly_allowlist(tool_name, allowlist=self._allowlist)
-        if denied is not None:
-            return denied
+        """Dispatch a read-only connector call and return a dict payload."""
+        if self._allowlist is not None:
+            denied = enforce_readonly_allowlist(tool_name, allowlist=self._allowlist)
+            if denied is not None:
+                return denied
+        elif not (
+            tool_name in READONLY_CONNECTOR_ALLOWLIST or is_readonly_connector_tool(tool_name)
+        ):
+            return {
+                "error": {
+                    "code": "POLICY_DENIED",
+                    "message": f"Connector tool '{tool_name}' is not permitted in read-only mode.",
+                }
+            }
 
         try:
             raw_result = self._dispatch_with_env(tool_name, arguments, call_id)

@@ -7,6 +7,7 @@ from typing import Any
 
 from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
+from waltz.sources.generic_connector import GenericConnectorSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
 from waltz.sources.weather import OpenMeteoWeatherSource
@@ -21,12 +22,23 @@ def _build_googlecalendar(
 ) -> SourceAdapter:
     if connector is None:
         raise ValueError("Source 'googlecalendar' requires a ConnectorPort instance.")
+    single_events = bool(config.get("single_events", True))
+    if "order_by" in config:
+        raw_order = config["order_by"]
+        order_by = None if raw_order in (None, "") else str(raw_order)
+    else:
+        order_by = "startTime"
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
     return GoogleCalendarSource(
         connector=connector,
         clock=clock,
         calendar_id=str(config.get("calendar_id", "primary")),
         lookahead_hours=int(config.get("lookahead_hours", 24)),
         max_results=int(config.get("max_results", 10)),
+        single_events=single_events,
+        order_by=order_by,
+        extra_params=extra_params,
         name=str(config.get("name", "googlecalendar")),
     )
 
@@ -43,13 +55,45 @@ def _build_gmail(
         query = None if raw_query in (None, "") else str(raw_query)
     else:
         query = DEFAULT_GMAIL_QUERY
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
     return GmailSource(
         connector=connector,
         clock=clock,
         user_id=str(config.get("user_id", "me")),
         max_results=int(config.get("max_results", 10)),
         query=query,
+        extra_params=extra_params,
         name=str(config.get("name", "gmail")),
+    )
+
+
+def _build_connector(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+) -> SourceAdapter:
+    if connector is None:
+        raise ValueError("Source 'connector' requires a ConnectorPort instance.")
+    raw_tool = config.get("tool")
+    if not isinstance(raw_tool, str) or not raw_tool.strip():
+        raise ValueError("Source 'connector' requires a non-empty 'tool' string.")
+    raw_name = config.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("Source 'connector' requires a non-empty 'name' string.")
+    raw_params = config.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else None
+    return GenericConnectorSource(
+        connector=connector,
+        tool=raw_tool.strip(),
+        name=raw_name.strip(),
+        params=params,
+        items_path=str(config.get("items_path", "") or ""),
+        id_field=str(config.get("id_field", "id") or "id"),
+        title_field=str(config.get("title_field", "title") or "title"),
+        timestamp_field=str(config.get("timestamp_field", "") or ""),
+        snippet_field=str(config.get("snippet_field", "") or ""),
+        clock=clock,
     )
 
 
@@ -79,6 +123,7 @@ class SourceRegistry:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
             self.register("weather", _build_weather)
+            self.register("connector", _build_connector)
 
     def register(self, source_type: str, factory: SourceFactory) -> None:
         """Register or override a source factory under a normalized type name."""

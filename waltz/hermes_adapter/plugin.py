@@ -23,6 +23,7 @@ from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
+from waltz.sources.validation import apply_route_update
 
 logger = logging.getLogger(__name__)
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -138,6 +139,76 @@ _WALTZ_WAKE_NOW_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Logical route identifier to update (required, e.g. 'personal').",
+        },
+        "sources": {
+            "type": "array",
+            "description": (
+                "Optional list of built-in Inbox source names "
+                "(e.g. ['googlecalendar', 'gmail', 'weather'])."
+            ),
+            "items": {"type": "string"},
+        },
+        "poll_interval_sec": {
+            "type": "integer",
+            "description": "Periodic poll interval in seconds (>= 0).",
+            "minimum": 0,
+        },
+        "daily_brief_time": {
+            "type": ["string", "null"],
+            "description": (
+                "Optional daily brief wall-clock time in HH:MM format, or null to clear."
+            ),
+        },
+        "timezone": {
+            "type": "string",
+            "description": "IANA timezone name (e.g. 'Asia/Seoul', 'America/New_York', 'UTC').",
+        },
+        "source_configs": {
+            "type": "object",
+            "description": (
+                "Per-source config overrides (deep-merged per source). Supports gmail "
+                "(query, max_results, extra_params), googlecalendar (calendar_id, "
+                "lookahead_hours, max_results, single_events, order_by, extra_params), "
+                "and weather (latitude, longitude, label)."
+            ),
+        },
+        "custom_sources": {
+            "type": "array",
+            "description": (
+                "List of generic read-only connector sources: "
+                "[{name, tool, params, items_path, id_field, title_field, "
+                "timestamp_field, snippet_field}]. Only read-only connector tools are allowed."
+            ),
+            "items": {"type": "object"},
+        },
+        "quiet_hours": {
+            "type": "object",
+            "description": "Quiet hours config: {enabled: bool, start: 'HH:MM', end: 'HH:MM'}.",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "start": {"type": "string"},
+                "end": {"type": "string"},
+            },
+        },
+        "triage_enabled": {
+            "type": "boolean",
+            "description": "Whether LLM triage filters ordinary inbox changes before notifying.",
+        },
+        "custom_instructions": {
+            "type": ["string", "null"],
+            "description": "Custom triage/briefing instructions for this route (max 2000 chars).",
+        },
+    },
+    "required": ["route_id"],
+    "additionalProperties": False,
+}
+
 
 def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -200,11 +271,14 @@ def _build_source_specs(
 def _source_config_signature(
     sources: tuple[str, ...],
     source_configs: dict[str, Any] | None,
-) -> tuple[tuple[str, ...], str]:
-    normalized = source_configs if isinstance(source_configs, dict) else {}
+    custom_sources: list[dict[str, Any]] | None = None,
+) -> tuple[tuple[str, ...], str, str]:
+    normalized_configs = source_configs if isinstance(source_configs, dict) else {}
+    normalized_custom = custom_sources if isinstance(custom_sources, list) else []
     return (
         tuple(sources),
-        json.dumps(normalized, sort_keys=True, default=str),
+        json.dumps(normalized_configs, sort_keys=True, default=str),
+        json.dumps(normalized_custom, sort_keys=True, default=str),
     )
 
 
@@ -268,7 +342,7 @@ class WaltzPluginRuntime:
 
         self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
         self._configured_source_names: dict[str, tuple[str, ...]] = {}
-        self._configured_source_signatures: dict[str, tuple[tuple[str, ...], str]] = {}
+        self._configured_source_signatures: dict[str, tuple[tuple[str, ...], str, str]] = {}
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
         self._tick_interval_sec = max(0.05, float(raw_tick))
         self._scheduler_task: asyncio.Task[Any] | None = None
@@ -297,12 +371,15 @@ class WaltzPluginRuntime:
         configured_ids: set[str] = set()
         for route in self.store.list_routes():
             source_configs = route.settings.get("source_configs")
+            custom_sources = route.settings.get("custom_sources")
             specs = _build_source_specs(route.sources, source_configs)
             try:
                 self._configure_route_sources(
                     route.route_id,
                     specs,
                     source_configs=source_configs,
+                    custom_sources=custom_sources,
+                    route_sources=route.sources,
                 )
                 configured_ids.add(route.route_id)
             except Exception as exc:
@@ -332,27 +409,48 @@ class WaltzPluginRuntime:
         source_specs: list[Any],
         *,
         source_configs: dict[str, Any] | None = None,
+        custom_sources: list[dict[str, Any]] | None = None,
+        route_sources: tuple[str, ...] | None = None,
     ) -> tuple[str, ...]:
-        adapters = self.registry.build_many(
+        builtin_adapters = self.registry.build_many(
             source_specs,
             connector=self.connector,
             clock=self.clock,
         )
-        self.kernel.register_sources(route_id, adapters)
-        names = tuple(adapter.name for adapter in adapters)
-        self._configured_source_names[route_id] = names
-        self._configured_source_signatures[route_id] = _source_config_signature(
-            names,
-            source_configs,
+        custom_specs = [
+            {**entry, "type": "connector"}
+            for entry in (custom_sources or [])
+            if isinstance(entry, dict)
+        ]
+        custom_adapters = (
+            self.registry.build_many(
+                custom_specs,
+                connector=self.connector,
+                clock=self.clock,
+            )
+            if custom_specs
+            else []
         )
-        return names
+        all_adapters = [*builtin_adapters, *custom_adapters]
+        self.kernel.register_sources(route_id, all_adapters)
+        builtin_names = tuple(adapter.name for adapter in builtin_adapters)
+        all_names = tuple(adapter.name for adapter in all_adapters)
+        self._configured_source_names[route_id] = all_names
+        sig_sources = route_sources if route_sources is not None else builtin_names
+        self._configured_source_signatures[route_id] = _source_config_signature(
+            sig_sources,
+            source_configs,
+            custom_sources,
+        )
+        return builtin_names
 
     def _sync_route_sources_from_store(self, route_id: str) -> None:
         route = self.store.get_route(route_id)
         if route is None:
             return
         source_configs = route.settings.get("source_configs")
-        signature = _source_config_signature(route.sources, source_configs)
+        custom_sources = route.settings.get("custom_sources")
+        signature = _source_config_signature(route.sources, source_configs, custom_sources)
         if self._configured_source_signatures.get(route_id) == signature:
             return
         specs = _build_source_specs(route.sources, source_configs)
@@ -361,6 +459,8 @@ class WaltzPluginRuntime:
                 route_id,
                 specs,
                 source_configs=source_configs,
+                custom_sources=custom_sources,
+                route_sources=route.sources,
             )
         except Exception as exc:
             logger.warning(
@@ -421,6 +521,18 @@ class WaltzPluginRuntime:
             handler=self.handle_wake_now,
             description="Run an immediate manual wake cycle for a bound Waltz route.",
             emoji="🔔",
+        )
+        self.ctx.register_tool(
+            name="waltz_configure",
+            toolset="waltz",
+            schema=_WALTZ_CONFIGURE_SCHEMA,
+            handler=self.handle_configure,
+            description=(
+                "Update settings for an existing bound Waltz route (sources, poll interval, "
+                "daily brief time, timezone, per-source configs/extra_params, custom read-only "
+                "connector sources, quiet hours, triage toggle, and custom instructions)."
+            ),
+            emoji="⚙️",
         )
 
     def start_scheduler(self) -> None:
@@ -566,6 +678,7 @@ class WaltzPluginRuntime:
 
         existing_settings = dict(existing.settings) if existing is not None else {}
         existing_source_configs = existing_settings.get("source_configs")
+        existing_custom_sources = existing_settings.get("custom_sources")
         effective_specs = _build_source_specs(source_specs, existing_source_configs)
 
         try:
@@ -573,6 +686,7 @@ class WaltzPluginRuntime:
                 route_id,
                 effective_specs,
                 source_configs=existing_source_configs,
+                custom_sources=existing_custom_sources,
             )
         except Exception as exc:
             return _json_dumps(
@@ -777,6 +891,53 @@ class WaltzPluginRuntime:
                 }
             )
         return _json_dumps({"ok": True, **_wake_result_to_dict(result)})
+
+    def handle_configure(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_configure."""
+        del kwargs
+        raw_route_id = args.get("route_id")
+        if not isinstance(raw_route_id, str) or not raw_route_id.strip():
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'route_id' must be a non-empty string.",
+                }
+            )
+        route_id = raw_route_id.strip()
+
+        existing = self.store.get_route(route_id)
+        if existing is None:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "UNKNOWN_ROUTE",
+                    "message": f"Route '{route_id}' is not bound. Run waltz_bind first.",
+                }
+            )
+
+        update_body = {k: v for k, v in args.items() if k != "route_id"}
+        try:
+            updated = apply_route_update(
+                existing,
+                update_body,
+                self.registry.available_types(),
+                merge_source_configs=True,
+            )
+        except ValueError as exc:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": str(exc),
+                }
+            )
+
+        now_iso = format_utc_timestamp(self.clock.now_utc())
+        self.store.upsert_route(updated, now_iso)
+        self._sync_route_sources_from_store(route_id)
+        route_meta = self.store.get_route_meta(route_id)
+        return _json_dumps({"ok": True, "route": route_meta})
 
 
 def register(ctx: Any) -> WaltzPluginRuntime:

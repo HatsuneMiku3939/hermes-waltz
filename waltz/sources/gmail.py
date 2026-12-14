@@ -46,6 +46,7 @@ class GmailSource:
         user_id: str = "me",
         max_results: int = 10,
         query: str | None = DEFAULT_GMAIL_QUERY,
+        extra_params: dict[str, Any] | None = None,
         *,
         name: str = "gmail",
     ) -> None:
@@ -55,6 +56,7 @@ class GmailSource:
         self._user_id = user_id
         self._max_results = max_results
         self._query = query
+        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
         """Poll recent email messages and normalize into stable-hash InboxItems."""
@@ -69,6 +71,8 @@ class GmailSource:
         }
         if self._query:
             arguments["query"] = self._query
+        if self._extra_params:
+            arguments.update(self._extra_params)
         call_id = f"{self.name}-fetch-emails-{int(now_utc.timestamp())}"
 
         try:

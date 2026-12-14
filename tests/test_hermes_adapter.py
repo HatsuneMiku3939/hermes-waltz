@@ -228,6 +228,33 @@ class TestHermesConnectorAdapter(unittest.TestCase):
         self.assertEqual(result["error"]["code"], "POLICY_DENIED")
         self.assertEqual(dispatched, [])
 
+    def test_allows_generic_readonly_tools_and_blocks_writes(self) -> None:
+        dispatched: list[tuple[str, dict[str, Any], str]] = []
+
+        def fake_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
+            dispatched.append((name, arguments, call_id))
+            return json.dumps({"response": {"data": {"items": []}}})
+
+        adapter = HermesConnectorAdapter(dispatch_fn=fake_dispatch)
+
+        ok_res = adapter.call_readonly(
+            "connectors__github__LIST_ISSUES",
+            {"owner": "acme"},
+            "call-gh-1",
+        )
+        self.assertIn("response", ok_res)
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0][0], "connectors__github__LIST_ISSUES")
+
+        for write_tool in (
+            "connectors__github__DELETE_ISSUE",
+            "connectors__linear__CREATE_ISSUE",
+            "connectors__slack__POST_MESSAGE",
+        ):
+            denied = adapter.call_readonly(write_tool, {}, "call-bad")
+            self.assertEqual(denied["error"]["code"], "POLICY_DENIED")
+        self.assertEqual(len(dispatched), 1)
+
     def test_preserves_hermes_home_during_dispatch_and_restores_on_exit(self) -> None:
         observed_homes: list[str | None] = []
 
@@ -407,7 +434,13 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
             self.assertIsInstance(runtime, WaltzPluginRuntime)
             self.assertEqual(
                 set(ctx.tools.keys()),
-                {"waltz_bind", "waltz_status", "waltz_followup", "waltz_wake_now"},
+                {
+                    "waltz_bind",
+                    "waltz_status",
+                    "waltz_followup",
+                    "waltz_wake_now",
+                    "waltz_configure",
+                },
             )
             for tool in ctx.tools.values():
                 self.assertEqual(tool["toolset"], "waltz")
@@ -950,6 +983,170 @@ class TestDbPathHelper(unittest.TestCase):
                     ("weather", {"latitude": 35.6762, "longitude": 139.6503}),
                     built_configs,
                 )
+            finally:
+                runtime.close()
+
+    def test_waltz_configure_deep_merge_custom_sources_and_write_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            connector_calls: list[tuple[str, dict[str, Any], str]] = []
+
+            class StubConn:
+                def call_readonly(
+                    self,
+                    tool_name: str,
+                    arguments: dict[str, Any],
+                    call_id: str,
+                ) -> dict[str, Any]:
+                    connector_calls.append((tool_name, arguments, call_id))
+                    if tool_name == "connectors__github__LIST_ISSUES":
+                        return {
+                            "response": {
+                                "successful": True,
+                                "data": {
+                                    "items": [
+                                        {
+                                            "id": "gh-1",
+                                            "title": "New bug report",
+                                            "updatedAt": "2026-12-14T09:00:00Z",
+                                        }
+                                    ]
+                                },
+                            }
+                        }
+                    return {"response": {"successful": True, "data": {"messages": []}}}
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, connector=StubConn())
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:77",
+                            "sources": ["gmail"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                # 1. Configure initial gmail source_configs, quiet_hours, custom_instructions
+                cfg1 = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "source_configs": {
+                                "gmail": {
+                                    "query": "in:inbox is:unread",
+                                    "max_results": 15,
+                                    "extra_params": {"include_spam_trash": False},
+                                }
+                            },
+                            "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
+                            "custom_instructions": "Only alert for urgent emails.",
+                        }
+                    )
+                )
+                self.assertTrue(cfg1["ok"])
+                self.assertEqual(
+                    cfg1["route"]["settings"]["source_configs"]["gmail"],
+                    {
+                        "query": "in:inbox is:unread",
+                        "max_results": 15,
+                        "extra_params": {"include_spam_trash": False},
+                    },
+                )
+                self.assertEqual(
+                    cfg1["route"]["settings"]["quiet_hours"],
+                    {"enabled": True, "start": "22:30", "end": "06:30"},
+                )
+                self.assertEqual(
+                    cfg1["route"]["settings"]["custom_instructions"],
+                    "Only alert for urgent emails.",
+                )
+
+                # 2. Deep-merge source_configs: changing gmail query preserves max_results!
+                cfg2 = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "source_configs": {"gmail": {"query": "from:vip@acme.com"}},
+                        }
+                    )
+                )
+                self.assertTrue(cfg2["ok"])
+                self.assertEqual(
+                    cfg2["route"]["settings"]["source_configs"]["gmail"],
+                    {
+                        "query": "from:vip@acme.com",
+                        "max_results": 15,
+                        "extra_params": {"include_spam_trash": False},
+                    },
+                )
+
+                # 3. Add a custom read-only connector source -> live-registered immediately!
+                cfg3 = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "custom_sources": [
+                                {
+                                    "name": "github-issues",
+                                    "tool": "connectors__github__LIST_ISSUES",
+                                    "params": {"owner": "acme", "repo": "app"},
+                                    "items_path": "data.items",
+                                }
+                            ],
+                        }
+                    )
+                )
+                self.assertTrue(cfg3["ok"])
+                self.assertEqual(
+                    runtime._configured_source_names["personal"],
+                    ("gmail", "github-issues"),
+                )
+
+                # Wake immediately -> polls both gmail and github-issues live!
+                connector_calls.clear()
+                wake = json.loads(
+                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
+                )
+                self.assertTrue(wake["ok"])
+                self.assertEqual(wake["decision"], "DELIVERED")
+                self.assertEqual(wake["changed_events"], 1)
+                called_tools = [c[0] for c in connector_calls]
+                self.assertIn("connectors__gmail__FETCH_EMAILS", called_tools)
+                self.assertIn("connectors__github__LIST_ISSUES", called_tools)
+
+                # 4. Reject write tool in custom_sources
+                bad_cfg = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "custom_sources": [
+                                {
+                                    "name": "bad-write",
+                                    "tool": "connectors__gmail__SEND_EMAIL",
+                                    "params": {},
+                                }
+                            ],
+                        }
+                    )
+                )
+                self.assertFalse(bad_cfg["ok"])
+                self.assertEqual(bad_cfg["error"], "INVALID_ARGUMENT")
+                self.assertIn("blocked", bad_cfg["message"].lower())
+
+                # 5. Unknown route returns UNKNOWN_ROUTE
+                missing_cfg = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {"route_id": "nonexistent", "poll_interval_sec": 120}
+                    )
+                )
+                self.assertFalse(missing_cfg["ok"])
+                self.assertEqual(missing_cfg["error"], "UNKNOWN_ROUTE")
             finally:
                 runtime.close()
 
