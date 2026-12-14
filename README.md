@@ -80,6 +80,13 @@ plugins:
 4. **Schedule a one-shot follow-up** with `waltz_followup` (using `delay_minutes` or an ISO-8601 UTC `due_at` timestamp).
 5. **Run a manual check** with `waltz_wake_now` (pass `force_brief: true` to bypass triage and emit a briefing immediately).
 
+## Dashboard UI & Settings
+
+Hermes Waltz exposes two native Hermes configuration surfaces:
+
+- **Hermes Web Dashboard (`Waltz` tab at `/hermes-waltz`):** Open the `Waltz` tab in Hermes Dashboard to inspect all bound routes, edit each route's Inbox sources, `poll_interval_sec`, `daily_brief_time`, and `timezone`, schedule or cancel 1-shot follow-up timers, inspect recent wake runs and source errors, or delete unused routes. Edits are persisted directly to SQLite `waltz.db` and picked up by the running `waltz-scheduler` on its next tick without restarting the gateway.
+- **Plugin-level defaults (`hermes plugins config hermes-waltz`):** `plugin.yaml` declares a `config_schema` for `tick_interval_sec`, `default_poll_interval_sec`, and `default_timezone`, allowing you to inspect and edit plugin defaults natively via `hermes plugins config hermes-waltz` or the Dashboard's Plugins settings panel.
+
 ## Architecture & Development
 
 Hermes Waltz is organized into four layers with a strict isolation boundary:

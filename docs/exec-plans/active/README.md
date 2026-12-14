@@ -1,3 +1,3 @@
 # Active Execution Plans
 
-- [`dashboard-settings-ui.md`](dashboard-settings-ui.md): Hermes Waltz Dashboard settings UI tab and `plugin.yaml` `config_schema`.
+No active execution plans at the moment. Completed plans are archived under [`../completed/`](../completed/README.md).

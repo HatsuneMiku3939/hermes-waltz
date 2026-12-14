@@ -134,3 +134,22 @@ jobs:
               sys.exit(f"plugin.yaml: version '{version}' is not semver X.Y.Z")
           print(f"plugin.yaml OK (version {version})")
           PY
+
+  dashboard-js:
+    name: Dashboard JS syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check dashboard/dist/index.js syntax
+        run: |
+          if [ ! -f dashboard/dist/index.js ]; then
+            echo "dashboard/dist/index.js not present; skipping syntax check."
+            exit 0
+          fi
+          node --check dashboard/dist/index.js
+          echo "dashboard/dist/index.js syntax OK."
