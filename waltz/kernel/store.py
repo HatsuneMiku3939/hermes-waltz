@@ -791,6 +791,16 @@ class WaltzStore:
     @staticmethod
     def _row_to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
         raw_trace = dict(row).get("trace_json") or "{}"
+        try:
+            parsed = json.loads(raw_trace)
+        except (ValueError, TypeError):
+            parsed = None
+        raw_fetched = parsed.get("fetched_count") if isinstance(parsed, dict) else None
+        fetched_items = (
+            raw_fetched
+            if isinstance(raw_fetched, int) and not isinstance(raw_fetched, bool)
+            else None
+        )
         return {
             "id": row["id"],
             "route_id": row["route_id"],
@@ -802,6 +812,7 @@ class WaltzStore:
             "decision": row["decision"],
             "source_errors": json.loads(row["source_errors_json"]),
             "has_trace": bool(raw_trace and raw_trace.strip() not in ("", "{}")),
+            "fetched_items": fetched_items,
         }
 
     @staticmethod

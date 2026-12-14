@@ -79,14 +79,16 @@ plugins:
 3. **Inspect durable state** anytime with `waltz_status` to view active timers, recent wake runs, tracked event counts, and any per-source errors.
 4. **Schedule a one-shot follow-up** with `waltz_followup` (using `delay_minutes` or an ISO-8601 UTC `due_at` timestamp).
 5. **Run a manual check** with `waltz_wake_now` (pass `force_brief: true` to bypass triage and emit a briefing immediately).
+6. **Configure routes conversationally** with `waltz_configure` to update schedule settings, per-source configs (including `extra_params`), **Connector Sources** (`custom_sources`), quiet hours, or custom triage instructions live without restarting.
 
 ## Dashboard UI, Webapp Sidebar & Settings
 
 Hermes Waltz exposes three native Hermes configuration and operator surfaces:
 
-- **Hermes Gateway Webapp / Desktop Sidebar (`Waltz` via [`desktop/plugin.js`](desktop/plugin.js)):** Registers **`Waltz`** directly in the Hermes left sidebar (`SIDEBAR_NAV_AREA` at `/hermes-waltz`) and command palette (`Open Hermes Waltz`). From this panel you can inspect every bound route, trigger **Wake Now** (queued durably for the next scheduler tick), manage **Active Follow-up Timers**, review **Recent Wake Runs & Source Errors**, open the collapsible **Operator Docs (`SKILL.md` / `OPERATOR.md`)** viewer, and edit all per-route settings live:
+- **Hermes Gateway Webapp / Desktop Sidebar (`Waltz` via [`desktop/plugin.js`](desktop/plugin.js)):** Registers **`Waltz`** directly in the Hermes left sidebar (`SIDEBAR_NAV_AREA` at `/hermes-waltz`) and command palette (`Open Hermes Waltz`). From this panel you can inspect every bound route, trigger **Wake Now** (queued durably for the next scheduler tick), manage **Active Follow-up Timers**, review **Recent Wake Runs & Source Errors** with a clickable, paginated **Run Trace Inspector** (including **Fetched** item counts, triage reasoning, and delivery previews), open the collapsible **Operator Docs (`SKILL.md` / `OPERATOR.md`)** viewer, and edit all per-route settings live:
   - **Core schedule:** `poll_interval_sec`, `daily_brief_time` (`HH:MM`), and IANA `timezone`.
-  - **Inbox Sources & Per-Source Config:** toggle `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`), `gmail` (`query`, `max_results`), `weather` (`label`, `latitude`, `longitude`), or custom sources.
+  - **Inbox Sources & Per-Source Config:** toggle `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON), `gmail` (`query`, `max_results`, `extra_params` JSON), `weather` (`label`, `latitude`, `longitude`), or custom sources.
+  - **Connector Sources:** view, add, edit, and remove generic read-only Hermes connector sources (`custom_sources`) with tool parameter JSON and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
   - **Quiet Hours:** enable/disable local quiet hours with `start` (`HH:MM`) and `end` (`HH:MM`).
   - **Triage & Briefing Policy:** toggle lightweight LLM triage (`triage_enabled`) and customize route-specific alert and briefing rules via `custom_instructions` (up to 2,000 characters).
 - **Classic Hermes Web Dashboard (`Waltz` tab at `/hermes-waltz`):** Backed by the same `/api/plugins/hermes-waltz/*` API (`dashboard/plugin_api.py` and `dashboard/dist/index.js`). All edits persist directly to SQLite `waltz.db` and are picked up by the running `waltz-scheduler` on its next tick without restarting the gateway.
