@@ -110,6 +110,10 @@ class WaltzScheduler:
         if meta is None:
             return False
 
+        settings = meta.get("settings")
+        if isinstance(settings, dict) and settings.get("daily_brief_enabled", True) is False:
+            return False
+
         brief_time = meta.get("daily_brief_time")
         if not brief_time:
             return False

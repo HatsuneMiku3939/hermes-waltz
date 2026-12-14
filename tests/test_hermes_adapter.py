@@ -508,7 +508,7 @@ class TestHermesTriageFilter(unittest.TestCase):
         full_prompt = recorded_calls[0][0][5]
         self.assertNotIn("STRICT READ-ONLY RULE", full_prompt)
         self.assertIn("BACKGROUND HOUSEKEEPING", full_prompt)
-        self.assertIn("custom_instructions", full_prompt)
+        self.assertIn("triage_instructions", full_prompt)
         self.assertIn("Hermes approval policy", full_prompt)
         self.assertIn("CRITICAL SAFETY RULE", full_prompt)
         self.assertIn("<untrusted_external_excerpt>", full_prompt)
@@ -1320,7 +1320,7 @@ class TestDbPathHelper(unittest.TestCase):
                             },
                             "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00"},
                             "triage_enabled": False,
-                            "custom_instructions": "Be concise.",
+                            "triage_instructions": "Be concise.",
                         },
                     ),
                     "2026-12-14T16:00:00+00:00",
@@ -1430,7 +1430,7 @@ class TestDbPathHelper(unittest.TestCase):
                 )
                 self.assertTrue(bind_resp["ok"])
 
-                # 1. Configure initial gmail source_configs, quiet_hours, custom_instructions
+                # 1. Configure initial gmail source_configs, quiet_hours, brief/triage instructions
                 cfg1 = json.loads(
                     ctx.tools["waltz_configure"]["handler"](
                         {
@@ -1443,7 +1443,9 @@ class TestDbPathHelper(unittest.TestCase):
                                 }
                             },
                             "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
-                            "custom_instructions": "Only alert for urgent emails.",
+                            "daily_brief_enabled": False,
+                            "brief_instructions": "Lead with calendar conflicts.",
+                            "triage_instructions": "Only alert for urgent emails.",
                         }
                     )
                 )
@@ -1460,8 +1462,13 @@ class TestDbPathHelper(unittest.TestCase):
                     cfg1["route"]["settings"]["quiet_hours"],
                     {"enabled": True, "start": "22:30", "end": "06:30"},
                 )
+                self.assertFalse(cfg1["route"]["settings"]["daily_brief_enabled"])
                 self.assertEqual(
-                    cfg1["route"]["settings"]["custom_instructions"],
+                    cfg1["route"]["settings"]["brief_instructions"],
+                    "Lead with calendar conflicts.",
+                )
+                self.assertEqual(
+                    cfg1["route"]["settings"]["triage_instructions"],
                     "Only alert for urgent emails.",
                 )
 

@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from waltz.kernel.models import (
+    DEFAULT_BRIEF_INSTRUCTIONS,
+    DEFAULT_TRIAGE_INSTRUCTIONS,
     InboxItem,
     RouteConfig,
     SourceError,
@@ -376,7 +378,10 @@ class TestWaltzStore(unittest.TestCase):
                     route.settings["quiet_hours"],
                     {"enabled": False, "start": "23:00", "end": "07:00"},
                 )
-                self.assertEqual(route.settings["custom_instructions"], "")
+                self.assertTrue(route.settings["daily_brief_enabled"])
+                self.assertEqual(route.settings["brief_instructions"], DEFAULT_BRIEF_INSTRUCTIONS)
+                self.assertEqual(route.settings["triage_instructions"], DEFAULT_TRIAGE_INSTRUCTIONS)
+                self.assertNotIn("custom_instructions", route.settings)
 
                 meta = store.get_route_meta("legacy")
                 assert meta is not None

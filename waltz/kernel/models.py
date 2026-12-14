@@ -34,8 +34,17 @@ DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
 DEFAULT_TRIAGE_MODE = "light"
 VALID_TRIAGE_MODES: tuple[str, ...] = ("light", "full")
-MAX_CUSTOM_INSTRUCTIONS_LEN = 2000
+MAX_INSTRUCTIONS_LEN = 2000
 MAX_WORKSPACE_DIR_LEN = 1024
+DEFAULT_BRIEF_INSTRUCTIONS = (
+    "Summarize today's schedule in chronological order, highlight urgent unread emails "
+    "and active follow-up timers, and keep the briefing concise."
+)
+DEFAULT_TRIAGE_INSTRUCTIONS = (
+    "Interrupt only for time-sensitive or context-switching items (imminent schedule "
+    "changes, urgent requests, important reservations/deliveries). Stay silent for "
+    "newsletters, promotions, and routine FYIs."
+)
 
 
 def default_route_settings() -> dict[str, Any]:
@@ -48,9 +57,11 @@ def default_route_settings() -> dict[str, Any]:
             "start": DEFAULT_QUIET_HOURS_START,
             "end": DEFAULT_QUIET_HOURS_END,
         },
+        "daily_brief_enabled": True,
+        "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
         "triage_enabled": True,
         "triage_mode": DEFAULT_TRIAGE_MODE,
-        "custom_instructions": "",
+        "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
         "workspace_dir": "",
     }
 
@@ -109,6 +120,18 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         if isinstance(raw_quiet.get("end"), str) and raw_quiet["end"].strip():
             quiet_hours["end"] = raw_quiet["end"].strip()
 
+    raw_daily_brief_enabled = raw.get("daily_brief_enabled")
+    daily_brief_enabled = (
+        raw_daily_brief_enabled if isinstance(raw_daily_brief_enabled, bool) else True
+    )
+
+    raw_brief_instructions = raw.get("brief_instructions")
+    brief_instructions = (
+        raw_brief_instructions
+        if isinstance(raw_brief_instructions, str)
+        else DEFAULT_BRIEF_INSTRUCTIONS
+    )
+
     raw_triage = raw.get("triage_enabled")
     triage_enabled = raw_triage if isinstance(raw_triage, bool) else True
 
@@ -121,8 +144,12 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         allowed = ", ".join(VALID_TRIAGE_MODES)
         raise ValueError(f"Invalid 'triage_mode': {raw_triage_mode!r}. Must be one of: {allowed}.")
 
-    raw_instructions = raw.get("custom_instructions")
-    custom_instructions = raw_instructions if isinstance(raw_instructions, str) else ""
+    raw_triage_instructions = raw.get("triage_instructions")
+    triage_instructions = (
+        raw_triage_instructions
+        if isinstance(raw_triage_instructions, str)
+        else DEFAULT_TRIAGE_INSTRUCTIONS
+    )
 
     raw_workspace_dir = raw.get("workspace_dir")
     workspace_dir = raw_workspace_dir.strip() if isinstance(raw_workspace_dir, str) else ""
@@ -131,9 +158,11 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "source_configs": source_configs,
         "custom_sources": custom_sources,
         "quiet_hours": quiet_hours,
+        "daily_brief_enabled": daily_brief_enabled,
+        "brief_instructions": brief_instructions,
         "triage_enabled": triage_enabled,
         "triage_mode": triage_mode,
-        "custom_instructions": custom_instructions,
+        "triage_instructions": triage_instructions,
         "workspace_dir": workspace_dir,
     }
 

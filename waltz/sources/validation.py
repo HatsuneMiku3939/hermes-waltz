@@ -8,7 +8,9 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from waltz.kernel.models import (
-    MAX_CUSTOM_INSTRUCTIONS_LEN,
+    DEFAULT_BRIEF_INSTRUCTIONS,
+    DEFAULT_TRIAGE_INSTRUCTIONS,
+    MAX_INSTRUCTIONS_LEN,
     MAX_WORKSPACE_DIR_LEN,
     VALID_TRIAGE_MODES,
     RouteConfig,
@@ -137,6 +139,24 @@ def validate_quiet_hours(raw_quiet: Any, existing: dict[str, Any]) -> dict[str, 
     return {"enabled": enabled, "start": start, "end": end}
 
 
+def validate_daily_brief_enabled(raw_enabled: Any) -> bool:
+    """Validate daily_brief_enabled boolean."""
+    if not isinstance(raw_enabled, bool):
+        raise ValueError("'daily_brief_enabled' must be a boolean.")
+    return raw_enabled
+
+
+def validate_brief_instructions(raw_instructions: Any) -> str:
+    """Validate brief_instructions string (None resets to default; '' clears)."""
+    if raw_instructions is None:
+        return DEFAULT_BRIEF_INSTRUCTIONS
+    if not isinstance(raw_instructions, str):
+        raise ValueError("'brief_instructions' must be a string.")
+    if len(raw_instructions) > MAX_INSTRUCTIONS_LEN:
+        raise ValueError(f"'brief_instructions' must be at most {MAX_INSTRUCTIONS_LEN} characters.")
+    return raw_instructions
+
+
 def validate_triage_enabled(raw_triage: Any) -> bool:
     """Validate triage_enabled boolean."""
     if not isinstance(raw_triage, bool):
@@ -156,15 +176,15 @@ def validate_triage_mode(raw_mode: Any) -> str:
     return normalized
 
 
-def validate_custom_instructions(raw_instructions: Any) -> str:
-    """Validate optional custom_instructions string."""
+def validate_triage_instructions(raw_instructions: Any) -> str:
+    """Validate triage_instructions string (None resets to default; '' clears)."""
     if raw_instructions is None:
-        return ""
+        return DEFAULT_TRIAGE_INSTRUCTIONS
     if not isinstance(raw_instructions, str):
-        raise ValueError("'custom_instructions' must be a string.")
-    if len(raw_instructions) > MAX_CUSTOM_INSTRUCTIONS_LEN:
+        raise ValueError("'triage_instructions' must be a string.")
+    if len(raw_instructions) > MAX_INSTRUCTIONS_LEN:
         raise ValueError(
-            f"'custom_instructions' must be at most {MAX_CUSTOM_INSTRUCTIONS_LEN} characters."
+            f"'triage_instructions' must be at most {MAX_INSTRUCTIONS_LEN} characters."
         )
     return raw_instructions
 
@@ -417,9 +437,11 @@ def apply_route_update(
         "source_configs",
         "custom_sources",
         "quiet_hours",
+        "daily_brief_enabled",
+        "brief_instructions",
         "triage_enabled",
         "triage_mode",
-        "custom_instructions",
+        "triage_instructions",
         "workspace_dir",
     ):
         if key in body:
@@ -443,6 +465,16 @@ def apply_route_update(
         if "quiet_hours" in merged_input
         else existing_settings["quiet_hours"]
     )
+    daily_brief_enabled = (
+        validate_daily_brief_enabled(merged_input["daily_brief_enabled"])
+        if "daily_brief_enabled" in merged_input
+        else existing_settings["daily_brief_enabled"]
+    )
+    brief_instructions = (
+        validate_brief_instructions(merged_input["brief_instructions"])
+        if "brief_instructions" in merged_input
+        else existing_settings["brief_instructions"]
+    )
     triage_enabled = (
         validate_triage_enabled(merged_input["triage_enabled"])
         if "triage_enabled" in merged_input
@@ -453,10 +485,10 @@ def apply_route_update(
         if "triage_mode" in merged_input
         else existing_settings["triage_mode"]
     )
-    custom_instructions = (
-        validate_custom_instructions(merged_input["custom_instructions"])
-        if "custom_instructions" in merged_input
-        else existing_settings["custom_instructions"]
+    triage_instructions = (
+        validate_triage_instructions(merged_input["triage_instructions"])
+        if "triage_instructions" in merged_input
+        else existing_settings["triage_instructions"]
     )
     workspace_dir = (
         validate_workspace_dir(merged_input["workspace_dir"])
@@ -475,9 +507,11 @@ def apply_route_update(
             "source_configs": source_configs,
             "custom_sources": custom_sources,
             "quiet_hours": quiet_hours,
+            "daily_brief_enabled": daily_brief_enabled,
+            "brief_instructions": brief_instructions,
             "triage_enabled": triage_enabled,
             "triage_mode": triage_mode,
-            "custom_instructions": custom_instructions,
+            "triage_instructions": triage_instructions,
             "workspace_dir": workspace_dir,
         },
     )

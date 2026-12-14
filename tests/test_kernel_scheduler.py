@@ -103,6 +103,29 @@ class TestWaltzScheduler(unittest.TestCase):
             clock.advance(hours=22)
             self.assertTrue(scheduler.is_daily_brief_due("personal"))
 
+    def test_daily_brief_disabled_suppresses_due_brief(self) -> None:
+        # 2026-12-14 23:00 UTC == 2026-12-15 08:00 Asia/Tokyo (+09:00).
+        clock = FakeClock(datetime(2026, 12, 14, 23, 0, 0, tzinfo=UTC))
+        now_iso = format_utc_timestamp(clock.now_utc())
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="sess-1",
+                    poll_interval_sec=3600,
+                    daily_brief_time="08:00",
+                    timezone="Asia/Tokyo",
+                    settings={"daily_brief_enabled": False},
+                ),
+                now_iso,
+            )
+            store.mark_seeded("personal", now_iso)
+
+            # Time is due (08:00 JST), but daily_brief_enabled=False suppresses it.
+            self.assertFalse(scheduler.is_daily_brief_due("personal"))
+            self.assertEqual(scheduler.due_wakes(), [])
+
     def test_followup_timer_priority_and_multi_route(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         now_iso = format_utc_timestamp(clock.now_utc())
