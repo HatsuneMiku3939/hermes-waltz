@@ -153,3 +153,16 @@ jobs:
           fi
           node --check dashboard/dist/index.js
           echo "dashboard/dist/index.js syntax OK."
+
+      - name: Check desktop/plugin.js ESM syntax and theme compliance
+        run: |
+          if [ ! -f desktop/plugin.js ]; then
+            echo "desktop/plugin.js not present; skipping check."
+            exit 0
+          fi
+          node --input-type=module --check < desktop/plugin.js
+          if grep -En '#[0-9a-fA-F]{3,8}\b' desktop/plugin.js; then
+            echo "ERROR: desktop/plugin.js must not contain hardcoded hex color literals." >&2
+            exit 1
+          fi
+          echo "desktop/plugin.js ESM syntax and theme compliance OK."
