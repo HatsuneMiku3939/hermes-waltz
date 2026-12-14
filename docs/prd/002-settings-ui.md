@@ -10,7 +10,7 @@ An always-on personal assistant cannot require code edits, plugin redeployment, 
 2. **Zero-Redeploy Live Updates**: Saving a route change in the Settings UI or via chat takes effect on the next scheduler tick without restarting `hermes-gateway.service` or redeploying the plugin.
 3. **UI and Chat Parity**: Every per-route setting editable in the Webapp UI must also be editable naturally in chat via `waltz_configure` using the same validation rules.
 4. **Transparent Debuggability**: Users must be able to inspect *what* each wake cycle fetched and *why* the triage filter stayed silent or decided to interrupt, so they can tune queries and custom instructions based on observed evidence.
-5. **Level 1 Safety by Construction**: Both built-in and custom connector configurations enforce read-only verb policies at save time and poll time. Raw credentials, access tokens, and full private email bodies are never exposed through the settings API.
+5. **Read-Only Polling Safety by Construction**: Both built-in Inbox sources and Custom Connector configurations enforce read-only verb policies at save time and poll time. Permitted background housekeeping is only available during `full` triage runs under the bound session's Hermes approval policy (and never trusts external excerpts). Raw credentials, access tokens, and full private email bodies are never exposed through the settings API.
 6. **Zero-Build Native Integration**: The Webapp UI ships as a single-file uncompiled ESM module (`desktop/plugin.js`) using `@hermes/plugin-sdk` and Hermes theme CSS variables (`var(--ui-*)`) with no external frontend build pipeline.
 
 ## Control Surfaces
@@ -65,7 +65,7 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 - **`triage_enabled`**: Toggles the 2-stage LLM triage filter (when disabled, changed items bypass triage and notify directly).
 - **`triage_mode`**:
   - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
-  - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, and workspace-aware judgment (fail-closed on timeout/error/invalid JSON).
+  - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, workspace-aware judgment, and permitted background housekeeping under the bound session's Hermes approval policy (fail-closed on timeout/error/invalid JSON).
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
 - **`custom_instructions`**: Route-specific natural-language rules (up to 2,000 chars) injected into both triage evaluation and delivered `[hermes-waltz]` payloads.
 
@@ -97,4 +97,4 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 - **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `custom_instructions`, or write-capable connector tools are rejected before mutating SQLite.
 - **Non-Goals (Deferred)**:
   - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
-  - Executing Level 2–4 external write approvals inside the Webapp (deferred to the Level 2–4 approval-gate milestone).
+  - Implementing a separate Waltz approval queue or approval UI inside the Webapp (execution approvals are delegated directly to the bound channel's Hermes approval policy).
