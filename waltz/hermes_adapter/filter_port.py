@@ -209,7 +209,7 @@ class HermesTriageFilter:
         max_tokens: int | None = 256,
         hermes_home: Path | str | None = None,
         hermes_bin: str = "hermes",
-        full_timeout_sec: float = 90.0,
+        full_timeout_sec: float = 300.0,
         subprocess_runner: Callable[..., Any] | None = None,
         store: WaltzStore | None = None,
     ) -> None:
@@ -231,6 +231,7 @@ class HermesTriageFilter:
         triage_instructions: str = "",
         triage_mode: str = DEFAULT_TRIAGE_MODE,
         workspace_dir: str = "",
+        triage_timeout_sec: int | float | None = None,
     ) -> TriageDecision:
         """Classify changed Inbox items; raise RuntimeError on LLM, subprocess, or schema errors."""
         if not items:
@@ -252,6 +253,7 @@ class HermesTriageFilter:
                 triage_token=triage_token,
                 triage_instructions=triage_instructions,
                 workspace_dir=workspace_dir,
+                triage_timeout_sec=triage_timeout_sec,
             )
         else:
             decision = self._triage_light(
@@ -260,6 +262,7 @@ class HermesTriageFilter:
                 context_summary,
                 triage_token=triage_token,
                 triage_instructions=triage_instructions,
+                triage_timeout_sec=triage_timeout_sec,
             )
 
         if self._store is not None:
@@ -279,6 +282,7 @@ class HermesTriageFilter:
         *,
         triage_token: str,
         triage_instructions: str = "",
+        triage_timeout_sec: int | float | None = None,
     ) -> TriageDecision:
         if self._llm is None:
             logger.warning("HermesTriageFilter light mode has no LLM client for route %s", route_id)
@@ -299,7 +303,11 @@ class HermesTriageFilter:
                 json_schema=TRIAGE_JSON_SCHEMA,
                 schema_name="waltz_triage",
                 max_tokens=self._max_tokens,
-                timeout=self._timeout,
+                timeout=(
+                    float(triage_timeout_sec)
+                    if triage_timeout_sec is not None
+                    else self._timeout
+                ),
                 purpose="waltz_triage",
             )
         except Exception as exc:
@@ -340,7 +348,13 @@ class HermesTriageFilter:
         triage_token: str,
         triage_instructions: str = "",
         workspace_dir: str = "",
+        triage_timeout_sec: int | float | None = None,
     ) -> TriageDecision:
+        effective_timeout = (
+            float(triage_timeout_sec)
+            if triage_timeout_sec is not None
+            else self._full_timeout_sec
+        )
         prompt = self._build_full_prompt(
             route_id,
             items,
@@ -359,18 +373,18 @@ class HermesTriageFilter:
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=self._full_timeout_sec,
+                timeout=effective_timeout,
                 check=False,
                 cwd=cwd,
             )
         except subprocess.TimeoutExpired as exc:
             detail = _sanitize_error_detail(
-                f"hermes chat timed out after {self._full_timeout_sec}s"
+                f"hermes chat timed out after {effective_timeout}s"
             )
             logger.warning(
                 "HermesTriageFilter full mode timed out for route %s after %ss: %s",
                 route_id,
-                self._full_timeout_sec,
+                effective_timeout,
                 exc,
             )
             raise RuntimeError(detail) from exc

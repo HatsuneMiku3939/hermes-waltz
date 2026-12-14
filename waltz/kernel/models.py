@@ -34,6 +34,9 @@ DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
 DEFAULT_TRIAGE_MODE = "light"
 VALID_TRIAGE_MODES: tuple[str, ...] = ("light", "full")
+DEFAULT_TRIAGE_TIMEOUT_SEC = 300
+MIN_TRIAGE_TIMEOUT_SEC = 10
+MAX_TRIAGE_TIMEOUT_SEC = 1800
 MAX_INSTRUCTIONS_LEN = 10_000
 MAX_WORKSPACE_DIR_LEN = 1024
 DEFAULT_BRIEF_INSTRUCTIONS = (
@@ -61,6 +64,7 @@ def default_route_settings() -> dict[str, Any]:
         "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
         "triage_enabled": True,
         "triage_mode": DEFAULT_TRIAGE_MODE,
+        "triage_timeout_sec": DEFAULT_TRIAGE_TIMEOUT_SEC,
         "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
         "workspace_dir": "",
     }
@@ -144,6 +148,15 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         allowed = ", ".join(VALID_TRIAGE_MODES)
         raise ValueError(f"Invalid 'triage_mode': {raw_triage_mode!r}. Must be one of: {allowed}.")
 
+    raw_triage_timeout = raw.get("triage_timeout_sec")
+    if isinstance(raw_triage_timeout, bool) or not isinstance(raw_triage_timeout, int):
+        triage_timeout_sec = DEFAULT_TRIAGE_TIMEOUT_SEC
+    else:
+        triage_timeout_sec = max(
+            MIN_TRIAGE_TIMEOUT_SEC,
+            min(MAX_TRIAGE_TIMEOUT_SEC, raw_triage_timeout),
+        )
+
     raw_triage_instructions = raw.get("triage_instructions")
     triage_instructions = (
         raw_triage_instructions
@@ -162,6 +175,7 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "brief_instructions": brief_instructions,
         "triage_enabled": triage_enabled,
         "triage_mode": triage_mode,
+        "triage_timeout_sec": triage_timeout_sec,
         "triage_instructions": triage_instructions,
         "workspace_dir": workspace_dir,
     }

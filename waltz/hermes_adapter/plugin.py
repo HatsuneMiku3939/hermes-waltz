@@ -227,6 +227,16 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "with full Hermes harness in read-only mode)."
             ),
         },
+        "triage_timeout_sec": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 1800,
+            "default": 300,
+            "description": (
+                "Timeout in seconds for triage execution (integer between 10 and 1800, "
+                "default 300)."
+            ),
+        },
         "triage_instructions": {
             "type": ["string", "null"],
             "description": (

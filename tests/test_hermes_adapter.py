@@ -533,6 +533,57 @@ class TestHermesTriageFilter(unittest.TestCase):
         self.assertEqual(d2.reason, "can wait")
         self.assertEqual(d2.selected_item_ids, ())
 
+    def test_triage_timeout_sec_default_and_custom_forwarded_to_runner(self) -> None:
+        recorded_calls: list[dict[str, Any]] = []
+
+        def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            del cmd
+            recorded_calls.append(dict(kwargs))
+            return subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout='{"notify": false, "urgency": "low", "reason": "ok", "selected_item_ids": []}',
+                stderr="",
+            )
+
+        llm = StubLLM(
+            StubLLMResponse(
+                parsed={
+                    "should_notify": False,
+                    "urgency": "low",
+                    "reason": "ok",
+                    "brief_hint": "",
+                }
+            )
+        )
+        triage_filter = HermesTriageFilter(llm, subprocess_runner=fake_runner)
+        self.assertEqual(triage_filter._full_timeout_sec, 300.0)
+
+        item = _make_item("gmail", "msg-timeout", "Check timeout")
+        # Default full timeout is 300.0s when triage_timeout_sec is omitted
+        triage_filter.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertEqual(recorded_calls[-1]["timeout"], 300.0)
+
+        # Custom triage_timeout_sec overrides full timeout
+        triage_filter.triage(
+            "personal",
+            [item],
+            "ctx",
+            triage_mode="full",
+            triage_timeout_sec=450,
+        )
+        self.assertEqual(recorded_calls[-1]["timeout"], 450.0)
+
+        # Light mode also honors explicit triage_timeout_sec
+        triage_filter.triage(
+            "personal",
+            [item],
+            "ctx",
+            triage_mode="light",
+            triage_timeout_sec=45,
+        )
+        self.assertEqual(llm.calls[-1]["timeout"], 45.0)
+
     def test_full_mode_fails_closed_on_nonzero_exit_timeout_and_invalid_json(self) -> None:
         item = _make_item("gmail", "msg-1", "Alert")
 

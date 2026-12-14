@@ -187,7 +187,7 @@ Open **`Waltz`** in the left sidebar (or press `⌘K` → `Open Hermes Waltz`) t
 - **Custom Connectors:** Attach any read-only Hermes connector tool (`connectors__<app>__<ACTION>`) with JSON `params` and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
 - **Quiet Hours:** Local-timezone `start` / `end` (`HH:MM`, supporting overnight ranges such as `23:00`–`07:00`).
 - **Daily Brief:** Independent `daily_brief_enabled` toggle, `daily_brief_time` (`HH:MM`), and `brief_instructions` (pre-populated default, up to 10,000 chars).
-- **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `workspace_dir` (auto-captured on `waltz_bind`), and `triage_instructions` (pre-populated default, up to 10,000 chars).
+- **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `triage_timeout_sec` (`10`–`1800`s, default `300s`), `workspace_dir` (auto-captured on `waltz_bind`), and `triage_instructions` (pre-populated default, up to 10,000 chars).
 - **Active Follow-Up Timers:** View, add, or cancel one-shot timers.
 - **Paginated Recent Wake Runs & Clickable Run Trace Inspector:** Browse wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, and `reason` (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
 - **Operator Skill Viewer:** Inspect the bundled [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md) directly inside the Webapp.
