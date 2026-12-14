@@ -12,3 +12,16 @@ provides_tools:
 requires_env: []
 skills:
   - skills/hermes-waltz
+config_schema:
+  tick_interval_sec:
+    type: float
+    default: 30.0
+    description: "Background scheduler poll cadence in seconds."
+  default_poll_interval_sec:
+    type: int
+    default: 600
+    description: "Default periodic inbox poll interval in seconds for new routes."
+  default_timezone:
+    type: str
+    default: "UTC"
+    description: "Default IANA timezone name for daily briefs."

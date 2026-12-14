@@ -16,7 +16,7 @@ Changes made in the Dashboard UI persist directly to the canonical SQLite `waltz
 ## Progress
 
 - [x] (2026-12-14 12:30Z) Verified native Hermes Dashboard plugin contract from installed `whiteboard` and `memory-wiki` plugins (`dashboard/manifest.json`, FastAPI `dashboard/plugin_api.py` mounted at `/api/plugins/<name>/`, and `window.__HERMES_PLUGIN_SDK__` + `window.__HERMES_PLUGINS__.register(...)`).
-- [ ] Milestone 1: Add `config_schema` to `plugin.yaml`, add `delete_route` and `cancel_timer` mutations to `WaltzStore` (`waltz/kernel/store.py`), and ensure `WaltzPluginRuntime` dynamically refreshes source adapters from SQLite when route config changes at runtime.
+- [x] (2026-12-14 12:40Z) Milestone 1: Add `config_schema` to `plugin.yaml`, add `delete_route` and `cancel_timer` mutations to `WaltzStore` (`waltz/kernel/store.py`), add `waltz/hermes_adapter/db_path.py` pointer/fallback helper, and ensure `WaltzPluginRuntime` dynamically refreshes source adapters from SQLite when route config changes at runtime.
 - [ ] Milestone 2: Implement the FastAPI dashboard backend (`dashboard/manifest.json`, `dashboard/plugin_api.py`) and offline API unit tests (`tests/test_dashboard_api.py`).
 - [ ] Milestone 3: Implement the zero-build Hermes Dashboard frontend (`dashboard/dist/index.js`) using `window.__HERMES_PLUGIN_SDK__`, add JS syntax check to CI, verify `hermes plugins validate .` and live Dashboard rendering, and bump version to `0.2.0`.
 

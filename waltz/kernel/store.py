@@ -191,6 +191,16 @@ class WaltzStore:
             rows = self._conn.execute("SELECT * FROM routes ORDER BY route_id ASC").fetchall()
         return [self._row_to_route_config(row) for row in rows]
 
+    def delete_route(self, route_id: str) -> bool:
+        """Atomically delete a route and all of its state across all tables."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM inbox_events WHERE route_id = ?", (route_id,))
+            self._conn.execute("DELETE FROM timers WHERE route_id = ?", (route_id,))
+            self._conn.execute("DELETE FROM outbox WHERE route_id = ?", (route_id,))
+            self._conn.execute("DELETE FROM runs WHERE route_id = ?", (route_id,))
+            cursor = self._conn.execute("DELETE FROM routes WHERE route_id = ?", (route_id,))
+        return cursor.rowcount > 0
+
     def mark_seeded(self, route_id: str, seeded_at: str) -> None:
         """Record the baseline seed timestamp for a route."""
         with self._lock, self._conn:
@@ -444,6 +454,19 @@ class WaltzStore:
                 """,
                 [(completed_at, route_id, timer_id) for timer_id in timer_ids],
             )
+
+    def cancel_timer(self, route_id: str, timer_id: str, cancelled_at: str) -> bool:
+        """Cancel a pending timer; return True if updated, else False."""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                UPDATE timers
+                SET status = 'cancelled', completed_at = ?
+                WHERE route_id = ? AND id = ? AND status = 'pending'
+                """,
+                (cancelled_at, route_id, timer_id),
+            )
+        return cursor.rowcount > 0
 
     def has_outbox_digest(self, route_id: str, digest_hash: str) -> bool:
         """Return True if (route_id, digest_hash) has already been committed to outbox."""

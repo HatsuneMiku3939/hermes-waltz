@@ -200,6 +200,109 @@ class TestWaltzStore(unittest.TestCase):
                 [{"source": "gmail", "error": "CONNECTION_REQUIRED"}],
             )
 
+    def test_delete_route_cleans_all_tables_and_handles_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            now = "2026-12-14T10:00:00+00:00"
+            with WaltzStore(db_path) as store:
+                for route_id in ("personal", "work"):
+                    store.upsert_route(
+                        RouteConfig(route_id=route_id, session_key=f"sess-{route_id}"),
+                        now,
+                    )
+                    store.upsert_and_diff_events(
+                        route_id,
+                        [
+                            InboxItem(
+                                source="gmail",
+                                item_id=f"msg-{route_id}",
+                                kind="email",
+                                snapshot_hash=compute_snapshot_hash({"id": route_id}),
+                                metadata={"subject": route_id},
+                            )
+                        ],
+                        now,
+                    )
+                    store.add_timer(
+                        route_id=route_id,
+                        kind="followup",
+                        due_at="2026-12-14T11:00:00+00:00",
+                        title=f"Timer {route_id}",
+                        created_at=now,
+                    )
+                    store.insert_outbox(route_id, f"hash-{route_id}", "summary", now)
+                    store.record_run(
+                        route_id,
+                        trigger="poll",
+                        started_at=now,
+                        finished_at=now,
+                        changed_events=1,
+                        due_timers=0,
+                        decision="DELIVERED",
+                        source_errors=[],
+                    )
+
+                self.assertTrue(store.delete_route("personal"))
+                self.assertFalse(store.delete_route("personal"))
+                self.assertFalse(store.delete_route("unknown"))
+                self.assertIsNone(store.get_route("personal"))
+                self.assertIsNotNone(store.get_route("work"))
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                for table in ("routes", "inbox_events", "timers", "outbox", "runs"):
+                    personal_cnt = conn.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE route_id = ?",
+                        ("personal",),
+                    ).fetchone()[0]
+                    work_cnt = conn.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE route_id = ?",
+                        ("work",),
+                    ).fetchone()[0]
+                    self.assertEqual(personal_cnt, 0, f"Expected 0 personal rows in {table}")
+                    self.assertEqual(work_cnt, 1, f"Expected 1 work row in {table}")
+            finally:
+                conn.close()
+
+    def test_cancel_timer_updates_pending_and_ignores_non_pending_or_missing(self) -> None:
+        with WaltzStore(":memory:") as store:
+            created = "2026-12-14T08:00:00+00:00"
+            done_at = "2026-12-14T09:00:00+00:00"
+            cancelled_at = "2026-12-14T09:30:00+00:00"
+            t_pending = store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T11:00:00+00:00",
+                title="Cancel me",
+                created_at=created,
+            )
+            t_done = store.add_timer(
+                route_id="personal",
+                kind="followup",
+                due_at="2026-12-14T08:30:00+00:00",
+                title="Already done",
+                created_at=created,
+            )
+            store.complete_timers("personal", [t_done.id], done_at)
+
+            # Wrong route_id or missing timer -> False.
+            self.assertFalse(store.cancel_timer("work", t_pending.id, cancelled_at))
+            self.assertFalse(store.cancel_timer("personal", "missing-id", cancelled_at))
+            # Already completed timer -> False.
+            self.assertFalse(store.cancel_timer("personal", t_done.id, cancelled_at))
+
+            # Pending timer -> True, moves to cancelled with completed_at set.
+            self.assertTrue(store.cancel_timer("personal", t_pending.id, cancelled_at))
+            # Cancelling again -> False.
+            self.assertFalse(store.cancel_timer("personal", t_pending.id, cancelled_at))
+
+            self.assertEqual(store.list_timers("personal", status="pending"), [])
+            cancelled = store.list_timers("personal", status="cancelled")
+            self.assertEqual(len(cancelled), 1)
+            self.assertEqual(cancelled[0].id, t_pending.id)
+            self.assertEqual(cancelled[0].status, "cancelled")
+            self.assertEqual(cancelled[0].completed_at, cancelled_at)
+
 
 if __name__ == "__main__":
     unittest.main()
