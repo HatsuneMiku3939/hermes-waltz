@@ -74,6 +74,7 @@ Key repository paths and conventions:
 
 Terms used in this plan:
 
+- **Action risk levels (Level 1–4)**: Defined canonically in `docs/prd/001-product.md`. Level 1 covers read-only polling, local SQLite state, and briefings (v0.1 scope). Level 2 covers low-risk reversible/staging writes (such as saving drafts or labels), Level 3 covers reversible external writes (such as comments or ticket updates), and Level 4 covers irreversible or high-impact external actions (such as sending emails, submitting web forms, or payments). Level 2–4 write execution is deferred to v0.2+.
 - **Route**: A named configuration entry (for example, `personal` or `work`) binding a list of enabled Inbox sources, a poll/brief schedule, and one target Hermes `session_key`.
 - **Snapshot hash**: A 16-character SHA-256 hex digest computed strictly from stable item fields (such as `id`, `updated`, `start`, `end`, `labels`, `timestamp`) so volatile API response metadata never triggers false notifications.
 - **Baseline seed**: A silent initial wake run performed right after `waltz_bind` that records currently existing items as already reported so the user is not flooded with old emails or past calendar items.
