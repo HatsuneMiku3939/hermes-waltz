@@ -1,0 +1,14 @@
+name: hermes-waltz
+version: "0.1.0"
+manifest_version: 1
+kind: standalone
+description: Proactive, quiet-by-default personal assistant plugin for Hermes Agent (v0.1 read-only MVP).
+requires_hermes: ">=0.22.6"
+provides_tools:
+  - waltz_bind
+  - waltz_status
+  - waltz_followup
+  - waltz_wake_now
+requires_env: []
+skills:
+  - skills/hermes-waltz
