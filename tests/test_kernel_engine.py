@@ -279,7 +279,7 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(r4.decision, "SILENT")
 
     def test_daily_brief_and_followup_bypass_filter_and_fire_at_most_once(self) -> None:
-        clock = FakeClock(datetime(2026, 12, 14, 8, 0, 0, tzinfo=UTC))
+        clock = FakeClock(datetime(2026, 12, 14, 7, 55, 0, tzinfo=UTC))
         src = FakeSource("gmail", [])
         # Filter would reject everything if called!
         flt = FakeFilter(TriageDecision(should_notify=False, reason="never notify"))
@@ -305,7 +305,8 @@ class TestWaltzKernel(unittest.TestCase):
                 seed=True,
             )
 
-            # Daily brief is due and bypasses FilterPort.
+            # Advance to 08:00 UTC -> daily brief is due and bypasses FilterPort.
+            clock.advance(minutes=5)
             self.assertTrue(scheduler.is_daily_brief_due("personal"))
             r_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
             self.assertEqual(r_brief.decision, "DELIVERED")
@@ -510,6 +511,120 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(ok_res.changed_events, 1)
             self.assertEqual(len(dlv.deliveries), 1)
             self.assertEqual(len(flt.calls), 2)
+
+    def test_historical_unseen_item_is_silently_absorbed_while_new_item_triggers(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="new email"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            seed_res = kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+            self.assertEqual(seed_res.decision, "SEEDED")
+
+            # Advance 10 minutes; an old archived email slides into the top-N window.
+            clock.advance(minutes=10)
+            old_item = InboxItem(
+                source="gmail",
+                item_id="old-1",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "old-1", "v": 1}),
+                metadata={
+                    "subject": "Archived invoice",
+                    "timestamp": "2026-12-13T23:00:00Z",
+                },
+            )
+            src.items = [old_item]
+            r_old = kernel.wake_route("personal")
+            self.assertEqual(r_old.decision, "SILENT")
+            self.assertEqual(r_old.changed_events, 0)
+            self.assertFalse(r_old.delivered)
+            self.assertEqual(len(flt.calls), 0)
+            self.assertEqual(len(dlv.deliveries), 0)
+
+            # Verify old_item was recorded with reported_hash == snapshot_hash.
+            row = store._conn.execute(
+                "SELECT reported_hash FROM inbox_events WHERE route_id = ? AND item_id = ?",
+                ("personal", "old-1"),
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["reported_hash"], old_item.snapshot_hash)
+
+            # A newly seen item with timestamp >= seeded_at triggers normally.
+            new_item = InboxItem(
+                source="gmail",
+                item_id="new-1",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "new-1", "v": 1}),
+                metadata={
+                    "subject": "Fresh alert",
+                    "timestamp": "2026-12-14T09:00:00Z",
+                },
+            )
+            src.items = [old_item, new_item]
+            r_new = kernel.wake_route("personal")
+            self.assertEqual(r_new.decision, "DELIVERED")
+            self.assertEqual(r_new.changed_events, 1)
+            self.assertTrue(r_new.delivered)
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 1)
+
+    def test_seed_sets_last_daily_brief_date_only_when_past_brief_time(self) -> None:
+        # 2026-12-14 21:00 JST == 2026-12-14 12:00 UTC (past 08:00 JST).
+        evening_clock = FakeClock(datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC))
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=evening_clock)
+            kernel = WaltzKernel(store, clock=evening_clock)
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="evening",
+                    session_key="discord:1",
+                    daily_brief_time="08:00",
+                    timezone="Asia/Tokyo",
+                ),
+                seed=True,
+            )
+            meta = store.get_route_meta("evening")
+            assert meta is not None
+            self.assertEqual(meta["last_daily_brief_date"], "2026-12-14")
+            self.assertFalse(scheduler.is_daily_brief_due("evening"))
+
+            # Tomorrow at 08:00 JST (2026-12-14 23:00 UTC) -> due!
+            tomorrow_morning = datetime(2026, 12, 14, 23, 0, 0, tzinfo=UTC)
+            self.assertTrue(scheduler.is_daily_brief_due("evening", now=tomorrow_morning))
+
+        # 2026-12-14 07:30 JST == 2026-12-13 22:30 UTC (before 08:00 JST).
+        morning_clock = FakeClock(datetime(2026, 12, 13, 22, 30, 0, tzinfo=UTC))
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=morning_clock)
+            kernel = WaltzKernel(store, clock=morning_clock)
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="morning",
+                    session_key="discord:2",
+                    daily_brief_time="08:00",
+                    timezone="Asia/Tokyo",
+                ),
+                seed=True,
+            )
+            meta = store.get_route_meta("morning")
+            assert meta is not None
+            self.assertIsNone(meta["last_daily_brief_date"])
+            self.assertFalse(scheduler.is_daily_brief_due("morning"))
+
+            # 30 minutes later (08:00 JST same day) -> today's brief still fires!
+            morning_clock.advance(minutes=30)
+            self.assertTrue(scheduler.is_daily_brief_due("morning"))
 
 
 if __name__ == "__main__":

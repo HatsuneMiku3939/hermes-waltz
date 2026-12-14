@@ -225,11 +225,23 @@ class WaltzStore:
         route_id: str,
         items: list[InboxItem],
         now_iso: str,
+        *,
+        seeded_at: datetime | None = None,
     ) -> list[InboxItem]:
         """Upsert polled InboxItems and return those whose snapshot_hash is unseen."""
         deduped: dict[tuple[str, str], InboxItem] = {}
         for item in items:
             deduped[(item.source, item.item_id)] = item
+
+        seeded_at_utc = (
+            None
+            if seeded_at is None
+            else (
+                seeded_at.replace(tzinfo=UTC)
+                if seeded_at.tzinfo is None
+                else seeded_at.astimezone(UTC)
+            )
+        )
 
         changed: list[InboxItem] = []
         with self._lock, self._conn:
@@ -245,6 +257,18 @@ class WaltzStore:
                 ).fetchone()
 
                 if row is None:
+                    is_historical = False
+                    if seeded_at_utc is not None:
+                        raw_ts = item.metadata.get("timestamp")
+                        if isinstance(raw_ts, str) and raw_ts.strip():
+                            try:
+                                item_ts = parse_utc_timestamp(raw_ts.strip())
+                            except ValueError:
+                                item_ts = None
+                            if item_ts is not None and item_ts < seeded_at_utc:
+                                is_historical = True
+
+                    reported_hash = item.snapshot_hash if is_historical else None
                     self._conn.execute(
                         """
                         INSERT INTO inbox_events (
@@ -255,9 +279,10 @@ class WaltzStore:
                             kind,
                             metadata_json,
                             first_seen_at,
-                            last_seen_at
+                            last_seen_at,
+                            reported_hash
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             route_id,
@@ -268,9 +293,11 @@ class WaltzStore:
                             metadata_json,
                             now_iso,
                             now_iso,
+                            reported_hash,
                         ),
                     )
-                    changed.append(item)
+                    if not is_historical:
+                        changed.append(item)
                 else:
                     self._conn.execute(
                         """

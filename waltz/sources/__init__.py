@@ -9,7 +9,7 @@ from waltz.sources.connector_port import (
     extract_connector_error,
     normalize_connector_tool_name,
 )
-from waltz.sources.gmail import GMAIL_FETCH_EMAILS_TOOL, GmailSource
+from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GMAIL_FETCH_EMAILS_TOOL, GmailSource
 from waltz.sources.googlecalendar import (
     GOOGLECALENDAR_EVENTS_LIST_TOOL,
     GoogleCalendarSource,
@@ -19,6 +19,7 @@ from waltz.sources.weather import OpenMeteoWeatherSource
 
 __all__ = [
     "ConnectorPort",
+    "DEFAULT_GMAIL_QUERY",
     "GMAIL_FETCH_EMAILS_TOOL",
     "GOOGLECALENDAR_EVENTS_LIST_TOOL",
     "GmailSource",

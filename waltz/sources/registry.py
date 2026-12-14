@@ -7,7 +7,7 @@ from typing import Any
 
 from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
-from waltz.sources.gmail import GmailSource
+from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
 from waltz.sources.weather import OpenMeteoWeatherSource
 
@@ -38,13 +38,17 @@ def _build_gmail(
 ) -> SourceAdapter:
     if connector is None:
         raise ValueError("Source 'gmail' requires a ConnectorPort instance.")
-    query = config.get("query")
+    if "query" in config:
+        raw_query = config["query"]
+        query = None if raw_query in (None, "") else str(raw_query)
+    else:
+        query = DEFAULT_GMAIL_QUERY
     return GmailSource(
         connector=connector,
         clock=clock,
         user_id=str(config.get("user_id", "me")),
         max_results=int(config.get("max_results", 10)),
-        query=str(query) if query is not None else None,
+        query=query,
         name=str(config.get("name", "gmail")),
     )
 

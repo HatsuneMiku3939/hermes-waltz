@@ -24,7 +24,8 @@ from waltz.kernel.ports import (
     SourceAdapter,
     SystemClock,
 )
-from waltz.kernel.store import WaltzStore, format_utc_timestamp
+from waltz.kernel.scheduler import _parse_hhmm
+from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 
 _UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
@@ -177,10 +178,20 @@ class WaltzKernel:
 
             # Stage 2: Ingest & Diff (error-isolated sources)
             polled_items, source_errors = self._poll_sources(route_id)
+            seeded_at_dt: datetime | None = None
+            if not seed:
+                route_meta = self._store.get_route_meta(route_id)
+                raw_seeded_at = route_meta.get("seeded_at") if route_meta else None
+                if isinstance(raw_seeded_at, str) and raw_seeded_at.strip():
+                    try:
+                        seeded_at_dt = parse_utc_timestamp(raw_seeded_at.strip())
+                    except ValueError:
+                        seeded_at_dt = None
             changed_items = self._store.upsert_and_diff_events(
                 route_id,
                 polled_items,
                 started_iso,
+                seeded_at=seeded_at_dt,
             )
             due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
 
@@ -189,6 +200,19 @@ class WaltzKernel:
                 finished_iso = format_utc_timestamp(self._now_utc())
                 self._store.mark_events_reported(route_id, polled_items)
                 self._store.mark_seeded(route_id, finished_iso)
+                if route.daily_brief_time:
+                    try:
+                        target_hour, target_minute = _parse_hhmm(route.daily_brief_time)
+                    except ValueError:
+                        target_hour, target_minute = -1, -1
+                    if target_hour >= 0:
+                        local_now = started_dt.astimezone(ZoneInfo(route.timezone or "UTC"))
+                        if (local_now.hour, local_now.minute) >= (target_hour, target_minute):
+                            self._store.update_last_daily_brief_date(
+                                route_id,
+                                local_now.date().isoformat(),
+                                finished_iso,
+                            )
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
