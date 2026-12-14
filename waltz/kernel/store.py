@@ -15,6 +15,7 @@ from waltz.kernel.models import (
     RouteConfig,
     SourceError,
     TimerRecord,
+    TriageDecision,
     default_route_settings,
     normalize_route_settings,
 )
@@ -81,6 +82,18 @@ CREATE TABLE IF NOT EXISTS runs (
     source_errors_json TEXT NOT NULL,
     trace_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS triage_results (
+    token TEXT PRIMARY KEY,
+    route_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    notify INTEGER NOT NULL,
+    urgency TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    brief_hint TEXT NOT NULL DEFAULT '',
+    selected_item_ids_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -135,6 +148,14 @@ class WaltzStore:
         }
         if "trace_json" not in run_columns:
             self._conn.execute("ALTER TABLE runs ADD COLUMN trace_json TEXT NOT NULL DEFAULT '{}'")
+        triage_columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(triage_results)").fetchall()
+        }
+        if "brief_hint" not in triage_columns:
+            self._conn.execute(
+                "ALTER TABLE triage_results ADD COLUMN brief_hint TEXT NOT NULL DEFAULT ''"
+            )
 
     def __enter__(self) -> WaltzStore:
         return self
@@ -237,6 +258,7 @@ class WaltzStore:
             self._conn.execute("DELETE FROM timers WHERE route_id = ?", (route_id,))
             self._conn.execute("DELETE FROM outbox WHERE route_id = ?", (route_id,))
             self._conn.execute("DELETE FROM runs WHERE route_id = ?", (route_id,))
+            self._conn.execute("DELETE FROM triage_results WHERE route_id = ?", (route_id,))
             cursor = self._conn.execute("DELETE FROM routes WHERE route_id = ?", (route_id,))
         return cursor.rowcount > 0
 
@@ -665,6 +687,75 @@ class WaltzStore:
                 ),
             )
         return int(cursor.lastrowid or 0)
+
+    def save_triage_result(
+        self,
+        token: str,
+        route_id: str,
+        mode: str,
+        decision: TriageDecision,
+        created_at: str,
+    ) -> None:
+        """Persist a triage decision keyed by its per-invocation token."""
+        selected_json = json.dumps(list(decision.selected_item_ids), ensure_ascii=False)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO triage_results (
+                    token,
+                    route_id,
+                    mode,
+                    notify,
+                    urgency,
+                    reason,
+                    brief_hint,
+                    selected_item_ids_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token,
+                    route_id,
+                    mode,
+                    1 if decision.should_notify else 0,
+                    decision.urgency,
+                    decision.reason,
+                    decision.brief_hint,
+                    selected_json,
+                    created_at,
+                ),
+            )
+
+    def get_triage_result(self, token: str) -> TriageDecision | None:
+        """Return the stored TriageDecision for token, or None if not found."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT notify, urgency, reason, brief_hint, selected_item_ids_json
+                FROM triage_results
+                WHERE token = ?
+                """,
+                (token,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            raw_selected = json.loads(row["selected_item_ids_json"])
+        except (ValueError, TypeError):
+            raw_selected = []
+        selected_ids = (
+            tuple(item_id for item_id in raw_selected if isinstance(item_id, str))
+            if isinstance(raw_selected, list)
+            else ()
+        )
+        return TriageDecision(
+            should_notify=bool(row["notify"]),
+            urgency=str(row["urgency"]),
+            reason=str(row["reason"]),
+            brief_hint=str(row["brief_hint"] or ""),
+            selected_item_ids=selected_ids,
+        )
 
     def get_run_detail(self, route_id: str, run_id: int) -> dict[str, Any] | None:
         """Return full details including parsed trace for a single wake run."""
