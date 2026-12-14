@@ -361,11 +361,11 @@ hermes plugins validate .
 
 ### Known Upstream Hermes Dependencies
 
-Hermes Waltz currently relies on two private Hermes internals isolated inside `waltz/hermes_adapter/` and will migrate to official `PluginContext` APIs as they land upstream in `NousResearch/hermes-agent`:
+Hermes Waltz currently relies on two private Hermes internals isolated inside `waltz/hermes_adapter/`. We plan to file upstream feature proposals on `NousResearch/hermes-agent` and migrate to official `PluginContext` APIs once available:
 
-- Background connector dispatch (`tools.connectors.dispatch.dispatch_connector_call` → proposed `ctx.call_connector` + `connectors.read` capability for `plugins.isolation: host`)
-- Lazy session key lookup (`gateway.session_context.bound_session_key` → proposed `ctx.session_key()`)
-- Declarative capability consent for `allow_gateway_injection` and lease-free background `ctx.fork_session(session_key=...)`
+- Background connector dispatch (`tools.connectors.dispatch.dispatch_connector_call` → planned upstream proposal for `ctx.call_connector` + `connectors.read` capability under `plugins.isolation: host`)
+- Lazy session key lookup (`gateway.session_context.bound_session_key` → planned upstream proposal for `ctx.session_key()`)
+- Planned upstream proposals for declarative capability consent on `allow_gateway_injection` and lease-free background `ctx.fork_session(session_key=...)`
 
 ---
 
