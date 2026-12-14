@@ -15,8 +15,8 @@ Hermes Waltz pairs a deterministic SQLite workflow and scheduler kernel with cus
 - **Two-Stage Triage Filter (Two Configurable Modes):**
   1. **Deterministic SQLite Diff (zero LLM cost):** Stable-field `snapshot_hash` comparison eliminates unchanged items silently.
   2. **Configurable Semantic Triage (`triage_mode`: `light` | `full`):** Only newly changed Inbox items are evaluated for notification; low-priority items are recorded as `triaged_silent` so they are never re-classified on subsequent ticks. Explicit `daily_brief` and `followup` triggers bypass the triage filter.
-     - **`light` (default):** Fast, low-cost `ctx.llm.complete_structured` call automatically enriched with a compact excerpt of `$HERMES_HOME/memories/USER.md` and `MEMORY.md` (capped to 2,500 chars, skipped gracefully if absent).
-     - **`full`:** Invokes the full Hermes Agent harness via `hermes chat -q` in Level 1 read-only mode (with access to full memory, `AGENTS.md`, skills, and read-only context) and parses its structured JSON decision with fail-closed error handling.
+     - **`light` (default):** Fast, low-cost `ctx.llm.complete_structured` call automatically enriched with a compact excerpt of `$HERMES_HOME/memories/USER.md` and `MEMORY.md` (capped to 2,500 chars, skipped gracefully if absent), persisted to the unified SQLite `triage_results` ledger.
+     - **`full`:** Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q` (with access to full memory, `AGENTS.md`, skills, and workspace context) and records its structured decision directly into the SQLite `triage_results` ledger via the schema-enforced **`waltz_record_triage`** tool (with secondary JSON stdout fallback and fail-closed error handling). Both `light` and `full` modes share the same SQLite write → read triage ledger path.
 
 ## Installation & Required Hermes Config
 

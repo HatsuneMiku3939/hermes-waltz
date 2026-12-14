@@ -12,6 +12,7 @@ from waltz.kernel.models import (
     InboxItem,
     RouteConfig,
     SourceError,
+    TriageDecision,
     compute_snapshot_hash,
 )
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
@@ -50,7 +51,14 @@ class TestWaltzStore(unittest.TestCase):
                         ).fetchall()
                     }
                     self.assertTrue(
-                        {"routes", "inbox_events", "timers", "outbox", "runs"}.issubset(tables)
+                        {
+                            "routes",
+                            "inbox_events",
+                            "timers",
+                            "outbox",
+                            "runs",
+                            "triage_results",
+                        }.issubset(tables)
                     )
                 finally:
                     conn.close()
@@ -241,6 +249,18 @@ class TestWaltzStore(unittest.TestCase):
                         decision="DELIVERED",
                         source_errors=[],
                     )
+                    store.save_triage_result(
+                        f"{route_id}:tok123",
+                        route_id,
+                        "full",
+                        TriageDecision(
+                            should_notify=True,
+                            urgency="high",
+                            reason="important",
+                            selected_item_ids=(f"msg-{route_id}",),
+                        ),
+                        now,
+                    )
 
                 self.assertTrue(store.delete_route("personal"))
                 self.assertFalse(store.delete_route("personal"))
@@ -250,7 +270,14 @@ class TestWaltzStore(unittest.TestCase):
 
             conn = sqlite3.connect(str(db_path))
             try:
-                for table in ("routes", "inbox_events", "timers", "outbox", "runs"):
+                for table in (
+                    "routes",
+                    "inbox_events",
+                    "timers",
+                    "outbox",
+                    "runs",
+                    "triage_results",
+                ):
                     personal_cnt = conn.execute(
                         f"SELECT COUNT(*) FROM {table} WHERE route_id = ?",
                         ("personal",),
@@ -529,6 +556,33 @@ class TestWaltzStore(unittest.TestCase):
                 [r["id"] for r in status["recent_runs"]],
                 [personal_ids[4], personal_ids[3]],
             )
+
+    def test_triage_results_save_replace_and_get(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-14T10:00:00+00:00"
+            self.assertIsNone(store.get_triage_result("personal:missing"))
+
+            initial = TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="newsletter archived",
+                brief_hint="",
+                selected_item_ids=(),
+            )
+            store.save_triage_result("personal:tok1", "personal", "full", initial, now)
+            loaded = store.get_triage_result("personal:tok1")
+            self.assertEqual(loaded, initial)
+
+            updated = TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="urgent flight delay",
+                brief_hint="Gate changed to B12",
+                selected_item_ids=("msg-1", "msg-2"),
+            )
+            store.save_triage_result("personal:tok1", "personal", "light", updated, now)
+            reloaded = store.get_triage_result("personal:tok1")
+            self.assertEqual(reloaded, updated)
 
 
 if __name__ == "__main__":

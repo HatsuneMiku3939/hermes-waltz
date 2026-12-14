@@ -17,7 +17,7 @@ from waltz.hermes_adapter.db_path import record_active_db_path
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.models import RouteConfig, WakeResult
+from waltz.kernel.models import RouteConfig, TriageDecision, WakeResult
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
@@ -232,6 +232,45 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_VALID_RECORD_TRIAGE_URGENCIES = frozenset({"low", "medium", "high"})
+
+_WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "triage_token": {
+            "type": "string",
+            "description": "Per-invocation triage token provided in the full-mode triage prompt.",
+        },
+        "route_id": {
+            "type": "string",
+            "description": (
+                "Optional logical route_id. Defaults to the prefix before ':' in triage_token "
+                "or 'unknown'."
+            ),
+        },
+        "notify": {
+            "type": "boolean",
+            "description": "Whether the user should be interrupted right now.",
+        },
+        "urgency": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+            "description": "Urgency level of the triage decision.",
+        },
+        "reason": {
+            "type": "string",
+            "description": "Concise explanation of the triage decision.",
+        },
+        "selected_item_ids": {
+            "type": "array",
+            "description": "List of Inbox item_ids that warrant notification (empty if silent).",
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["triage_token", "notify", "urgency", "reason", "selected_item_ids"],
+    "additionalProperties": False,
+}
+
 
 def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -354,7 +393,9 @@ class WaltzPluginRuntime:
 
         llm = getattr(ctx, "llm", None)
         self.filter_port = (
-            HermesTriageFilter(llm, hermes_home=self._owner_home) if llm is not None else None
+            HermesTriageFilter(llm, hermes_home=self._owner_home, store=self.store)
+            if llm is not None
+            else None
         )
         self.delivery_adapter = HermesDeliveryAdapter(ctx)
 
@@ -510,7 +551,7 @@ class WaltzPluginRuntime:
         )
 
     def register_tools(self) -> None:
-        """Register the four Level 1 read-only/state waltz_* tools."""
+        """Register the waltz_* plugin tools."""
         self.ctx.register_tool(
             name="waltz_bind",
             toolset="waltz",
@@ -559,6 +600,17 @@ class WaltzPluginRuntime:
                 "connector sources, quiet hours, triage toggle and mode, and custom instructions)."
             ),
             emoji="⚙️",
+        )
+        self.ctx.register_tool(
+            name="waltz_record_triage",
+            toolset="waltz",
+            schema=_WALTZ_RECORD_TRIAGE_SCHEMA,
+            handler=self.handle_record_triage,
+            description=(
+                "Record a structured triage decision into Waltz SQLite state for a given "
+                "triage_token (used by full-mode triage runs)."
+            ),
+            emoji="📝",
         )
 
     def start_scheduler(self) -> None:
@@ -1011,6 +1063,95 @@ class WaltzPluginRuntime:
         self._sync_route_sources_from_store(route_id)
         route_meta = self.store.get_route_meta(route_id)
         return _json_dumps({"ok": True, "route": route_meta})
+
+    def handle_record_triage(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_record_triage."""
+        del kwargs
+        raw_token = args.get("triage_token")
+        if not isinstance(raw_token, str) or not raw_token.strip():
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'triage_token' must be a non-empty string.",
+                }
+            )
+        token = raw_token.strip()
+
+        raw_route_id = args.get("route_id")
+        if raw_route_id is not None and not isinstance(raw_route_id, str):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "Optional 'route_id' must be a string.",
+                }
+            )
+        if isinstance(raw_route_id, str) and raw_route_id.strip():
+            route_id = raw_route_id.strip()
+        elif ":" in token:
+            prefix = token.split(":", 1)[0].strip()
+            route_id = prefix or "unknown"
+        else:
+            route_id = "unknown"
+
+        notify = args.get("notify")
+        if not isinstance(notify, bool):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'notify' must be a boolean.",
+                }
+            )
+
+        urgency = args.get("urgency")
+        if not isinstance(urgency, str) or urgency not in _VALID_RECORD_TRIAGE_URGENCIES:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'urgency' must be one of: low, medium, high.",
+                }
+            )
+
+        reason = args.get("reason")
+        if not isinstance(reason, str):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'reason' must be a string.",
+                }
+            )
+
+        selected_item_ids = args.get("selected_item_ids")
+        if not isinstance(selected_item_ids, list) or not all(
+            isinstance(item_id, str) for item_id in selected_item_ids
+        ):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "'selected_item_ids' must be a list of strings.",
+                }
+            )
+
+        decision = TriageDecision(
+            should_notify=notify,
+            urgency=urgency,
+            reason=reason,
+            selected_item_ids=tuple(selected_item_ids),
+        )
+        now_iso = format_utc_timestamp(self.clock.now_utc())
+        self.store.save_triage_result(token, route_id, "full", decision, now_iso)
+        return _json_dumps(
+            {
+                "ok": True,
+                "recorded": True,
+                "triage_token": token,
+            }
+        )
 
 
 def register(ctx: Any) -> WaltzPluginRuntime:

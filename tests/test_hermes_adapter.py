@@ -6,6 +6,8 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,7 @@ from waltz.hermes_adapter import (
     resolve_active_db_path,
 )
 from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
+from waltz.kernel.store import WaltzStore
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
 
@@ -637,6 +640,159 @@ class TestHermesTriageFilter(unittest.TestCase):
             )
             self.assertIsNone(kwargs2["cwd"])
 
+    def test_light_mode_records_to_sqlite_triage_ledger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            with WaltzStore(db_path) as store:
+                llm = StubLLM(
+                    StubLLMResponse(
+                        parsed={
+                            "should_notify": True,
+                            "urgency": "high",
+                            "reason": "imminent_flight",
+                            "brief_hint": "Gate B12",
+                        }
+                    )
+                )
+                triage_filter = HermesTriageFilter(llm, store=store)
+                decision = triage_filter.triage(
+                    "personal",
+                    [_make_item("gmail", "msg-1", "Gate changed")],
+                    "route=personal",
+                    triage_mode="light",
+                )
+                self.assertTrue(decision.should_notify)
+                self.assertEqual(decision.urgency, "high")
+                self.assertEqual(decision.reason, "imminent_flight")
+                self.assertEqual(decision.brief_hint, "Gate B12")
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                rows = conn.execute(
+                    "SELECT token, route_id, mode, notify, urgency, reason, brief_hint "
+                    "FROM triage_results"
+                ).fetchall()
+            finally:
+                conn.close()
+            self.assertEqual(len(rows), 1)
+            token, route_id, mode, notify, urgency, reason, brief_hint = rows[0]
+            self.assertTrue(token.startswith("personal:"))
+            self.assertEqual(route_id, "personal")
+            self.assertEqual(mode, "light")
+            self.assertEqual(notify, 1)
+            self.assertEqual(urgency, "high")
+            self.assertEqual(reason, "imminent_flight")
+            self.assertEqual(brief_hint, "Gate B12")
+
+    def test_full_mode_primary_path_via_waltz_record_triage_with_noisy_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                captured_tokens: list[str] = []
+
+                def fake_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    prompt = cmd[-1]
+                    match = re.search(r'triage_token="([^"]+)"', prompt)
+                    self.assertIsNotNone(match)
+                    assert match is not None
+                    token = match.group(1)
+                    captured_tokens.append(token)
+                    tool_resp = json.loads(
+                        ctx.tools["waltz_record_triage"]["handler"](
+                            {
+                                "triage_token": token,
+                                "notify": False,
+                                "urgency": "low",
+                                "reason": "archived noise silently",
+                                "selected_item_ids": [],
+                            }
+                        )
+                    )
+                    self.assertTrue(tool_resp["ok"])
+                    self.assertTrue(tool_resp["recorded"])
+                    # Return noisy natural-language stdout with ZERO JSON.
+                    return subprocess.CompletedProcess(
+                        args=cmd,
+                        returncode=0,
+                        stdout="마스터, 정리 끝냈어♪",
+                        stderr="",
+                    )
+
+                triage_filter = HermesTriageFilter(
+                    store=runtime.store,
+                    subprocess_runner=fake_runner,
+                )
+                decision = triage_filter.triage(
+                    "personal",
+                    [_make_item("gmail", "msg-noise", "Weekly promo")],
+                    "route=personal",
+                    triage_mode="full",
+                )
+                self.assertFalse(decision.should_notify)
+                self.assertEqual(decision.urgency, "low")
+                self.assertEqual(decision.reason, "archived noise silently")
+                self.assertEqual(decision.selected_item_ids, ())
+                self.assertEqual(len(captured_tokens), 1)
+                self.assertEqual(runtime.store.get_triage_result(captured_tokens[0]), decision)
+            finally:
+                runtime.close()
+
+    def test_full_mode_secondary_json_fallback_records_to_sqlite_ledger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            with WaltzStore(db_path) as store:
+                captured_tokens: list[str] = []
+
+                def fake_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                    prompt = cmd[-1]
+                    match = re.search(r'triage_token="([^"]+)"', prompt)
+                    self.assertIsNotNone(match)
+                    assert match is not None
+                    captured_tokens.append(match.group(1))
+                    return subprocess.CompletedProcess(
+                        args=cmd,
+                        returncode=0,
+                        stdout=json.dumps(
+                            {
+                                "notify": True,
+                                "urgency": "medium",
+                                "reason": "fallback json decision",
+                                "selected_item_ids": ["msg-7"],
+                            }
+                        ),
+                        stderr="",
+                    )
+
+                triage_filter = HermesTriageFilter(store=store, subprocess_runner=fake_runner)
+                decision = triage_filter.triage(
+                    "work",
+                    [_make_item("gmail", "msg-7", "Contract review")],
+                    "route=work",
+                    triage_mode="full",
+                )
+                self.assertTrue(decision.should_notify)
+                self.assertEqual(decision.urgency, "medium")
+                self.assertEqual(decision.reason, "fallback json decision")
+                self.assertEqual(decision.selected_item_ids, ("msg-7",))
+                self.assertEqual(len(captured_tokens), 1)
+                self.assertEqual(store.get_triage_result(captured_tokens[0]), decision)
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                row = conn.execute(
+                    "SELECT route_id, mode, notify, urgency, reason, selected_item_ids_json "
+                    "FROM triage_results WHERE token = ?",
+                    (captured_tokens[0],),
+                ).fetchone()
+            finally:
+                conn.close()
+            self.assertEqual(
+                row,
+                ("work", "full", 1, "medium", "fallback json decision", '["msg-7"]'),
+            )
+
 
 class TestHermesDeliveryAdapter(unittest.TestCase):
     def test_delegates_to_inject_message_and_respects_gateway_policy(self) -> None:
@@ -681,6 +837,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                     "waltz_followup",
                     "waltz_wake_now",
                     "waltz_configure",
+                    "waltz_record_triage",
                 },
             )
             for tool in ctx.tools.values():
@@ -1483,6 +1640,112 @@ class TestDbPathHelper(unittest.TestCase):
                 route3 = runtime.store.get_route("personal")
                 assert route3 is not None
                 self.assertEqual(route3.settings["workspace_dir"], override_path)
+            finally:
+                runtime.close()
+
+    def test_waltz_record_triage_tool_validation_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            handler = ctx.tools["waltz_record_triage"]["handler"]
+            try:
+                # 1. Valid call derives route_id from triage_token prefix
+                ok_resp = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:abc123",
+                            "notify": True,
+                            "urgency": "high",
+                            "reason": "urgent alert",
+                            "selected_item_ids": ["msg-1"],
+                        }
+                    )
+                )
+                self.assertEqual(
+                    ok_resp,
+                    {"ok": True, "recorded": True, "triage_token": "personal:abc123"},
+                )
+                stored = runtime.store.get_triage_result("personal:abc123")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertTrue(stored.should_notify)
+                self.assertEqual(stored.urgency, "high")
+                self.assertEqual(stored.reason, "urgent alert")
+                self.assertEqual(stored.selected_item_ids, ("msg-1",))
+
+                # 2. Token without ':' defaults route_id to 'unknown'
+                no_colon = json.loads(
+                    handler(
+                        {
+                            "triage_token": "baretoken",
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "quiet",
+                            "selected_item_ids": [],
+                        }
+                    )
+                )
+                self.assertTrue(no_colon["ok"])
+
+                # 3. Rejects missing/empty triage_token
+                missing_token = json.loads(
+                    handler(
+                        {
+                            "triage_token": "   ",
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "x",
+                            "selected_item_ids": [],
+                        }
+                    )
+                )
+                self.assertFalse(missing_token["ok"])
+                self.assertEqual(missing_token["error"], "INVALID_ARGUMENT")
+
+                # 4. Rejects invalid urgency
+                bad_urgency = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:bad1",
+                            "notify": True,
+                            "urgency": "critical",
+                            "reason": "x",
+                            "selected_item_ids": [],
+                        }
+                    )
+                )
+                self.assertFalse(bad_urgency["ok"])
+                self.assertEqual(bad_urgency["error"], "INVALID_ARGUMENT")
+
+                # 5. Rejects non-boolean notify and invalid selected_item_ids
+                bad_notify = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:bad2",
+                            "notify": "yes",
+                            "urgency": "low",
+                            "reason": "x",
+                            "selected_item_ids": [],
+                        }
+                    )
+                )
+                self.assertFalse(bad_notify["ok"])
+                self.assertEqual(bad_notify["error"], "INVALID_ARGUMENT")
+
+                bad_ids = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:bad3",
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "x",
+                            "selected_item_ids": [123],
+                        }
+                    )
+                )
+                self.assertFalse(bad_ids["ok"])
+                self.assertEqual(bad_ids["error"], "INVALID_ARGUMENT")
             finally:
                 runtime.close()
 
