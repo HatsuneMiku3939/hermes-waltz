@@ -56,7 +56,7 @@ Waltz handles the deterministic machinery around proactive wake-ups:
 - stable-field snapshot hashing and sliding-window protection
 - quiet hours and once-per-day local-timezone daily briefs
 - durable one-shot follow-up timers
-- two-mode semantic triage (`light` and `full`) backed by a unified SQLite triage ledger
+- two-mode semantic triage (`light` and `full`) backed by a unified SQLite triage ledger, with optional per-item `remind_before` lead-time reminders (`1h`, `30m`, etc.) for upcoming events and deadlines
 - atomic delivery commit and automatic retry on transient failure
 - run-by-run trace inspection in the Hermes Webapp sidebar
 
@@ -189,7 +189,7 @@ Open **`Waltz`** in the left sidebar (or press `⌘K` → `Open Hermes Waltz`) t
 - **Daily Brief:** Independent `daily_brief_enabled` toggle, `daily_brief_time` (`HH:MM`), and `brief_instructions` (pre-populated default, up to 10,000 chars).
 - **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `triage_timeout_sec` (`10`–`1800`s, default `300s`), `workspace_dir` (auto-captured on `waltz_bind`), and `triage_instructions` (pre-populated default, up to 10,000 chars).
 - **Active Follow-Up Timers:** View, add, or cancel one-shot timers.
-- **Paginated Recent Wake Runs & Clickable Run Trace Inspector:** Browse wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, and `reason` (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
+- **Paginated Recent Wake Runs & Clickable Run Trace Inspector:** Browse wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `remind_due` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, `reason`, and any `remind_before` lead times (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
 - **Operator Skill Viewer:** Inspect the bundled [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md) directly inside the Webapp.
 
 Every edit writes to `waltz.db` and is picked up automatically by `waltz-scheduler` on its next tick.
@@ -310,7 +310,7 @@ Hermes Waltz registers **6 tools** and **1 bundled operator skill** (`hermes-wal
 | `waltz_bind` | Bind a named route (`personal`, `work`, ...) to the current session, capture `workspace_dir`, and run a silent baseline seed |
 | `waltz_configure` | Live-edit any route setting from chat (sources, `extra_params`, `custom_sources`, quiet hours, daily brief, triage mode/instructions) |
 | `waltz_status` | Read durable SQLite state (active timers, recent runs, tracked events, source errors) |
-| `waltz_followup` | Schedule a durable one-shot follow-up timer (`delay_minutes` or ISO-8601 UTC `due_at`) |
+| `waltz_followup` | Schedule a durable one-shot follow-up timer (`delay` e.g. `"1h30m"`, `delay_minutes`, or ISO-8601 UTC `due_at`) |
 | `waltz_wake_now` | Trigger an immediate check (with optional `force_brief: true`) |
 | `waltz_record_triage` | Schema-enforced internal tool called by `full` triage runs to record decisions directly into SQLite |
 

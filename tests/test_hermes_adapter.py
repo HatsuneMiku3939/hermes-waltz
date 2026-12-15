@@ -972,6 +972,30 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 )
                 self.assertTrue(fu_resp["ok"])
 
+                fu_delay_resp = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Human delay reminder",
+                            "delay": "1h30m",
+                        }
+                    )
+                )
+                self.assertTrue(fu_delay_resp["ok"])
+                self.assertIn("timer_id", fu_delay_resp)
+
+                fu_bad_delay = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Invalid delay reminder",
+                            "delay": "not-a-duration",
+                        }
+                    )
+                )
+                self.assertFalse(fu_bad_delay["ok"])
+                self.assertEqual(fu_bad_delay["error"], "INVALID_ARGUMENT")
+
                 deadline = time.monotonic() + 2.0
                 while not ctx.injected_messages and time.monotonic() < deadline:
                     time.sleep(0.02)
@@ -1911,6 +1935,77 @@ class TestDbPathHelper(unittest.TestCase):
                         runtime3.close()
                 finally:
                     runtime2.close()
+            finally:
+                runtime.close()
+
+    def test_waltz_record_triage_and_light_mode_remind_before(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            handler = ctx.tools["waltz_record_triage"]["handler"]
+            try:
+                resp = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:rb-tok1",
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "future appointment",
+                            "selected_item_ids": [],
+                            "remind_before": {"evt-1": ["1h", "30m"]},
+                        }
+                    )
+                )
+                self.assertTrue(resp["ok"])
+                stored = runtime.store.get_triage_result("personal:rb-tok1")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.remind_before, {"evt-1": [60, 30]})
+
+                bad_rb = json.loads(
+                    handler(
+                        {
+                            "triage_token": "personal:rb-bad",
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "bad",
+                            "selected_item_ids": [],
+                            "remind_before": ["1h"],
+                        }
+                    )
+                )
+                self.assertFalse(bad_rb["ok"])
+                self.assertEqual(bad_rb["error"], "INVALID_ARGUMENT")
+
+                # Light mode parses and persists remind_before via SQLite ledger.
+                llm = StubLLM(
+                    response=StubLLMResponse(
+                        parsed={
+                            "should_notify": False,
+                            "urgency": "low",
+                            "reason": "remind before meeting",
+                            "brief_hint": "",
+                            "remind_before": {"evt-2": ["15m", "1h30m"]},
+                        }
+                    )
+                )
+                triage_filter = HermesTriageFilter(llm, store=runtime.store)
+                item = InboxItem(
+                    source="googlecalendar",
+                    item_id="evt-2",
+                    kind="calendar_event",
+                    snapshot_hash="abcd1234abcd1234",
+                    metadata={"summary": "Review", "start": "2026-12-15T15:00:00+00:00"},
+                )
+                decision = triage_filter.triage(
+                    "personal",
+                    [item],
+                    "route=personal trigger=poll changed_items=1",
+                    triage_mode="light",
+                )
+                self.assertFalse(decision.should_notify)
+                self.assertEqual(decision.remind_before, {"evt-2": [90, 15]})
             finally:
                 runtime.close()
 

@@ -19,6 +19,8 @@ from waltz.kernel.models import (
     TriageDecision,
     WakeResult,
     compute_snapshot_hash,
+    format_duration_minutes,
+    normalize_remind_before_map,
 )
 from waltz.kernel.ports import (
     Clock,
@@ -34,6 +36,27 @@ _UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
 _MAX_TRACE_ITEMS = 50
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
+_REMIND_BEFORE_GRACE_MINUTES = -5.0
+
+
+def _extract_future_event_time(item: InboxItem) -> datetime | None:
+    """Return a UTC datetime for an item's start/due_at/timestamp if timezone-aware."""
+    meta = item.metadata or {}
+    for key in ("start", "due_at", "timestamp"):
+        raw = meta.get(key)
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        if not text or ("T" not in text and " " not in text):
+            continue
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            continue
+        return dt.astimezone(UTC)
+    return None
 
 
 def _extract_item_title(item: InboxItem) -> str:
@@ -242,6 +265,57 @@ class WaltzKernel:
                 seeded_at=seeded_at_dt,
                 statuses_out=item_statuses,
             )
+
+            triggered_reminders: list[tuple[str, str, list[int]]] = []
+            remind_due_meta: dict[tuple[str, str], dict[str, Any]] = {}
+            if not seed:
+                deduped_polled: dict[tuple[str, str], InboxItem] = {}
+                for item in polled_items:
+                    deduped_polled[(item.source, item.item_id)] = item
+                for (item_source, item_id), item in deduped_polled.items():
+                    if item_statuses.get((item_source, item_id)) != "unchanged":
+                        continue
+                    remind_before, reminded_offsets = self._store.get_item_reminder_state(
+                        route_id, item_source, item_id
+                    )
+                    if not remind_before:
+                        continue
+                    event_dt = _extract_future_event_time(item)
+                    if event_dt is None:
+                        continue
+                    minutes_until = (event_dt - started_dt).total_seconds() / 60.0
+                    reminded_set = set(reminded_offsets)
+                    due_offsets = [
+                        offset
+                        for offset in remind_before
+                        if offset not in reminded_set
+                        and _REMIND_BEFORE_GRACE_MINUTES <= minutes_until <= float(offset)
+                    ]
+                    if not due_offsets:
+                        continue
+                    triggered_m = min(due_offsets)
+                    offsets_to_mark = [offset for offset in due_offsets if offset >= triggered_m]
+                    triggered_label = format_duration_minutes(triggered_m)
+                    minutes_remaining = max(0, int(round(minutes_until)))
+                    enriched_meta = dict(item.metadata)
+                    enriched_meta["remind_before_triggered"] = triggered_label
+                    enriched_meta["minutes_until_start"] = minutes_remaining
+                    changed_items.append(
+                        InboxItem(
+                            source=item.source,
+                            item_id=item.item_id,
+                            kind=item.kind,
+                            snapshot_hash=item.snapshot_hash,
+                            metadata=enriched_meta,
+                        )
+                    )
+                    item_statuses[(item_source, item_id)] = "remind_due"
+                    remind_due_meta[(item_source, item_id)] = {
+                        "remind_before_triggered": triggered_label,
+                        "minutes_until_start": minutes_remaining,
+                    }
+                    triggered_reminders.append((item_source, item_id, offsets_to_mark))
+
             due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
 
             triage_mode = str(
@@ -262,28 +336,33 @@ class WaltzKernel:
             }
             if workspace_dir:
                 triage_trace["workspace_dir"] = workspace_dir
+            trace_items: list[dict[str, Any]] = []
+            for item in polled_items[:_MAX_TRACE_ITEMS]:
+                item_trace: dict[str, Any] = {
+                    "source": item.source,
+                    "item_id": item.item_id,
+                    "kind": item.kind,
+                    "title": _extract_item_title(item),
+                    "status": (
+                        "seeded"
+                        if seed
+                        else item_statuses.get((item.source, item.item_id), "unchanged")
+                    ),
+                    "snapshot_hash": item.snapshot_hash,
+                    "timestamp": str(
+                        item.metadata.get("timestamp") or item.metadata.get("start") or ""
+                    ),
+                    "unread": item.metadata.get("unread"),
+                }
+                due_extra = remind_due_meta.get((item.source, item.item_id))
+                if due_extra:
+                    item_trace.update(due_extra)
+                trace_items.append(item_trace)
+
             trace: dict[str, Any] = {
                 "sources_polled": sources_polled,
                 "fetched_count": len(polled_items),
-                "items": [
-                    {
-                        "source": item.source,
-                        "item_id": item.item_id,
-                        "kind": item.kind,
-                        "title": _extract_item_title(item),
-                        "status": (
-                            "seeded"
-                            if seed
-                            else item_statuses.get((item.source, item.item_id), "unchanged")
-                        ),
-                        "snapshot_hash": item.snapshot_hash,
-                        "timestamp": str(
-                            item.metadata.get("timestamp") or item.metadata.get("start") or ""
-                        ),
-                        "unread": item.metadata.get("unread"),
-                    }
-                    for item in polled_items[:_MAX_TRACE_ITEMS]
-                ],
+                "items": trace_items,
                 "due_timers": [
                     {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
                     for timer in due_timers
@@ -415,6 +494,26 @@ class WaltzKernel:
                         delivered=False,
                         source_errors=tuple(source_errors),
                     )
+                remind_before_map = normalize_remind_before_map(
+                    getattr(triage_decision, "remind_before", None)
+                )
+                if remind_before_map:
+                    items_by_id: dict[str, list[InboxItem]] = {}
+                    for polled in polled_items:
+                        items_by_id.setdefault(polled.item_id, []).append(polled)
+                    for target_item_id, offsets in remind_before_map.items():
+                        seen_sources: set[str] = set()
+                        for matched in items_by_id.get(target_item_id, ()):
+                            if matched.source in seen_sources:
+                                continue
+                            seen_sources.add(matched.source)
+                            self._store.set_item_remind_before(
+                                route_id,
+                                matched.source,
+                                matched.item_id,
+                                offsets,
+                            )
+
                 selected_item_ids = list(
                     getattr(triage_decision, "selected_item_ids", None)
                     or (
@@ -432,11 +531,17 @@ class WaltzKernel:
                     "reason": triage_decision.reason,
                     "selected_item_ids": selected_item_ids,
                 }
+                if remind_before_map:
+                    trace["triage"]["remind_before"] = {
+                        item_id: [format_duration_minutes(m) for m in offsets]
+                        for item_id, offsets in remind_before_map.items()
+                    }
                 if workspace_dir:
                     trace["triage"]["workspace_dir"] = workspace_dir
                 if not triage_decision.should_notify:
                     finished_iso = format_utc_timestamp(self._now_utc())
                     self._store.mark_events_triaged_silent(route_id, changed_items)
+                    self._mark_triggered_reminders(route_id, triggered_reminders)
                     self._store.record_run(
                         route_id,
                         trigger=trigger,
@@ -534,6 +639,7 @@ class WaltzKernel:
                     now_iso=finished_iso,
                     daily_brief_date=daily_brief_date,
                 )
+                self._mark_triggered_reminders(route_id, triggered_reminders)
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
@@ -623,6 +729,15 @@ class WaltzKernel:
             return f"{base}\ntriage_instructions: {triage_instructions}"
         return base
 
+    def _mark_triggered_reminders(
+        self,
+        route_id: str,
+        triggered_reminders: list[tuple[str, str, list[int]]],
+    ) -> None:
+        for source, item_id, offsets in triggered_reminders:
+            for offset in offsets:
+                self._store.mark_item_reminded_offset(route_id, source, item_id, offset)
+
     @staticmethod
     def _compute_digest_hash(
         *,
@@ -633,11 +748,18 @@ class WaltzKernel:
         changed_items: list[InboxItem],
         due_timers: list[TimerRecord],
     ) -> str:
+        item_entries: list[list[str]] = []
+        for item in changed_items:
+            triggered = (item.metadata or {}).get("remind_before_triggered")
+            if triggered:
+                item_entries.append(
+                    [item.source, item.item_id, item.snapshot_hash, f"remind:{triggered}"]
+                )
+            else:
+                item_entries.append([item.source, item.item_id, item.snapshot_hash])
         fields: dict[str, Any] = {
             "route_id": route_id,
-            "items": sorted(
-                [item.source, item.item_id, item.snapshot_hash] for item in changed_items
-            ),
+            "items": sorted(item_entries),
             "timers": sorted(timer.id for timer in due_timers),
         }
         if effective_force_brief:
@@ -695,6 +817,19 @@ class WaltzKernel:
         if changed_items:
             lines.append("changed_events:")
             for item in changed_items:
+                triggered = (item.metadata or {}).get("remind_before_triggered")
+                if triggered:
+                    mins_rem = (item.metadata or {}).get("minutes_until_start")
+                    if isinstance(mins_rem, int) and not isinstance(mins_rem, bool):
+                        lines.append(
+                            f"- Reminder triggered: {triggered} before start "
+                            f"({mins_rem} min remaining) [item_id={item.item_id}]"
+                        )
+                    else:
+                        lines.append(
+                            f"- Reminder triggered: {triggered} before start "
+                            f"[item_id={item.item_id}]"
+                        )
                 lines.append(_wrap_untrusted_item(item))
 
         if source_errors:

@@ -14,7 +14,7 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 from waltz.hermes_adapter.db_path import resolve_active_db_path  # noqa: E402
-from waltz.kernel.models import TimerRecord  # noqa: E402
+from waltz.kernel.models import TimerRecord, parse_duration_minutes  # noqa: E402
 from waltz.kernel.store import (  # noqa: E402
     WaltzStore,
     format_utc_timestamp,
@@ -182,6 +182,7 @@ class WaltzDashboardService:
             now_iso = format_utc_timestamp(now_utc)
 
             raw_due_at = body.get("due_at")
+            raw_delay_str = body.get("delay")
             raw_delay = body.get("delay_minutes")
 
             if raw_due_at is not None and not (
@@ -193,6 +194,9 @@ class WaltzDashboardService:
                     resolved_due_at = format_utc_timestamp(parse_utc_timestamp(raw_due_at.strip()))
                 except ValueError as exc:
                     raise ValueError(f"Invalid ISO-8601 due_at timestamp: {exc}") from exc
+            elif raw_delay_str is not None:
+                delay_min = parse_duration_minutes(raw_delay_str)
+                resolved_due_at = format_utc_timestamp(now_utc + timedelta(minutes=delay_min))
             elif raw_delay is not None:
                 if isinstance(raw_delay, bool):
                     raise ValueError("'delay_minutes' must be a non-negative number.")
@@ -204,7 +208,7 @@ class WaltzDashboardService:
                     raise ValueError("'delay_minutes' must be a non-negative number.")
                 resolved_due_at = format_utc_timestamp(now_utc + timedelta(minutes=delay_min))
             else:
-                raise ValueError("Provide either 'due_at' or 'delay_minutes'.")
+                raise ValueError("Provide 'due_at', 'delay' (e.g. '1h30m'), or 'delay_minutes'.")
 
             payload = body.get("payload")
             if payload is not None and not isinstance(payload, dict):

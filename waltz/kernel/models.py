@@ -4,8 +4,130 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+MIN_REMIND_BEFORE_MINUTES = 1
+MAX_REMIND_BEFORE_MINUTES = 10_080  # 7 days
+_DURATION_TOKEN_RE = re.compile(
+    r"^(?:(?P<days>\d+)\s*(?:d|days?))?\s*"
+    r"(?:(?P<hours>\d+)\s*(?:h|hrs?|hours?))?\s*"
+    r"(?:(?P<minutes>\d+)\s*(?:m|mins?|minutes?))?$",
+    re.IGNORECASE,
+)
+
+
+def parse_duration_minutes(
+    raw: Any,
+    *,
+    min_minutes: int = 1,
+    max_minutes: int = 525_600,
+) -> int:
+    """Parse a single duration int or string (e.g. '1h30m', '45m', '2d') into minutes."""
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError(
+            "Duration must be an integer or duration string such as '1h30m', '45m', or '2d'."
+        )
+    if isinstance(raw, int):
+        total = raw
+    elif isinstance(raw, str):
+        token = raw.strip()
+        if not token:
+            raise ValueError("Duration string must not be empty.")
+        if token.isdigit():
+            total = int(token)
+        else:
+            match = _DURATION_TOKEN_RE.match(token)
+            if not match:
+                raise ValueError(
+                    f"Invalid duration {raw!r}; expected e.g. '1h30m', '45m', '2d', or '30'."
+                )
+            days_s, hours_s, minutes_s = (
+                match.group("days"),
+                match.group("hours"),
+                match.group("minutes"),
+            )
+            if days_s is None and hours_s is None and minutes_s is None:
+                raise ValueError(
+                    f"Invalid duration {raw!r}; expected e.g. '1h30m', '45m', '2d', or '30'."
+                )
+            total = (
+                (int(days_s) if days_s else 0) * 1440
+                + (int(hours_s) if hours_s else 0) * 60
+                + (int(minutes_s) if minutes_s else 0)
+            )
+    else:
+        raise ValueError(
+            "Duration must be an integer or duration string such as '1h30m', '45m', or '2d'."
+        )
+
+    if total < min_minutes or total > max_minutes:
+        raise ValueError(
+            f"Duration must be between {min_minutes} and {max_minutes} minutes (got {total})."
+        )
+    return total
+
+
+def parse_remind_before_durations(raw: Any) -> list[int]:
+    """Parse lead-time durations into deduplicated minutes sorted descending (1..10080)."""
+    candidates: list[Any] = []
+    if isinstance(raw, (list, tuple, set)):
+        for entry in raw:
+            if isinstance(entry, str):
+                candidates.extend(re.split(r"[,;]+", entry))
+            else:
+                candidates.append(entry)
+    elif isinstance(raw, str):
+        candidates.extend(re.split(r"[,;]+", raw))
+    elif isinstance(raw, int) and not isinstance(raw, bool):
+        candidates.append(raw)
+    else:
+        return []
+
+    parsed: set[int] = set()
+    for candidate in candidates:
+        try:
+            minutes = parse_duration_minutes(
+                candidate,
+                min_minutes=MIN_REMIND_BEFORE_MINUTES,
+                max_minutes=MAX_REMIND_BEFORE_MINUTES,
+            )
+        except ValueError:
+            continue
+        parsed.add(minutes)
+    return sorted(parsed, reverse=True)
+
+
+def format_duration_minutes(minutes: int) -> str:
+    """Format a duration in minutes into compact human-readable d/h/m text."""
+    total = max(0, int(minutes))
+    if total == 0:
+        return "0m"
+    days, rem = divmod(total, 1440)
+    hours, mins = divmod(rem, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if mins:
+        parts.append(f"{mins}m")
+    return "".join(parts)
+
+
+def normalize_remind_before_map(raw: Any) -> dict[str, list[int]]:
+    """Normalize {item_id: raw_durations} into {item_id: [60, 30]}, dropping empty entries."""
+    if not isinstance(raw, dict):
+        return {}
+    normalized: dict[str, list[int]] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        offsets = parse_remind_before_durations(value)
+        if offsets:
+            normalized[key.strip()] = offsets
+    return normalized
 
 
 def compute_snapshot_hash(stable_fields: dict[str, Any]) -> str:
@@ -223,6 +345,7 @@ class TriageDecision:
     reason: str = ""
     brief_hint: str = ""
     selected_item_ids: tuple[str, ...] = ()
+    remind_before: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

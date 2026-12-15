@@ -79,7 +79,7 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 
 ### 1. Active Follow-Up Timers
 
-- Lists pending 1-shot follow-up timers (`title`, `due_at`, `id`) with per-timer **Cancel** (`DELETE /routes/{route_id}/timers/{timer_id}`) and an inline **Add Follow-up** form (`POST /routes/{route_id}/timers`).
+- Lists pending 1-shot follow-up timers (`title`, `due_at`, `id`) with per-timer **Cancel** (`DELETE /routes/{route_id}/timers/{timer_id}`) and an inline **Add Follow-up** form (`POST /routes/{route_id}/timers`) accepting human-friendly `delay` strings (e.g. `"1h30m"`, `"45m"`, `"2d"`), `delay_minutes`, or `due_at`.
 
 ### 2. Paginated Recent Wake Runs & Source Errors
 
