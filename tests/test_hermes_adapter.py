@@ -1807,6 +1807,113 @@ class TestDbPathHelper(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_global_plugin_config_defaults_applied_to_filter_and_waltz_bind(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={
+                    "default_triage_mode": "full",
+                    "default_triage_timeout_sec": 420,
+                    "default_daily_brief_enabled": False,
+                    "default_daily_brief_time": "07:30",
+                    "hermes_bin": "/usr/local/bin/hermes",
+                },
+            )
+            runtime = WaltzPluginRuntime(ctx)
+            try:
+                self.assertIsInstance(runtime.filter_port, HermesTriageFilter)
+                assert runtime.filter_port is not None
+                self.assertEqual(runtime.filter_port._hermes_bin, "/usr/local/bin/hermes")
+                self.assertEqual(runtime.filter_port._full_timeout_sec, 420.0)
+
+                bind_resp = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:channel:999",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+                self.assertEqual(bind_resp["daily_brief_time"], "07:30")
+
+                route = runtime.store.get_route("personal")
+                self.assertIsNotNone(route)
+                assert route is not None
+                self.assertEqual(route.daily_brief_time, "07:30")
+                self.assertFalse(route.settings["daily_brief_enabled"])
+                self.assertEqual(route.settings["triage_mode"], "full")
+                self.assertEqual(route.settings["triage_timeout_sec"], 420)
+
+                # Re-binding an existing route preserves its existing settings even if
+                # global defaults are changed on a subsequent runtime.
+                ctx_changed = StubPluginContext(
+                    Path(tmpdir),
+                    config={
+                        "default_triage_mode": "light",
+                        "default_triage_timeout_sec": 120,
+                        "default_daily_brief_enabled": True,
+                        "default_daily_brief_time": "09:00",
+                    },
+                )
+                runtime2 = WaltzPluginRuntime(ctx_changed)
+                try:
+                    rebind_resp = json.loads(
+                        runtime2.handle_bind(
+                            {
+                                "route_id": "personal",
+                                "session_key": "discord:channel:999",
+                                "seed": False,
+                            }
+                        )
+                    )
+                    self.assertTrue(rebind_resp["ok"])
+                    self.assertEqual(rebind_resp["daily_brief_time"], "07:30")
+                    preserved = runtime2.store.get_route("personal")
+                    assert preserved is not None
+                    self.assertEqual(preserved.daily_brief_time, "07:30")
+                    self.assertFalse(preserved.settings["daily_brief_enabled"])
+                    self.assertEqual(preserved.settings["triage_mode"], "full")
+                    self.assertEqual(preserved.settings["triage_timeout_sec"], 420)
+
+                    # Invalid global defaults fall back to 'light' and 300 on a new route.
+                    ctx_invalid = StubPluginContext(
+                        Path(tmpdir),
+                        config={
+                            "default_triage_mode": "invalid-mode",
+                            "default_triage_timeout_sec": "not-an-int",
+                            "default_daily_brief_time": "99:99",
+                        },
+                    )
+                    runtime3 = WaltzPluginRuntime(ctx_invalid)
+                    try:
+                        self.assertIsNotNone(runtime3.filter_port)
+                        assert runtime3.filter_port is not None
+                        self.assertEqual(runtime3.filter_port._full_timeout_sec, 300.0)
+                        fallback_resp = json.loads(
+                            runtime3.handle_bind(
+                                {
+                                    "route_id": "work",
+                                    "session_key": "discord:channel:1000",
+                                    "seed": False,
+                                }
+                            )
+                        )
+                        self.assertTrue(fallback_resp["ok"])
+                        self.assertIsNone(fallback_resp["daily_brief_time"])
+                        work_route = runtime3.store.get_route("work")
+                        assert work_route is not None
+                        self.assertTrue(work_route.settings["daily_brief_enabled"])
+                        self.assertEqual(work_route.settings["triage_mode"], "light")
+                        self.assertEqual(work_route.settings["triage_timeout_sec"], 300)
+                    finally:
+                        runtime3.close()
+                finally:
+                    runtime2.close()
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

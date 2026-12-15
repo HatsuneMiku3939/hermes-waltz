@@ -1,8 +1,11 @@
 name: hermes-waltz
-version: "0.6.3"
+version: "0.6.4"
 manifest_version: 1
 kind: standalone
-description: Proactive, quiet-by-default personal assistant plugin for Hermes Agent (v0.1 read-only MVP).
+description: "A quiet-by-default, always-on personal assistant plugin for Hermes Agent."
+author: HatsuneMiku3939
+license: MIT
+homepage: https://github.com/HatsuneMiku3939/hermes-waltz
 requires_hermes: ">=0.22.6"
 provides_tools:
   - waltz_bind
@@ -26,4 +29,24 @@ config_schema:
   default_timezone:
     type: str
     default: "UTC"
-    description: "Default IANA timezone name for daily briefs."
+    description: "Default IANA timezone name for daily briefs and quiet hours."
+  default_daily_brief_enabled:
+    type: bool
+    default: true
+    description: "Whether daily briefs are enabled by default for newly bound routes."
+  default_daily_brief_time:
+    type: str
+    default: ""
+    description: "Optional default HH:MM daily brief time for newly bound routes."
+  default_triage_mode:
+    type: str
+    default: "light"
+    description: "Default triage mode for newly bound routes ('light' or 'full')."
+  default_triage_timeout_sec:
+    type: int
+    default: 300
+    description: "Default triage timeout in seconds (10-1800) for newly bound routes."
+  hermes_bin:
+    type: str
+    default: "hermes"
+    description: "Executable name or path used for full-mode triage ('hermes chat')."
