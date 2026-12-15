@@ -17,13 +17,26 @@ from waltz.hermes_adapter.db_path import record_active_db_path
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.models import RouteConfig, TriageDecision, WakeResult
+from waltz.kernel.models import (
+    DEFAULT_TRIAGE_MODE,
+    DEFAULT_TRIAGE_TIMEOUT_SEC,
+    MAX_TRIAGE_TIMEOUT_SEC,
+    MIN_TRIAGE_TIMEOUT_SEC,
+    RouteConfig,
+    TriageDecision,
+    WakeResult,
+)
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.registry import SourceRegistry
-from waltz.sources.validation import apply_route_update, validate_workspace_dir
+from waltz.sources.validation import (
+    apply_route_update,
+    validate_daily_brief_time,
+    validate_triage_mode,
+    validate_workspace_dir,
+)
 
 logger = logging.getLogger(__name__)
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -323,6 +336,29 @@ def _wake_result_to_dict(result: WakeResult) -> dict[str, Any]:
     return data
 
 
+def _parse_hermes_bin(raw: Any) -> str:
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return "hermes"
+
+
+def _parse_default_triage_mode(raw: Any) -> str:
+    try:
+        return validate_triage_mode(raw)
+    except ValueError:
+        return DEFAULT_TRIAGE_MODE
+
+
+def _parse_default_triage_timeout_sec(raw: Any) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return DEFAULT_TRIAGE_TIMEOUT_SEC
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_TRIAGE_TIMEOUT_SEC
+    return max(MIN_TRIAGE_TIMEOUT_SEC, min(MAX_TRIAGE_TIMEOUT_SEC, value))
+
+
 def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw, dict):
         return {}
@@ -415,9 +451,19 @@ class WaltzPluginRuntime:
         )
         self.registry = registry or SourceRegistry()
 
+        hermes_bin = _parse_hermes_bin(ctx.get_config("hermes_bin", "hermes"))
+        default_triage_timeout_sec = _parse_default_triage_timeout_sec(
+            ctx.get_config("default_triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC)
+        )
         llm = getattr(ctx, "llm", None)
         self.filter_port = (
-            HermesTriageFilter(llm, hermes_home=self._owner_home, store=self.store)
+            HermesTriageFilter(
+                llm,
+                hermes_home=self._owner_home,
+                hermes_bin=hermes_bin,
+                full_timeout_sec=float(default_triage_timeout_sec),
+                store=self.store,
+            )
             if llm is not None
             else None
         )
@@ -862,7 +908,43 @@ class WaltzPluginRuntime:
         elif existing is not None:
             daily_brief_time = existing.daily_brief_time
         else:
-            daily_brief_time = None
+            raw_default_brief_time = self.ctx.get_config("default_daily_brief_time", "")
+            try:
+                daily_brief_time = validate_daily_brief_time(raw_default_brief_time)
+            except ValueError:
+                daily_brief_time = None
+
+        if existing is None:
+            raw_brief_enabled = args.get(
+                "daily_brief_enabled",
+                route_defaults.get(
+                    "daily_brief_enabled",
+                    self.ctx.get_config("default_daily_brief_enabled", True),
+                ),
+            )
+            existing_settings["daily_brief_enabled"] = (
+                raw_brief_enabled if isinstance(raw_brief_enabled, bool) else True
+            )
+
+            raw_triage_mode = args.get(
+                "triage_mode",
+                route_defaults.get(
+                    "triage_mode",
+                    self.ctx.get_config("default_triage_mode", DEFAULT_TRIAGE_MODE),
+                ),
+            )
+            existing_settings["triage_mode"] = _parse_default_triage_mode(raw_triage_mode)
+
+            raw_triage_timeout = args.get(
+                "triage_timeout_sec",
+                route_defaults.get(
+                    "triage_timeout_sec",
+                    self.ctx.get_config("default_triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC),
+                ),
+            )
+            existing_settings["triage_timeout_sec"] = _parse_default_triage_timeout_sec(
+                raw_triage_timeout
+            )
 
         default_timezone = str(self.ctx.get_config("default_timezone", "UTC") or "UTC")
         timezone = str(
