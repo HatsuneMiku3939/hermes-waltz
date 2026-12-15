@@ -25,6 +25,9 @@ from waltz.kernel.models import (
     RouteConfig,
     TriageDecision,
     WakeResult,
+    format_duration_minutes,
+    normalize_remind_before_map,
+    parse_duration_minutes,
 )
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
@@ -128,9 +131,16 @@ _WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": "ISO-8601 UTC timestamp when the follow-up should fire.",
         },
+        "delay": {
+            "type": "string",
+            "description": (
+                "Relative delay such as '1h30m', '45m', '2d', or '30' (minutes). "
+                "Alternative to delay_minutes / due_at."
+            ),
+        },
         "delay_minutes": {
             "type": "number",
-            "description": "Alternative to due_at: minutes from now until the follow-up fires.",
+            "description": "Alternative to due_at / delay: minutes from now until the follow-up fires.",
             "minimum": 0,
         },
         "payload": {
@@ -303,6 +313,19 @@ _WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
             "description": "List of Inbox item_ids that warrant notification (empty if silent).",
             "items": {"type": "string"},
         },
+        "remind_before": {
+            "type": "object",
+            "description": (
+                "Optional map of item_id to lead-time reminders before a future "
+                "event/deadline (e.g. ['1h', '30m'] for in-person appointments, "
+                "['15m'] for online meetings). Omit for items that do not need "
+                "a future reminder."
+            ),
+            "additionalProperties": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
     },
     "required": ["triage_token", "notify", "urgency", "reason", "selected_item_ids"],
     "additionalProperties": False,
@@ -327,12 +350,18 @@ def _wake_result_to_dict(result: WakeResult) -> dict[str, Any]:
         ],
     }
     if result.triage_decision is not None:
-        data["triage_decision"] = {
+        triage_data: dict[str, Any] = {
             "should_notify": result.triage_decision.should_notify,
             "urgency": result.triage_decision.urgency,
             "reason": result.triage_decision.reason,
             "brief_hint": result.triage_decision.brief_hint,
         }
+        if result.triage_decision.remind_before:
+            triage_data["remind_before"] = {
+                item_id: [format_duration_minutes(m) for m in offsets]
+                for item_id, offsets in result.triage_decision.remind_before.items()
+            }
+        data["triage_decision"] = triage_data
     return data
 
 
@@ -1022,6 +1051,7 @@ class WaltzPluginRuntime:
             )
 
         raw_due_at = args.get("due_at")
+        raw_delay_str = args.get("delay")
         raw_delay = args.get("delay_minutes")
         if isinstance(raw_due_at, str) and raw_due_at.strip():
             try:
@@ -1034,6 +1064,20 @@ class WaltzPluginRuntime:
                         "message": f"Invalid ISO-8601 due_at timestamp: {exc}",
                     }
                 )
+        elif raw_delay_str is not None:
+            try:
+                delay_min = parse_duration_minutes(raw_delay_str)
+            except ValueError as exc:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "INVALID_ARGUMENT",
+                        "message": str(exc),
+                    }
+                )
+            resolved_due_at = format_utc_timestamp(
+                self.clock.now_utc() + timedelta(minutes=delay_min)
+            )
         elif raw_delay is not None:
             try:
                 delay_min = float(raw_delay)
@@ -1061,7 +1105,7 @@ class WaltzPluginRuntime:
                 {
                     "ok": False,
                     "error": "INVALID_ARGUMENT",
-                    "message": "Provide either 'due_at' or 'delay_minutes'.",
+                    "message": "Provide 'due_at', 'delay' (e.g. '1h30m'), or 'delay_minutes'.",
                 }
             )
 
@@ -1243,11 +1287,23 @@ class WaltzPluginRuntime:
                 }
             )
 
+        raw_remind_before = args.get("remind_before")
+        if raw_remind_before is not None and not isinstance(raw_remind_before, dict):
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": "Optional 'remind_before' must be an object mapping item_id to durations.",
+                }
+            )
+        remind_before = normalize_remind_before_map(raw_remind_before)
+
         decision = TriageDecision(
             should_notify=notify,
             urgency=urgency,
             reason=reason,
             selected_item_ids=tuple(selected_item_ids),
+            remind_before=remind_before,
         )
         now_iso = format_utc_timestamp(self.clock.now_utc())
         self.store.save_triage_result(token, route_id, "full", decision, now_iso)

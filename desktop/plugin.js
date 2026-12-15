@@ -430,7 +430,7 @@ const CSS = `
 }
 
 .hw-inline-delay {
-  width: 128px;
+  width: 210px;
 }
 
 .hw-runs-table-wrap {
@@ -800,7 +800,7 @@ function decisionVariant(decision) {
 
 function itemStatusVariant(status) {
   const value = String(status || '').toLowerCase()
-  if (value === 'changed') {
+  if (value === 'changed' || value === 'remind_due') {
     return 'default'
   }
   if (value === 'historical_absorbed') {
@@ -1081,6 +1081,15 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
   const sourcesPolled = Array.isArray(trace.sources_polled) ? trace.sources_polled : []
   const dueTimers = Array.isArray(trace.due_timers) ? trace.due_timers : []
   const selectedIds = Array.isArray(triage.selected_item_ids) ? triage.selected_item_ids : []
+  const remindBeforeMap =
+    triage.remind_before &&
+    typeof triage.remind_before === 'object' &&
+    !Array.isArray(triage.remind_before)
+      ? triage.remind_before
+      : {}
+  const remindBeforeEntries = Object.entries(remindBeforeMap).filter(
+    ([, offsets]) => Array.isArray(offsets) && offsets.length > 0
+  )
 
   return jsxs('div', {
     className: 'hw-inspector',
@@ -1186,6 +1195,24 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                 ],
               })
             : null,
+          remindBeforeEntries.length > 0
+            ? jsxs('div', {
+                className: 'hw-inspector-kv',
+                children: [
+                  jsx('span', { className: 'hw-meta-label', children: 'Remind Before:' }),
+                  ...remindBeforeEntries.map(([itemId, offsets], idx) =>
+                    jsx(
+                      'code',
+                      {
+                        className: 'hw-mono hw-code-pill',
+                        children: `${itemId} → ${offsets.join(', ')}`,
+                      },
+                      `rb-${idx}-${itemId}`
+                    )
+                  ),
+                ],
+              })
+            : null,
         ],
       }),
 
@@ -1224,7 +1251,10 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                             children: [
                               jsx(Badge, {
                                 variant: itemStatusVariant(item.status),
-                                children: item.status || 'unknown',
+                                children:
+                                  item.status === 'remind_due' && item.remind_before_triggered
+                                    ? `remind_due (${item.remind_before_triggered})`
+                                    : item.status || 'unknown',
                               }),
                               jsx(Badge, {
                                 variant: 'outline',
@@ -1417,7 +1447,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
   const [deleting, setDeleting] = useState(false)
 
   const [followupTitle, setFollowupTitle] = useState('')
-  const [followupDelay, setFollowupDelay] = useState('30')
+  const [followupDelay, setFollowupDelay] = useState('1h')
   const [addingTimer, setAddingTimer] = useState(false)
   const [cancellingTimerId, setCancellingTimerId] = useState(null)
   const [timerFeedback, setTimerFeedback] = useState(null)
@@ -1882,9 +1912,9 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       setTimerFeedback({ kind: 'error', text: 'Enter a follow-up title.' })
       return
     }
-    const delay = Number(followupDelay)
-    if (Number.isNaN(delay) || delay < 0) {
-      setTimerFeedback({ kind: 'error', text: 'Delay minutes must be a non-negative number.' })
+    const delay = followupDelay.trim()
+    if (!delay) {
+      setTimerFeedback({ kind: 'error', text: 'Enter a delay such as 1h30m, 45m, or 2d.' })
       return
     }
 
@@ -1894,7 +1924,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
         method: 'POST',
         body: {
           title,
-          delay_minutes: delay,
+          delay,
         },
       })
       setFollowupTitle('')
@@ -3086,17 +3116,16 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                   jsxs('label', {
                     className: 'hw-field hw-inline-delay',
                     children: [
-                      jsx('span', { className: 'hw-label', children: 'Delay (min)' }),
+                      jsx('span', { className: 'hw-label', children: 'Delay (e.g. 1h30m, 45m, 2d)' }),
                       jsx(Input, {
-                        type: 'number',
-                        min: 0,
-                        step: 1,
+                        type: 'text',
+                        placeholder: '1h30m',
                         value: followupDelay,
                         onChange: (e) => {
                           setTimerFeedback(null)
                           setFollowupDelay(e.target.value)
                         },
-                        'aria-label': `Follow-up delay minutes for ${routeId}`,
+                        'aria-label': `Follow-up delay for ${routeId}`,
                       }),
                     ],
                   }),

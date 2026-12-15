@@ -17,7 +17,9 @@ from waltz.kernel.models import (
     TimerRecord,
     TriageDecision,
     default_route_settings,
+    normalize_remind_before_map,
     normalize_route_settings,
+    parse_remind_before_durations,
 )
 
 _SCHEMA_SQL = """
@@ -46,6 +48,8 @@ CREATE TABLE IF NOT EXISTS inbox_events (
     last_seen_at TEXT NOT NULL,
     reported_hash TEXT,
     triaged_silent_hash TEXT,
+    remind_before_json TEXT NOT NULL DEFAULT '[]',
+    reminded_offsets_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (route_id, source, item_id)
 );
 
@@ -92,6 +96,7 @@ CREATE TABLE IF NOT EXISTS triage_results (
     reason TEXT NOT NULL,
     brief_hint TEXT NOT NULL DEFAULT '',
     selected_item_ids_json TEXT NOT NULL,
+    remind_before_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
 """
@@ -148,6 +153,17 @@ class WaltzStore:
         }
         if "trace_json" not in run_columns:
             self._conn.execute("ALTER TABLE runs ADD COLUMN trace_json TEXT NOT NULL DEFAULT '{}'")
+        inbox_columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(inbox_events)").fetchall()
+        }
+        if "remind_before_json" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN remind_before_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "reminded_offsets_json" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN reminded_offsets_json TEXT NOT NULL DEFAULT '[]'"
+            )
         triage_columns = {
             row["name"]
             for row in self._conn.execute("PRAGMA table_info(triage_results)").fetchall()
@@ -155,6 +171,10 @@ class WaltzStore:
         if "brief_hint" not in triage_columns:
             self._conn.execute(
                 "ALTER TABLE triage_results ADD COLUMN brief_hint TEXT NOT NULL DEFAULT ''"
+            )
+        if "remind_before_json" not in triage_columns:
+            self._conn.execute(
+                "ALTER TABLE triage_results ADD COLUMN remind_before_json TEXT NOT NULL DEFAULT '{}'"
             )
 
     def __enter__(self) -> WaltzStore:
@@ -347,7 +367,7 @@ class WaltzStore:
                 metadata_json = json.dumps(item.metadata, sort_keys=True, default=str)
                 row = self._conn.execute(
                     """
-                    SELECT reported_hash, triaged_silent_hash
+                    SELECT snapshot_hash, reported_hash, triaged_silent_hash
                     FROM inbox_events
                     WHERE route_id = ? AND source = ? AND item_id = ?
                     """,
@@ -402,25 +422,48 @@ class WaltzStore:
                         if statuses_out is not None:
                             statuses_out[(item.source, item.item_id)] = "changed"
                 else:
-                    self._conn.execute(
-                        """
-                        UPDATE inbox_events
-                        SET snapshot_hash = ?,
-                            kind = ?,
-                            metadata_json = ?,
-                            last_seen_at = ?
-                        WHERE route_id = ? AND source = ? AND item_id = ?
-                        """,
-                        (
-                            item.snapshot_hash,
-                            item.kind,
-                            metadata_json,
-                            now_iso,
-                            route_id,
-                            item.source,
-                            item.item_id,
-                        ),
-                    )
+                    hash_changed = item.snapshot_hash != row["snapshot_hash"]
+                    if hash_changed:
+                        self._conn.execute(
+                            """
+                            UPDATE inbox_events
+                            SET snapshot_hash = ?,
+                                kind = ?,
+                                metadata_json = ?,
+                                last_seen_at = ?,
+                                reminded_offsets_json = '[]'
+                            WHERE route_id = ? AND source = ? AND item_id = ?
+                            """,
+                            (
+                                item.snapshot_hash,
+                                item.kind,
+                                metadata_json,
+                                now_iso,
+                                route_id,
+                                item.source,
+                                item.item_id,
+                            ),
+                        )
+                    else:
+                        self._conn.execute(
+                            """
+                            UPDATE inbox_events
+                            SET snapshot_hash = ?,
+                                kind = ?,
+                                metadata_json = ?,
+                                last_seen_at = ?
+                            WHERE route_id = ? AND source = ? AND item_id = ?
+                            """,
+                            (
+                                item.snapshot_hash,
+                                item.kind,
+                                metadata_json,
+                                now_iso,
+                                route_id,
+                                item.source,
+                                item.item_id,
+                            ),
+                        )
                     if (
                         item.snapshot_hash != row["reported_hash"]
                         and item.snapshot_hash != row["triaged_silent_hash"]
@@ -460,6 +503,107 @@ class WaltzStore:
                 """,
                 [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
             )
+
+    def set_item_remind_before(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+        offsets_minutes: list[int],
+        *,
+        reset_fired: bool = False,
+    ) -> None:
+        """Persist normalized remind_before lead-time offsets (in minutes) for an inbox item."""
+        normalized = parse_remind_before_durations(offsets_minutes)
+        offsets_json = json.dumps(normalized)
+        with self._lock, self._conn:
+            if reset_fired:
+                self._conn.execute(
+                    """
+                    UPDATE inbox_events
+                    SET remind_before_json = ?, reminded_offsets_json = '[]'
+                    WHERE route_id = ? AND source = ? AND item_id = ?
+                    """,
+                    (offsets_json, route_id, source, item_id),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    UPDATE inbox_events
+                    SET remind_before_json = ?
+                    WHERE route_id = ? AND source = ? AND item_id = ?
+                    """,
+                    (offsets_json, route_id, source, item_id),
+                )
+
+    def mark_item_reminded_offset(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+        offset_minutes: int,
+    ) -> None:
+        """Record a remind_before offset (in minutes) as fired for the current snapshot."""
+        if isinstance(offset_minutes, bool) or not isinstance(offset_minutes, int):
+            return
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                """
+                SELECT reminded_offsets_json
+                FROM inbox_events
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                (route_id, source, item_id),
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                loaded = json.loads(row["reminded_offsets_json"])
+            except (ValueError, TypeError):
+                loaded = []
+            existing = set(parse_remind_before_durations(loaded))
+            if offset_minutes >= 1:
+                existing.add(offset_minutes)
+            updated_json = json.dumps(sorted(existing, reverse=True))
+            self._conn.execute(
+                """
+                UPDATE inbox_events
+                SET reminded_offsets_json = ?
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                (updated_json, route_id, source, item_id),
+            )
+
+    def get_item_reminder_state(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+    ) -> tuple[list[int], list[int]]:
+        """Return (remind_before_minutes, reminded_offsets) for an inbox item."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT remind_before_json, reminded_offsets_json
+                FROM inbox_events
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                (route_id, source, item_id),
+            ).fetchone()
+        if row is None:
+            return [], []
+        try:
+            raw_remind = json.loads(row["remind_before_json"])
+        except (ValueError, TypeError):
+            raw_remind = []
+        try:
+            raw_reminded = json.loads(row["reminded_offsets_json"])
+        except (ValueError, TypeError):
+            raw_reminded = []
+        return (
+            parse_remind_before_durations(raw_remind),
+            parse_remind_before_durations(raw_reminded),
+        )
 
     def add_timer(
         self,
@@ -698,6 +842,11 @@ class WaltzStore:
     ) -> None:
         """Persist a triage decision keyed by its per-invocation token."""
         selected_json = json.dumps(list(decision.selected_item_ids), ensure_ascii=False)
+        remind_before_json = json.dumps(
+            normalize_remind_before_map(decision.remind_before),
+            sort_keys=True,
+            ensure_ascii=False,
+        )
         with self._lock, self._conn:
             self._conn.execute(
                 """
@@ -710,9 +859,10 @@ class WaltzStore:
                     reason,
                     brief_hint,
                     selected_item_ids_json,
+                    remind_before_json,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     token,
@@ -723,6 +873,7 @@ class WaltzStore:
                     decision.reason,
                     decision.brief_hint,
                     selected_json,
+                    remind_before_json,
                     created_at,
                 ),
             )
@@ -732,7 +883,13 @@ class WaltzStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT notify, urgency, reason, brief_hint, selected_item_ids_json
+                SELECT
+                    notify,
+                    urgency,
+                    reason,
+                    brief_hint,
+                    selected_item_ids_json,
+                    remind_before_json
                 FROM triage_results
                 WHERE token = ?
                 """,
@@ -749,12 +906,18 @@ class WaltzStore:
             if isinstance(raw_selected, list)
             else ()
         )
+        try:
+            raw_remind_before = json.loads(row["remind_before_json"])
+        except (ValueError, TypeError):
+            raw_remind_before = {}
+        remind_before = normalize_remind_before_map(raw_remind_before)
         return TriageDecision(
             should_notify=bool(row["notify"]),
             urgency=str(row["urgency"]),
             reason=str(row["reason"]),
             brief_hint=str(row["brief_hint"] or ""),
             selected_item_ids=selected_ids,
+            remind_before=remind_before,
         )
 
     def get_run_detail(self, route_id: str, run_id: int) -> dict[str, Any] | None:

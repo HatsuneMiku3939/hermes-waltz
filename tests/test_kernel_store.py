@@ -16,6 +16,10 @@ from waltz.kernel.models import (
     SourceError,
     TriageDecision,
     compute_snapshot_hash,
+    format_duration_minutes,
+    normalize_remind_before_map,
+    parse_duration_minutes,
+    parse_remind_before_durations,
 )
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 
@@ -584,10 +588,129 @@ class TestWaltzStore(unittest.TestCase):
                 reason="urgent flight delay",
                 brief_hint="Gate changed to B12",
                 selected_item_ids=("msg-1", "msg-2"),
+                remind_before={"evt-1": [60, 30]},
             )
             store.save_triage_result("personal:tok1", "personal", "light", updated, now)
             reloaded = store.get_triage_result("personal:tok1")
             self.assertEqual(reloaded, updated)
+
+    def test_remind_before_duration_parsing_and_formatting(self) -> None:
+        self.assertEqual(parse_duration_minutes("1h30m"), 90)
+        self.assertEqual(parse_duration_minutes("1h 30m"), 90)
+        self.assertEqual(parse_duration_minutes("45m"), 45)
+        self.assertEqual(parse_duration_minutes("2d"), 2880)
+        self.assertEqual(parse_duration_minutes("2d 4h"), 3120)
+        self.assertEqual(parse_duration_minutes("30"), 30)
+        self.assertEqual(parse_duration_minutes(30), 30)
+        for bad in ("", "invalid", "-5m", "0m", 0, True, None, 525_601):
+            with self.assertRaises(ValueError):
+                parse_duration_minutes(bad)
+
+        self.assertEqual(parse_remind_before_durations("1h, 30m"), [60, 30])
+        self.assertEqual(parse_remind_before_durations("1h 30m"), [90])
+        self.assertEqual(parse_remind_before_durations("1h30m"), [90])
+        self.assertEqual(parse_remind_before_durations(["1d", "15m"]), [1440, 15])
+        self.assertEqual(parse_remind_before_durations(30), [30])
+        self.assertEqual(parse_remind_before_durations("30"), [30])
+        self.assertEqual(
+            parse_remind_before_durations(
+                ["1h", "60m", "invalid", "-5m", "0m", "8d", 10081, 0, True, None]
+            ),
+            [60],
+        )
+        self.assertEqual(parse_remind_before_durations(None), [])
+        self.assertEqual(parse_remind_before_durations(True), [])
+
+        self.assertEqual(format_duration_minutes(90), "1h30m")
+        self.assertEqual(format_duration_minutes(60), "1h")
+        self.assertEqual(format_duration_minutes(30), "30m")
+        self.assertEqual(format_duration_minutes(1440), "1d")
+
+        self.assertEqual(
+            normalize_remind_before_map(
+                {
+                    "evt-1": ["30m", "1h", "bad"],
+                    "evt-2": ["invalid"],
+                    "  ": ["15m"],
+                }
+            ),
+            {"evt-1": [60, 30]},
+        )
+
+    def test_remind_before_migration_and_hash_change_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE inbox_events (
+                        route_id TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        item_id TEXT NOT NULL,
+                        snapshot_hash TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        metadata_json TEXT NOT NULL,
+                        first_seen_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        reported_hash TEXT,
+                        triaged_silent_hash TEXT,
+                        PRIMARY KEY (route_id, source, item_id)
+                    );
+                    CREATE TABLE triage_results (
+                        token TEXT PRIMARY KEY,
+                        route_id TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        notify INTEGER NOT NULL,
+                        urgency TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        brief_hint TEXT NOT NULL DEFAULT '',
+                        selected_item_ids_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with WaltzStore(db_path) as store:
+                now = format_utc_timestamp(datetime(2026, 12, 15, 8, 0, tzinfo=UTC))
+                item_v1 = InboxItem(
+                    source="googlecalendar",
+                    item_id="evt-1",
+                    kind="calendar_event",
+                    snapshot_hash=compute_snapshot_hash({"start": "2026-12-15T10:00:00+00:00"}),
+                    metadata={"start": "2026-12-15T10:00:00+00:00", "summary": "Dentist"},
+                )
+                store.upsert_and_diff_events("personal", [item_v1], now)
+                store.set_item_remind_before("personal", "googlecalendar", "evt-1", [60, 15])
+                store.mark_item_reminded_offset("personal", "googlecalendar", "evt-1", 60)
+                self.assertEqual(
+                    store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                    ([60, 15], [60]),
+                )
+
+                # Unchanged hash preserves reminded_offsets.
+                store.upsert_and_diff_events("personal", [item_v1], now)
+                self.assertEqual(
+                    store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                    ([60, 15], [60]),
+                )
+
+                # Changed hash (start time moved) resets reminded_offsets so reminders fire again.
+                item_v2 = InboxItem(
+                    source="googlecalendar",
+                    item_id="evt-1",
+                    kind="calendar_event",
+                    snapshot_hash=compute_snapshot_hash({"start": "2026-12-15T12:00:00+00:00"}),
+                    metadata={"start": "2026-12-15T12:00:00+00:00", "summary": "Dentist"},
+                )
+                store.upsert_and_diff_events("personal", [item_v2], now)
+                self.assertEqual(
+                    store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                    ([60, 15], []),
+                )
 
 
 if __name__ == "__main__":

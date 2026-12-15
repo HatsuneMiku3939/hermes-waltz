@@ -1039,6 +1039,269 @@ class TestWaltzKernel(unittest.TestCase):
             kernel.wake_route("personal")
             self.assertEqual(recorded_timeouts, [300, 600])
 
+    def test_remind_before_proximity_promotion_lifecycle(self) -> None:
+        # Event starts at 12:00 UTC.
+        event_start = "2026-12-15T12:00:00+00:00"
+        event_item = InboxItem(
+            source="googlecalendar",
+            item_id="evt-1",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-1", "start": event_start}),
+            metadata={"summary": "Client Lunch", "start": event_start},
+        )
+        # Start at T-120m (10:00 UTC).
+        clock = FakeClock(datetime(2026, 12, 15, 10, 0, tzinfo=UTC))
+        src = FakeSource("googlecalendar", [])
+        delivery = FakeDelivery(accept=True)
+        filter_port = FakeFilter(
+            TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="scheduled for later",
+                remind_before={"evt-1": [60, 15]},
+            )
+        )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=filter_port,
+                delivery_adapter=delivery,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=True,
+            )
+
+            # T-120m: Event arrives -> TRIAGED_SILENT with remind_before=[60, 15].
+            src.items = [event_item]
+            res0 = kernel.wake_route("personal")
+            self.assertEqual(res0.decision, "TRIAGED_SILENT")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                ([60, 15], []),
+            )
+            runs0, _ = store.list_runs("personal", limit=1)
+            detail0 = store.get_run_detail("personal", runs0[0]["id"])
+            assert detail0 is not None
+            self.assertEqual(detail0["trace"]["triage"]["remind_before"], {"evt-1": ["1h", "15m"]})
+
+            # T-90m (10:30 UTC): unchanged and outside 60m window -> SILENT.
+            clock.current = datetime(2026, 12, 15, 10, 30, tzinfo=UTC)
+            res_t90 = kernel.wake_route("personal")
+            self.assertEqual(res_t90.decision, "SILENT")
+            self.assertEqual(len(delivery.deliveries), 0)
+
+            # T-55m (11:05 UTC): 60m offset due -> promotes & notifies with 1h triggered.
+            clock.current = datetime(2026, 12, 15, 11, 5, tzinfo=UTC)
+            filter_port.decision = TriageDecision(
+                should_notify=True,
+                urgency="normal",
+                reason="1h reminder due",
+                selected_item_ids=("evt-1",),
+            )
+            res_t55 = kernel.wake_route("personal")
+            self.assertEqual(res_t55.decision, "DELIVERED")
+            self.assertEqual(len(delivery.deliveries), 1)
+            self.assertIn(
+                "Reminder triggered: 1h before start (55 min remaining)",
+                delivery.deliveries[0][1],
+            )
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                ([60, 15], [60]),
+            )
+            runs55, _ = store.list_runs("personal", limit=1)
+            detail55 = store.get_run_detail("personal", runs55[0]["id"])
+            assert detail55 is not None
+            self.assertEqual(detail55["trace"]["items"][0]["status"], "remind_due")
+            self.assertEqual(detail55["trace"]["items"][0]["remind_before_triggered"], "1h")
+            self.assertEqual(detail55["trace"]["items"][0]["minutes_until_start"], 55)
+
+            # T-40m (11:20 UTC): 60m already fired, 15m not due yet -> SILENT.
+            clock.current = datetime(2026, 12, 15, 11, 20, tzinfo=UTC)
+            res_t40 = kernel.wake_route("personal")
+            self.assertEqual(res_t40.decision, "SILENT")
+            self.assertEqual(len(delivery.deliveries), 1)
+
+            # T-12m (11:48 UTC): 15m offset due -> promotes & notifies with 15m triggered.
+            clock.current = datetime(2026, 12, 15, 11, 48, tzinfo=UTC)
+            filter_port.decision = TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="15m reminder due",
+                selected_item_ids=("evt-1",),
+            )
+            res_t12 = kernel.wake_route("personal")
+            self.assertEqual(res_t12.decision, "DELIVERED")
+            self.assertEqual(len(delivery.deliveries), 2)
+            self.assertIn(
+                "Reminder triggered: 15m before start (12 min remaining)",
+                delivery.deliveries[1][1],
+            )
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-1"),
+                ([60, 15], [60, 15]),
+            )
+
+            # T-5m (11:55 UTC): all offsets already fired -> SILENT.
+            clock.current = datetime(2026, 12, 15, 11, 55, tzinfo=UTC)
+            res_t5 = kernel.wake_route("personal")
+            self.assertEqual(res_t5.decision, "SILENT")
+            self.assertEqual(len(delivery.deliveries), 2)
+
+    def test_remind_before_delivery_failure_does_not_consume_offset(self) -> None:
+        event_start = "2026-12-15T12:00:00+00:00"
+        event_item = InboxItem(
+            source="googlecalendar",
+            item_id="evt-retry",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-retry", "start": event_start}),
+            metadata={"summary": "Doctor", "start": event_start},
+        )
+        clock = FakeClock(datetime(2026, 12, 15, 10, 0, tzinfo=UTC))
+        src = FakeSource("googlecalendar", [event_item])
+        delivery = FakeDelivery(accept=False)
+        filter_port = FakeFilter(
+            TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="remind later",
+                remind_before={"evt-retry": [30]},
+            )
+        )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=filter_port,
+                delivery_adapter=delivery,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=False,
+            )
+            # Initial silent triage sets remind_before=[30].
+            self.assertEqual(kernel.wake_route("personal").decision, "TRIAGED_SILENT")
+
+            # At T-20m: delivery fails -> offset 30 is NOT consumed.
+            clock.current = datetime(2026, 12, 15, 11, 40, tzinfo=UTC)
+            filter_port.decision = TriageDecision(should_notify=True, urgency="high", reason="due")
+            res_fail = kernel.wake_route("personal")
+            self.assertEqual(res_fail.decision, "DELIVERY_FAILED")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-retry"),
+                ([30], []),
+            )
+
+            # Next poll at T-18m with delivery healthy -> retries and consumes offset 30.
+            clock.current = datetime(2026, 12, 15, 11, 42, tzinfo=UTC)
+            delivery.accept = True
+            res_ok = kernel.wake_route("personal")
+            self.assertEqual(res_ok.decision, "DELIVERED")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-retry"),
+                ([30], [30]),
+            )
+
+    def test_remind_before_resets_when_event_start_moves(self) -> None:
+        start_v1 = "2026-12-15T12:00:00+00:00"
+        item_v1 = InboxItem(
+            source="googlecalendar",
+            item_id="evt-move",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-move", "start": start_v1}),
+            metadata={"summary": "Sync", "start": start_v1},
+        )
+        clock = FakeClock(datetime(2026, 12, 15, 10, 0, tzinfo=UTC))
+        src = FakeSource("googlecalendar", [item_v1])
+        delivery = FakeDelivery(accept=True)
+        filter_port = FakeFilter(
+            TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="set 30m reminder",
+                remind_before={"evt-move": [30]},
+            )
+        )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=filter_port,
+                delivery_adapter=delivery,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=False,
+            )
+            self.assertEqual(kernel.wake_route("personal").decision, "TRIAGED_SILENT")
+
+            # At 11:35 (T-25m for v1): fires 30m reminder.
+            clock.current = datetime(2026, 12, 15, 11, 35, tzinfo=UTC)
+            filter_port.decision = TriageDecision(
+                should_notify=True, urgency="normal", reason="30m"
+            )
+            self.assertEqual(kernel.wake_route("personal").decision, "DELIVERED")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-move"),
+                ([30], [30]),
+            )
+
+            # Event moves to 14:00 UTC -> hash changes, reminded_offsets resets to [].
+            start_v2 = "2026-12-15T14:00:00+00:00"
+            src.items = [
+                InboxItem(
+                    source="googlecalendar",
+                    item_id="evt-move",
+                    kind="calendar_event",
+                    snapshot_hash=compute_snapshot_hash({"id": "evt-move", "start": start_v2}),
+                    metadata={"summary": "Sync", "start": start_v2},
+                )
+            ]
+            clock.current = datetime(2026, 12, 15, 11, 40, tzinfo=UTC)
+            filter_port.decision = TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="rescheduled to 14:00",
+            )
+            self.assertEqual(kernel.wake_route("personal").decision, "TRIAGED_SILENT")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-move"),
+                ([30], []),
+            )
+
+            # At 13:35 (T-25m for v2): fires 30m reminder for the new start time!
+            clock.current = datetime(2026, 12, 15, 13, 35, tzinfo=UTC)
+            filter_port.decision = TriageDecision(
+                should_notify=True, urgency="normal", reason="30m"
+            )
+            res_v2 = kernel.wake_route("personal")
+            self.assertEqual(res_v2.decision, "DELIVERED")
+            self.assertEqual(len(delivery.deliveries), 2)
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-move"),
+                ([30], [30]),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

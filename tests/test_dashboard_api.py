@@ -358,6 +358,22 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         self.assertEqual(post_timer.status_code, 200)
         timer_id = post_timer.json()["timer"]["id"]
 
+        post_human_delay = self.client.post(
+            "/api/plugins/hermes-waltz/routes/personal/timers",
+            json={"title": "Follow up human delay", "delay": "2h15m"},
+        )
+        self.assertEqual(post_human_delay.status_code, 200)
+        self.assertEqual(
+            post_human_delay.json()["timer"]["due_at"],
+            "2026-12-14T15:15:00+00:00",
+        )
+
+        bad_delay_timer = self.client.post(
+            "/api/plugins/hermes-waltz/routes/personal/timers",
+            json={"title": "Bad delay", "delay": "nope"},
+        )
+        self.assertEqual(bad_delay_timer.status_code, 400)
+
         bad_timer = self.client.post(
             "/api/plugins/hermes-waltz/routes/personal/timers",
             json={"title": ""},
