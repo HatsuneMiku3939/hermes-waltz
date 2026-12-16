@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -42,6 +43,17 @@ _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
 _MAX_TRACE_ITEMS = 50
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
 _REMIND_BEFORE_GRACE_MINUTES = -5.0
+
+
+@dataclass(frozen=True)
+class _SourcePollOutcome:
+    """Per-source poll result metadata used for source_state and vanished-event checks."""
+
+    source: str
+    ok: bool
+    truncated: bool
+    lookahead_hours: float | None
+    error: str = ""
 
 
 def _extract_future_event_time(item: InboxItem) -> datetime | None:
@@ -842,8 +854,9 @@ class WaltzKernel:
             sources_polled = [
                 getattr(adapter, "name", type(adapter).__name__) for adapter in adapters
             ]
-            polled_items, source_errors = self._poll_sources(route_id)
+            polled_items, source_errors, poll_outcomes = self._poll_sources_with_meta(route_id)
             seeded_at_dt: datetime | None = None
+            seeded_at_by_source: dict[str, datetime | None] | None = None
             if not seed:
                 route_meta = self._store.get_route_meta(route_id)
                 raw_seeded_at = route_meta.get("seeded_at") if route_meta else None
@@ -852,12 +865,73 @@ class WaltzKernel:
                         seeded_at_dt = parse_utc_timestamp(raw_seeded_at.strip())
                     except ValueError:
                         seeded_at_dt = None
+                existing_source_states = self._store.get_source_states(route_id)
+                if existing_source_states:
+                    seeded_at_by_source = {}
+                    for src_name, state in existing_source_states.items():
+                        raw_src_seeded = state.get("seeded_at")
+                        if isinstance(raw_src_seeded, str) and raw_src_seeded.strip():
+                            try:
+                                seeded_at_by_source[src_name] = parse_utc_timestamp(
+                                    raw_src_seeded.strip()
+                                )
+                            except ValueError:
+                                seeded_at_by_source[src_name] = None
+                        else:
+                            seeded_at_by_source[src_name] = None
+
+            for outcome in poll_outcomes:
+                self._store.record_source_poll_result(
+                    route_id,
+                    outcome.source,
+                    ok=outcome.ok,
+                    now_iso=started_iso,
+                    error=outcome.error,
+                    mark_seeded=outcome.ok and (seed or seeded_at_dt is not None),
+                )
+
+            if not seed:
+                for outcome in poll_outcomes:
+                    if not outcome.ok or outcome.truncated or outcome.lookahead_hours is None:
+                        continue
+                    window_end = started_dt + timedelta(hours=outcome.lookahead_hours)
+                    stored_future = self._store.list_active_future_items(
+                        route_id,
+                        outcome.source,
+                        kind="calendar_event",
+                        after_utc=started_dt,
+                        before_utc=window_end,
+                    )
+                    if not stored_future:
+                        continue
+                    polled_ids = {
+                        item.item_id for item in polled_items if item.source == outcome.source
+                    }
+                    for stored in stored_future:
+                        if stored.item_id in polled_ids:
+                            continue
+                        removed_meta = dict(stored.metadata)
+                        removed_meta["status"] = "removed"
+                        removed_meta["removed_at"] = started_iso
+                        polled_items.append(
+                            InboxItem(
+                                source=stored.source,
+                                item_id=stored.item_id,
+                                kind=stored.kind,
+                                snapshot_hash=compute_snapshot_hash(
+                                    {"id": stored.item_id, "status": "removed"}
+                                ),
+                                metadata=removed_meta,
+                            )
+                        )
+
             item_statuses: dict[tuple[str, str], str] = {}
             changed_items = self._store.upsert_and_diff_events(
                 route_id,
                 polled_items,
                 started_iso,
                 seeded_at=seeded_at_dt,
+                seeded_at_by_source=seeded_at_by_source,
                 statuses_out=item_statuses,
             )
 
@@ -1386,29 +1460,60 @@ class WaltzKernel:
         finally:
             lock.release()
 
-    def _poll_sources(self, route_id: str) -> tuple[list[InboxItem], list[SourceError]]:
+    def _poll_sources_with_meta(
+        self,
+        route_id: str,
+    ) -> tuple[list[InboxItem], list[SourceError], list[_SourcePollOutcome]]:
         adapters = self._sources_by_route.get(route_id, [])
         collected: list[InboxItem] = []
         errors: list[SourceError] = []
+        outcomes: list[_SourcePollOutcome] = []
 
         for adapter in adapters:
             source_name = getattr(adapter, "name", type(adapter).__name__)
+            raw_lookahead = getattr(adapter, "lookahead_hours", None)
+            lookahead_hours: float | None = (
+                float(raw_lookahead)
+                if isinstance(raw_lookahead, (int, float))
+                and not isinstance(raw_lookahead, bool)
+                and raw_lookahead > 0
+                else None
+            )
             try:
                 items, err = adapter.poll()
             except Exception as exc:
-                errors.append(
-                    SourceError(
+                err_msg = f"{type(exc).__name__}: {exc}"
+                errors.append(SourceError(source=source_name, error=err_msg))
+                outcomes.append(
+                    _SourcePollOutcome(
                         source=source_name,
-                        error=f"{type(exc).__name__}: {exc}",
+                        ok=False,
+                        truncated=False,
+                        lookahead_hours=lookahead_hours,
+                        error=err_msg,
                     )
                 )
                 continue
 
+            truncated = bool(getattr(adapter, "last_poll_truncated", False))
             if err:
                 errors.append(SourceError(source=source_name, error=err))
             if items:
                 collected.extend(items)
+            outcomes.append(
+                _SourcePollOutcome(
+                    source=source_name,
+                    ok=not bool(err),
+                    truncated=truncated,
+                    lookahead_hours=lookahead_hours,
+                    error=err or "",
+                )
+            )
 
+        return collected, errors, outcomes
+
+    def _poll_sources(self, route_id: str) -> tuple[list[InboxItem], list[SourceError]]:
+        collected, errors, _ = self._poll_sources_with_meta(route_id)
         return collected, errors
 
     @staticmethod
