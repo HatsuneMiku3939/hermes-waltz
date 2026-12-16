@@ -17,7 +17,7 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 - [x] (2026-12-16 10:30Z) Migrated Batch 2 tracking issues to public GitHub Issues (`#48`, `#49`, `#50`) and authored this ExecPlan with Milestones 1 through 4.
 - [x] (2026-12-16 07:55Z) Milestone 1 (`#48`): Bounded pagination in Gmail/Google Calendar sources, vanished future calendar event detection, and per-source SQLite state (`source_state`) tracking.
 - [x] (2026-12-16 08:05Z) Milestone 2 (`#49`): Source-agnostic optional metadata contract (`start`/`due_at`, `thread_id`, `participants`), built-in and `GenericConnectorSource` metadata enrichment, local SQLite context lookup, and `<reference_context>` prompt separation in Light/Full triage.
-- [ ] Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded.
+- [x] (2026-12-16 08:25Z) Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded (implemented and offline-verified; pending PR/CI/merge).
 - [ ] Milestone 4 (`v0.11.0` release): Bump version to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.11.0]` release notes to `CHANGELOG.md`.
 
 ## Surprises & Discoveries
@@ -236,6 +236,12 @@ Milestone 2 (`#49`) verification notes (2026-12-16):
 - Added local SQLite `WaltzStore.build_reference_context()` (`upcoming_items`, `related_items`, `pending_timers`) with participant/email token normalization and removal/duplicate exclusion.
 - Wired `<reference_context>` injection (bounded, tag-escaped, strictly post-Quiet-Gate) and `trace["triage"]["reference_context_counts"]` in `waltz/kernel/engine.py`, and updated Light/Full triage instructions in `waltz/hermes_adapter/filter_port.py`.
 - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests` (143 tests OK), `py_compile`, kernel isolation AST check, and style/lint checks.
+
+Milestone 3 (`#50`) offline verification notes (2026-12-16):
+
+- Preserved provider `status` in `waltz/sources/googlecalendar.py` metadata without altering `stable_fields` or `snapshot_hash`, and updated `waltz/kernel/store.py` (`list_active_future_items`, `build_reference_context`) to exclude `cancelled`/`canceled` alongside `removed` and support optional `sources` scoping.
+- Added `WaltzKernel._build_daily_brief_context()`, unified brief-mode handling (`is_brief = effective_force_brief`) across `daily_brief` and `force_brief=True`, persisted `is_brief` and `brief_context` (with original `snapshot_at`) in Durable Outbox payloads, handled date-only (`YYYY-MM-DD`) all-day calendar events in the route's timezone (preserving original ISO dates and leaving reminder parsing unchanged), distinguished configured-but-unpolled sources as `not_polled` and partial-error sources as fresh observations with degraded coverage and no duplicate cached entries, rendered `coverage_notes`, `source_health`, `upcoming_events`, `active_inbox_items`, and `pending_timers` as bounded structured JSON inside `<untrusted_external_excerpt>` markers (with no raw source identifiers, provider errors, or timer titles outside markers), prevented recycling out-of-window calendar events into `active_inbox_items`, limited cached fallback strictly to failed sources (marked stale/last-known), and recorded `brief_context_counts` in `trace["delivery"]`.
+- Offline verification: `pytest -ra` (151 passed), `ruff check .` (all checks passed), `ruff format --check .` (50 files already formatted), `py_compile`, and kernel isolation AST check (CI/merge/live deployment not yet run).
 
 ## Interfaces and Dependencies
 
