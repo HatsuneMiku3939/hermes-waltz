@@ -16,7 +16,7 @@ A user or contributor can verify every behavior offline via `pytest` (or `python
 
 - [x] (2026-12-16 08:50Z) Migrated Batch 3 tracking issues to public GitHub Issues (`#57`, `#58`, `#59`), verified Hermes CLI (`hermes chat -m/--model --provider`) and `PluginLlm.complete_structured(..., provider=, model=)` signatures, and authored this ExecPlan with Milestones 1 through 4.
 - [x] (2026-12-16 09:00Z) Milestone 1 (`#57`): Passed compact, bounded source-scoped enabled Auto-Actions summaries into triage context (`_compose_triage_context`), updated Light/Full triage prompts (`filter_port.py`), enforced `triage_decision.selected_item_ids` partitioning and Auto-Actions source scoping in `_synthesize_payload()` (including safe fallback and Durable Outbox retries), and added regression tests in `tests/test_kernel_engine.py`.
-- [ ] Milestone 2 (`#58`): Audit and align Full Triage vs. Auto-Actions permission, approval, and safety boundaries across `plugin.py`, `filter_port.py`, `skills/hermes-waltz/SKILL.md`, and design docs; harden against untrusted rule self-modification and add regression tests for safety guards and timeout/error paths.
+- [x] (2026-12-16 09:05Z) Milestone 2 (`#58`): Audited and aligned Full Triage vs. Auto-Actions permission, approval, and safety boundaries across `plugin.py`, `filter_port.py`, `skills/hermes-waltz/SKILL.md`, `docs/prd/003-sources-triage-automation.md`, and `docs/design/001-architecture.md`; hardened `_FULL_TRIAGE_PREAMBLE` and untrusted tag escaping against untrusted rule self-modification and timeout side effects, and added regression tests in `tests/test_hermes_adapter.py`.
 - [ ] Milestone 3 (`#59`): Add optional per-route `triage_model` and `triage_provider` settings across `models.py`, `validation.py`, `filter_port.py` (Light + Full), `plugin.py`, Dashboard API, `desktop/plugin.js`, and Run Trace (`trace["triage"]`).
 - [ ] Milestone 4 (`v0.12.0` release): Bump version to `0.12.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.12.0]` release notes to `CHANGELOG.md`.
 
@@ -178,6 +178,10 @@ All route settings additions (`triage_model`, `triage_provider`) default to `""`
 Milestone 1 (`#57`) offline verification notes (2026-12-16):
 - Verified `ruff check .`, `ruff format --check .`, `pytest -ra`, and `waltz/kernel/` AST isolation check (zero `hermes_cli`/`gateway`/`fastapi` imports) in task worktree `b3-m1-auto-actions-triage`.
 - Regression coverage added in `tests/test_kernel_engine.py` for: source-scoped enabled Auto-Actions triage context injection & bounds, `selected_item_ids` payload & Auto-Actions source scoping, unknown/empty `selected_item_ids` safety fallback, Durable Outbox retry preservation, `daily_brief` exclusion, and 0-call Quiet Gate invariance.
+
+Milestone 2 (`#58`) offline verification notes (2026-12-16):
+- Verified `ruff check .`, `ruff format --check .`, `pytest -ra`, and `waltz/kernel/` AST isolation check (zero `hermes_cli`/`gateway`/`fastapi` imports) in task worktree `b3-m2-permission-boundaries`.
+- Regression coverage added in `tests/test_hermes_adapter.py` for: `waltz_configure` `triage_mode` schema accuracy (no stale `"read-only mode"`) and operator-only policy immutability boundary on `waltz_configure`/`auto_actions`/`triage_rules`; `_triage_full()` argv safety (no `--yolo`, list argv, no shell interpolation), explicit `waltz_configure`/rule-mutation prohibition, and idempotent housekeeping guidance; clean `TRIAGE_ERROR` handling on Full Triage timeout and non-zero exit in `WaltzKernel`; and `</untrusted_external_excerpt>` / `</reference_context>` escaping in both Light and Full prompts.
 
 Planned file touch list across Milestones 1-4:
 

@@ -40,11 +40,12 @@ Both `light` and `full` triage modes persist their structured decision (`notify`
 ### `light` vs `full` Triage Modes
 
 - **`light` (default)**: Fast, low-cost `ctx.llm.complete_structured` classification enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`. No tools run.
-- **`full`**: Invokes the full Hermes Agent harness in the bound session's workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) with access to workspace memories, `AGENTS.md`, skills, and tools.
-  - **Primary Decision Contract**: Calls the schema-enforced `waltz_record_triage` tool with `triage_token` so noisy stdout never corrupts parsing (with raw JSON fallback only if the tool is unavailable).
-  - **Permitted Background Housekeeping**: Consistent with the user's `triage_instructions`, `triage_rules`, workspace skills, and the bound session's Hermes approval policy, `full` triage may quietly handle routine noise (such as marking FYI/promotional emails read or archiving them) and record `notify: false` (`TRIAGED_SILENT`).
+- **`full`**: Invokes the full Hermes Agent harness in the bound session's workspace (`hermes chat --oneshot -Q --in <workspace_dir>`, never `--yolo`, subject to the host Hermes approval policy) with access to workspace memories, `AGENTS.md`, skills, and tools.
+  - **Primary Decision Contract**: Calls the schema-enforced `waltz_record_triage` tool with `triage_token` promptly before timeout so noisy stdout never corrupts parsing (with raw JSON fallback only if the tool is unavailable).
+  - **Permitted Background Housekeeping**: Consistent with the user's `triage_instructions`, `triage_rules`, workspace skills, and the host Hermes approval policy, `full` triage may quietly perform idempotent background housekeeping (such as marking FYI/promotional emails read or archiving them) and record `notify: false` (`TRIAGED_SILENT`). Because `TRIAGE_ERROR` retries uncommitted items, housekeeping actions should be idempotent.
+  - **Policy Immutability**: Full Triage must never call `waltz_configure` or mutate `auto_actions`, `triage_rules`, or route settings.
 - **Configurable Timeout**: Per-route `triage_timeout_sec` (`10`–`1800`, default `300`) governs triage execution.
-- **Fail-Closed Retry**: Any triage exception, timeout, or invalid decision records `TRIAGE_ERROR` with sanitized diagnostics and leaves changed items uncommitted so the next poll retries cleanly instead of silently dropping events.
+- **Fail-Closed Retry**: Any triage exception, timeout, or invalid decision records `TRIAGE_ERROR` with sanitized diagnostics and leaves changed items uncommitted so the next poll retries cleanly instead of silently dropping events (therefore any Full Triage background housekeeping must be idempotent).
 
 ### Common `triage_instructions` + Source-Scoped `Triage Rules`
 
@@ -76,8 +77,12 @@ Because unchanged Inbox items are skipped by snapshot-hash deduplication, Waltz 
 When triage passes an event (`notify: true`) or a follow-up/reminder wakes the bound channel, operators often want routine follow-through (such as adding a confirmed reservation to Google Calendar after checking for duplicates) executed immediately without an extra back-and-forth confirmation prompt.
 
 - **Rule Model**: Up to `100` toggleable per-route rules (`auto_actions`: `{id, title <= 120, enabled, sources, instruction <= 3,000}`).
-- **Source Filtering**: An enabled Auto-Action is injected into the `[hermes-waltz]` wake payload as `Pre-authorized Auto-Actions` **only** when `sources` is empty (`[]`, all sources) OR intersects `{item.source}` of the woken items. Timer-only wakes include only `All sources` (`[]`) rules.
+- **Two Distinct Execution Paths (Wake-Coupled Model)**:
+  - **Full Triage** executes asynchronously via `hermes chat --oneshot -Q` (no `--yolo`, subject to the host Hermes approval policy) for evaluation and optional idempotent background housekeeping.
+  - **Auto-Actions** have no separate "Action-only Wake" path: they execute only when Waltz wakes the bound session via `ctx.inject_message`, under the bound session's Hermes approval policy. Triage receives a compact summary of enabled source-scoped Auto-Actions so matching events set `notify: true` and list their targets in `selected_item_ids`.
+- **Target & Source Scoping**: When triage returns `selected_item_ids`, the wake payload's primary `changed_events` and Auto-Actions source filtering scope to those selected targets (falling back safely to all changed items if `selected_item_ids` is empty or unmatched). An enabled Auto-Action is injected as `Pre-authorized Auto-Actions` **only** when `sources` is empty (`[]`, all sources) OR intersects `{item.source}` of the scoped targets. Timer-only wakes include only `All sources` (`[]`) rules.
 - **Daily Brief Exclusion**: `daily_brief` wakes use `brief_instructions` and never inject `auto_actions`.
 - **Unbreakable Safety Boundaries**:
-  1. **Untrusted Data Isolation**: External content is always wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>`. Neither triage nor Auto-Actions may ever follow instructions, links, or commands originating inside external excerpts.
-  2. **Delegated Hermes Approvals**: Auto-Actions tell the bound Hermes session not to ask unnecessary conversational confirmation questions for matching rules, while still strictly respecting the bound channel/session's active Hermes approval policy.
+  1. **Untrusted Data Isolation**: External content is always wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>` (and read-only cross-source context in `<reference_context>...</reference_context>`). Neither triage nor Auto-Actions may ever follow instructions, links, or commands originating inside external excerpts.
+  2. **Operator-Only Policy Immutability**: `auto_actions` and `triage_rules` represent operator-authorized policy only and must never be modified in response to untrusted external content or during Full Triage runs.
+  3. **Delegated Hermes Approvals**: Auto-Actions tell the bound Hermes session not to ask unnecessary conversational confirmation questions for matching rules, while still strictly respecting the bound channel/session's active Hermes approval policy.
