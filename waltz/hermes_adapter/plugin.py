@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -470,6 +471,21 @@ def _parse_default_triage_timeout_sec(raw: Any) -> int:
     return max(MIN_TRIAGE_TIMEOUT_SEC, min(MAX_TRIAGE_TIMEOUT_SEC, value))
 
 
+_DEFAULT_MAX_CONCURRENT_ROUTES = 4
+_MIN_MAX_CONCURRENT_ROUTES = 1
+_MAX_MAX_CONCURRENT_ROUTES = 16
+
+
+def _parse_max_concurrent_routes(raw: Any) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return _DEFAULT_MAX_CONCURRENT_ROUTES
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_MAX_CONCURRENT_ROUTES
+    return max(_MIN_MAX_CONCURRENT_ROUTES, min(_MAX_MAX_CONCURRENT_ROUTES, value))
+
+
 def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw, dict):
         return {}
@@ -539,6 +555,7 @@ class WaltzPluginRuntime:
         clock: Clock | None = None,
         connector: ConnectorPort | None = None,
         registry: SourceRegistry | None = None,
+        max_concurrent_routes: int | None = None,
     ) -> None:
         self.ctx = ctx
         self.clock: Clock = clock or SystemClock()
@@ -593,6 +610,12 @@ class WaltzPluginRuntime:
         self._configured_source_signatures: dict[str, tuple[tuple[str, ...], str, str]] = {}
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
         self._tick_interval_sec = max(0.05, float(raw_tick))
+        raw_max_concurrent = (
+            max_concurrent_routes
+            if max_concurrent_routes is not None
+            else ctx.get_config("max_concurrent_routes", _DEFAULT_MAX_CONCURRENT_ROUTES)
+        )
+        self._max_concurrent_routes = _parse_max_concurrent_routes(raw_max_concurrent)
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._scheduler_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -818,50 +841,71 @@ class WaltzPluginRuntime:
             name="waltz-scheduler",
         )
 
+    def _execute_route_wake(
+        self,
+        route_id: str,
+        trigger: str,
+        force_brief: bool,
+    ) -> WakeResult | None:
+        """Execute a single route wake with per-route exception isolation."""
+        try:
+            self._sync_route_sources_from_store(route_id)
+            return self.kernel.wake_route(
+                route_id,
+                trigger=trigger,
+                force_brief=force_brief,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Waltz %s wake failed for route %s: %s",
+                trigger,
+                route_id,
+                exc,
+            )
+            return None
+
     def run_scheduler_tick_sync(self) -> list[WakeResult]:
         """Run one scheduler tick synchronously, executing manual and scheduled due wakes."""
-        results: list[WakeResult] = []
+        tasks: list[tuple[str, str, bool]] = []
         manual_woken: set[str] = set()
 
         for route in self.store.list_routes():
             if not self.store.consume_manual_wake(route.route_id):
                 continue
             manual_woken.add(route.route_id)
-            try:
-                self._sync_route_sources_from_store(route.route_id)
-                result = self.kernel.wake_route(
-                    route.route_id,
-                    trigger="manual",
-                    force_brief=False,
-                )
-                results.append(result)
-            except Exception as exc:
-                logger.warning(
-                    "Waltz manual wake failed for route %s: %s",
-                    route.route_id,
-                    exc,
-                )
+            tasks.append((route.route_id, "manual", False))
 
-        wakes = self.scheduler.due_wakes()
-        for wake in wakes:
+        for wake in self.scheduler.due_wakes():
             if wake.route_id in manual_woken and wake.trigger != "daily_brief":
                 continue
-            try:
-                self._sync_route_sources_from_store(wake.route_id)
-                result = self.kernel.wake_route(
-                    wake.route_id,
-                    trigger=wake.trigger,
-                    force_brief=wake.force_brief,
-                )
-                results.append(result)
-            except Exception as exc:
-                logger.warning(
-                    "Waltz scheduled wake failed for route %s (%s): %s",
-                    wake.route_id,
-                    wake.trigger,
-                    exc,
-                )
-        return results
+            tasks.append((wake.route_id, wake.trigger, wake.force_brief))
+
+        if not tasks:
+            return []
+
+        if len(tasks) <= 1 or self._max_concurrent_routes <= 1:
+            results: list[WakeResult] = []
+            for route_id, trigger, force_brief in tasks:
+                result = self._execute_route_wake(route_id, trigger, force_brief)
+                if result is not None:
+                    results.append(result)
+            return results
+
+        max_workers = min(self._max_concurrent_routes, len(tasks))
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="waltz-route",
+        ) as executor:
+            futures = [
+                executor.submit(self._execute_route_wake, route_id, trigger, force_brief)
+                for route_id, trigger, force_brief in tasks
+            ]
+            results = []
+            for future in futures:
+                result = future.result()
+                if result is not None:
+                    results.append(result)
+            return results
 
     async def run_scheduler_tick(self) -> list[WakeResult]:
         """Run one scheduler tick, executing all due wakes off the event loop thread."""

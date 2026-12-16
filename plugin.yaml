@@ -50,3 +50,7 @@ config_schema:
     type: str
     default: "hermes"
     description: "Executable name or path used for full-mode triage ('hermes chat')."
+  max_concurrent_routes:
+    type: int
+    default: 4
+    description: "Maximum number of routes executed concurrently per scheduler tick (1-16)."
