@@ -1344,7 +1344,7 @@ class WaltzKernel:
                 )
 
             next_retry_dt = finished_dt + timedelta(seconds=OUTBOX_INITIAL_BACKOFF_SEC)
-            exhausted = 1 >= OUTBOX_MAX_ATTEMPTS or next_retry_dt >= expires_dt
+            exhausted = OUTBOX_MAX_ATTEMPTS <= 1 or next_retry_dt >= expires_dt
             final_status = self._store.mark_outbox_retry(
                 route_id,
                 outbox_record.id,
