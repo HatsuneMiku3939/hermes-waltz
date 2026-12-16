@@ -90,6 +90,59 @@ def _wrap_untrusted_item(item: InboxItem) -> str:
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{_UNTRUSTED_CLOSE}"
 
 
+def _filter_source_scoped_rules(
+    raw_rules: Any,
+    present_sources: set[str],
+) -> list[dict[str, Any]]:
+    """Return enabled rules whose optional sources filter is empty or intersects present_sources."""
+    matched: list[dict[str, Any]] = []
+    for entry in raw_rules if isinstance(raw_rules, list) else []:
+        if not (
+            isinstance(entry, dict)
+            and entry.get("enabled", True) is True
+            and isinstance(entry.get("title"), str)
+            and entry["title"].strip()
+            and isinstance(entry.get("instruction"), str)
+            and entry["instruction"].strip()
+        ):
+            continue
+        raw_rule_sources = entry.get("sources")
+        rule_sources = (
+            [
+                src.strip().lower()
+                for src in raw_rule_sources
+                if isinstance(src, str) and src.strip()
+            ]
+            if isinstance(raw_rule_sources, list)
+            else []
+        )
+        if not rule_sources or bool(present_sources.intersection(rule_sources)):
+            matched.append(entry)
+    return matched
+
+
+def _compose_triage_context(
+    route_settings: dict[str, Any],
+    changed_items: list[InboxItem],
+) -> str:
+    """Compose common triage_instructions plus source-matched enabled triage_rules."""
+    triage_instructions = str(route_settings.get("triage_instructions", "") or "").strip()
+    present_sources = {item.source.lower() for item in changed_items if item.source}
+    matched_rules = _filter_source_scoped_rules(
+        route_settings.get("triage_rules", []),
+        present_sources,
+    )
+    sections: list[str] = []
+    if triage_instructions:
+        sections.append(f"triage_instructions: {triage_instructions}")
+    if matched_rules:
+        rule_lines = ["Source-Scoped Triage Rules:"]
+        for rule in matched_rules:
+            rule_lines.append(f"- [{rule['title'].strip()}]: {rule['instruction'].strip()}")
+        sections.append("\n".join(rule_lines))
+    return "\n".join(sections)
+
+
 def _call_filter_triage(
     filter_port: FilterPort,
     route_id: str,
@@ -724,9 +777,9 @@ class WaltzKernel:
             f"route={route.route_id} trigger={trigger} "
             f"changed_items={len(changed_items)} sources={','.join(sources)}"
         )
-        triage_instructions = str(route.settings.get("triage_instructions", "") or "").strip()
-        if triage_instructions:
-            return f"{base}\ntriage_instructions: {triage_instructions}"
+        composed = _compose_triage_context(route.settings, changed_items)
+        if composed:
+            return f"{base}\n{composed}"
         return base
 
     def _mark_triggered_reminders(
@@ -799,29 +852,7 @@ class WaltzKernel:
                 lines.append(f"Triage instructions: {triage_instructions}")
             raw_auto_actions = route.settings.get("auto_actions", [])
             present_sources = {item.source.lower() for item in changed_items if item.source}
-            enabled_auto_actions: list[dict[str, Any]] = []
-            for entry in raw_auto_actions if isinstance(raw_auto_actions, list) else []:
-                if not (
-                    isinstance(entry, dict)
-                    and entry.get("enabled", True) is True
-                    and isinstance(entry.get("title"), str)
-                    and entry["title"].strip()
-                    and isinstance(entry.get("instruction"), str)
-                    and entry["instruction"].strip()
-                ):
-                    continue
-                raw_action_sources = entry.get("sources")
-                action_sources = (
-                    [
-                        src.strip().lower()
-                        for src in raw_action_sources
-                        if isinstance(src, str) and src.strip()
-                    ]
-                    if isinstance(raw_action_sources, list)
-                    else []
-                )
-                if not action_sources or bool(present_sources.intersection(action_sources)):
-                    enabled_auto_actions.append(entry)
+            enabled_auto_actions = _filter_source_scoped_rules(raw_auto_actions, present_sources)
             if enabled_auto_actions:
                 lines.append(
                     "Pre-authorized Auto-Actions (you may execute matching actions directly "

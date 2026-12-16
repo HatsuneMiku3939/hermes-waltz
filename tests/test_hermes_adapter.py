@@ -2080,6 +2080,80 @@ class TestDbPathHelper(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_configure_persists_and_validates_triage_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:89",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                cfg_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_rules": [
+                                {
+                                    "id": "tr-gmail-vip",
+                                    "title": "VIP Gmail alerts",
+                                    "enabled": True,
+                                    "sources": [" Gmail ", "gmail"],
+                                    "instruction": "Interrupt immediately for CEO emails.",
+                                },
+                                {
+                                    "title": "Paused calendar rule",
+                                    "enabled": False,
+                                    "instruction": "Ignore optional lunches.",
+                                },
+                            ],
+                        }
+                    )
+                )
+                self.assertTrue(cfg_resp["ok"])
+                rules = cfg_resp["route"]["settings"]["triage_rules"]
+                self.assertEqual(len(rules), 2)
+                self.assertEqual(rules[0]["id"], "tr-gmail-vip")
+                self.assertTrue(rules[0]["enabled"])
+                self.assertEqual(rules[0]["sources"], ["gmail"])
+                self.assertTrue(rules[1]["id"])
+                self.assertFalse(rules[1]["enabled"])
+                self.assertEqual(rules[1]["sources"], [])
+
+                # Verify persisted to SQLite.
+                stored = runtime.store.get_route("personal")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.settings["triage_rules"], rules)
+
+                # Schema exposes triage_rules property.
+                self.assertIn(
+                    "triage_rules",
+                    ctx.tools["waltz_configure"]["schema"]["properties"],
+                )
+
+                # Invalid triage_rules rejected cleanly.
+                bad_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_rules": [{"title": "", "instruction": "Empty title"}],
+                        }
+                    )
+                )
+                self.assertFalse(bad_resp["ok"])
+                self.assertEqual(bad_resp["error"], "INVALID_ARGUMENT")
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

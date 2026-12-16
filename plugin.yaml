@@ -1,5 +1,5 @@
 name: hermes-waltz
-version: "0.8.1"
+version: "0.9.0"
 manifest_version: 1
 kind: standalone
 description: "A quiet-by-default, always-on personal assistant plugin for Hermes Agent."

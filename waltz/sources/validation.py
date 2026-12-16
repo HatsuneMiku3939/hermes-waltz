@@ -15,6 +15,9 @@ from waltz.kernel.models import (
     MAX_AUTO_ACTION_TITLE_LEN,
     MAX_AUTO_ACTIONS,
     MAX_INSTRUCTIONS_LEN,
+    MAX_TRIAGE_RULE_INSTRUCTION_LEN,
+    MAX_TRIAGE_RULE_TITLE_LEN,
+    MAX_TRIAGE_RULES,
     MAX_TRIAGE_TIMEOUT_SEC,
     MAX_WORKSPACE_DIR_LEN,
     MIN_TRIAGE_TIMEOUT_SEC,
@@ -217,82 +220,113 @@ def validate_workspace_dir(raw_workspace_dir: Any) -> str:
     return trimmed
 
 
-def validate_auto_actions(raw: Any) -> list[dict[str, Any]]:
-    """Validate per-route auto_actions list (up to MAX_AUTO_ACTIONS rules)."""
+def _validate_source_scoped_rules(
+    raw: Any,
+    *,
+    field_name: str,
+    item_label: str,
+    max_items: int,
+    max_title_len: int,
+    max_instruction_len: int,
+) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
-        raise ValueError("'auto_actions' must be a list of auto-action objects.")
-    if len(raw) > MAX_AUTO_ACTIONS:
-        raise ValueError(f"'auto_actions' must contain at most {MAX_AUTO_ACTIONS} entries.")
+        raise ValueError(f"'{field_name}' must be a list of {item_label} objects.")
+    if len(raw) > max_items:
+        raise ValueError(f"'{field_name}' must contain at most {max_items} entries.")
 
     validated: list[dict[str, Any]] = []
     for idx, entry in enumerate(raw):
         if not isinstance(entry, dict):
-            raise ValueError(f"'auto_actions[{idx}]' must be a JSON object.")
+            raise ValueError(f"'{field_name}[{idx}]' must be a JSON object.")
 
         raw_title = entry.get("title")
         if not isinstance(raw_title, str) or not raw_title.strip():
-            raise ValueError(f"'auto_actions[{idx}].title' must be a non-empty string.")
+            raise ValueError(f"'{field_name}[{idx}].title' must be a non-empty string.")
         title = raw_title.strip()
-        if len(title) > MAX_AUTO_ACTION_TITLE_LEN:
+        if len(title) > max_title_len:
             raise ValueError(
-                f"'auto_actions[{idx}].title' must be at most {MAX_AUTO_ACTION_TITLE_LEN} characters."
+                f"'{field_name}[{idx}].title' must be at most {max_title_len} characters."
             )
 
         raw_instruction = entry.get("instruction")
         if not isinstance(raw_instruction, str) or not raw_instruction.strip():
-            raise ValueError(f"'auto_actions[{idx}].instruction' must be a non-empty string.")
+            raise ValueError(f"'{field_name}[{idx}].instruction' must be a non-empty string.")
         instruction = raw_instruction.strip()
-        if len(instruction) > MAX_AUTO_ACTION_INSTRUCTION_LEN:
+        if len(instruction) > max_instruction_len:
             raise ValueError(
-                f"'auto_actions[{idx}].instruction' must be at most "
-                f"{MAX_AUTO_ACTION_INSTRUCTION_LEN} characters."
+                f"'{field_name}[{idx}].instruction' must be at most "
+                f"{max_instruction_len} characters."
             )
 
         if "enabled" in entry:
             raw_enabled = entry["enabled"]
             if not isinstance(raw_enabled, bool):
-                raise ValueError(f"'auto_actions[{idx}].enabled' must be a boolean.")
+                raise ValueError(f"'{field_name}[{idx}].enabled' must be a boolean.")
             enabled = raw_enabled
         else:
             enabled = True
 
         raw_id = entry.get("id")
         if raw_id is None:
-            action_id = uuid4().hex[:8]
+            rule_id = uuid4().hex[:8]
         elif isinstance(raw_id, str):
-            action_id = raw_id.strip() or uuid4().hex[:8]
+            rule_id = raw_id.strip() or uuid4().hex[:8]
         else:
-            raise ValueError(f"'auto_actions[{idx}].id' must be a string.")
+            raise ValueError(f"'{field_name}[{idx}].id' must be a string.")
 
         raw_sources = entry.get("sources")
-        action_sources: list[str] = []
+        rule_sources: list[str] = []
         if raw_sources is not None:
             if not isinstance(raw_sources, list):
                 raise ValueError(
-                    f"'auto_actions[{idx}].sources' must be a list of non-empty source names."
+                    f"'{field_name}[{idx}].sources' must be a list of non-empty source names."
                 )
             seen_sources: set[str] = set()
             for src_idx, src in enumerate(raw_sources):
                 if not isinstance(src, str) or not src.strip():
                     raise ValueError(
-                        f"'auto_actions[{idx}].sources[{src_idx}]' must be a non-empty string."
+                        f"'{field_name}[{idx}].sources[{src_idx}]' must be a non-empty string."
                     )
                 src_norm = src.strip().lower()
                 if src_norm not in seen_sources:
                     seen_sources.add(src_norm)
-                    action_sources.append(src_norm)
+                    rule_sources.append(src_norm)
 
         validated.append(
             {
-                "id": action_id,
+                "id": rule_id,
                 "title": title,
                 "enabled": enabled,
-                "sources": action_sources,
+                "sources": rule_sources,
                 "instruction": instruction,
             }
         )
 
     return validated
+
+
+def validate_auto_actions(raw: Any) -> list[dict[str, Any]]:
+    """Validate per-route auto_actions list (up to MAX_AUTO_ACTIONS rules)."""
+    return _validate_source_scoped_rules(
+        raw,
+        field_name="auto_actions",
+        item_label="auto-action",
+        max_items=MAX_AUTO_ACTIONS,
+        max_title_len=MAX_AUTO_ACTION_TITLE_LEN,
+        max_instruction_len=MAX_AUTO_ACTION_INSTRUCTION_LEN,
+    )
+
+
+def validate_triage_rules(raw: Any) -> list[dict[str, Any]]:
+    """Validate per-route triage_rules list (up to MAX_TRIAGE_RULES rules)."""
+    return _validate_source_scoped_rules(
+        raw,
+        field_name="triage_rules",
+        item_label="triage-rule",
+        max_items=MAX_TRIAGE_RULES,
+        max_title_len=MAX_TRIAGE_RULE_TITLE_LEN,
+        max_instruction_len=MAX_TRIAGE_RULE_INSTRUCTION_LEN,
+    )
 
 
 def validate_source_configs(
@@ -537,6 +571,7 @@ def apply_route_update(
         "triage_mode",
         "triage_timeout_sec",
         "triage_instructions",
+        "triage_rules",
         "auto_actions",
         "workspace_dir",
     ):
@@ -591,6 +626,11 @@ def apply_route_update(
         if "triage_instructions" in merged_input
         else existing_settings["triage_instructions"]
     )
+    triage_rules = (
+        validate_triage_rules(merged_input["triage_rules"])
+        if "triage_rules" in merged_input
+        else existing_settings["triage_rules"]
+    )
     auto_actions = (
         validate_auto_actions(merged_input["auto_actions"])
         if "auto_actions" in merged_input
@@ -619,6 +659,7 @@ def apply_route_update(
             "triage_mode": triage_mode,
             "triage_timeout_sec": triage_timeout_sec,
             "triage_instructions": triage_instructions,
+            "triage_rules": triage_rules,
             "auto_actions": auto_actions,
             "workspace_dir": workspace_dir,
         },
