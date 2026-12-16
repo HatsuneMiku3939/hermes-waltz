@@ -7,5 +7,7 @@ This repository separates product requirements, technical design, and execution 
 | [prd/](prd/README.md) | Product requirements, user experience, and release scope |
 | [design/](design/README.md) | System architecture, kernel contracts, interfaces, and design decisions |
 | [exec-plans/](exec-plans/README.md) | Active and completed execution plans (`active/`, `completed/`) |
+| [Hermes compatibility runbook](runbooks/hermes-compatibility.md) | Release-by-release integration tests with isolated Ollama inference |
+| [Tested Hermes Agent versions](hermes-compatibility-matrix.md) | Recorded test results and coverage by release |
 
-Additional sections (`operations/`, `runbooks/`, `prototypes/`) will be added when concrete documents exist for them.
+Additional sections (`operations/`, `prototypes/`) will be added when concrete documents exist for them.
