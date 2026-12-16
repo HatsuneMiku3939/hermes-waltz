@@ -664,9 +664,7 @@ class WaltzStore:
         related_cap = max(0, int(max_related))
         timers_cap = max(0, int(max_timers))
 
-        changed_keys: set[tuple[str, str]] = {
-            (item.source, item.item_id) for item in changed_items
-        }
+        changed_keys: set[tuple[str, str]] = {(item.source, item.item_id) for item in changed_items}
         changed_threads: set[str] = set()
         changed_participants: set[str] = set()
         for item in changed_items:
