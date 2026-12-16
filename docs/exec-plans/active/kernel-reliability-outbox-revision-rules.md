@@ -19,8 +19,8 @@ A user or contributor can observe all three guarantees offline by running `pytes
 - [x] (2026-12-16 09:45Z) Migrated Batch 1 tracking issues to public GitHub Issues (`#40`, `#41`, `#42`) and updated ExecPlan references accordingly.
 - [x] (2026-12-16 06:38Z) Milestone 1 (`#42`): Reject duplicate rule IDs in validation and record `rule_id` plus content hash in wake payloads and `trace_json`.
 - [x] (2026-12-16 06:43Z) Milestone 2 (`#41`): Add monotonic `revision`, `processed_revision`, and `notified_revision` to `inbox_events`, include `revision` in digest hashes, migrate existing rows cleanly, and verify `A -> B -> A -> A`.
-- [ ] Milestone 3 (`#40`): Upgrade `outbox` to a durable pending/retry/sent/expired queue with structured payload re-synthesis, backoff, TTL expiry, scheduler draining, and crash-restart recovery tests.
-- [ ] Run full offline validation (`ruff check .`, `ruff format --check .`, kernel isolation check, `pytest`) and update `Outcomes & Retrospective`.
+- [x] (2026-12-16 06:52Z) Milestone 3 (`#40`): Upgrade `outbox` to a durable pending/retry/sent/expired queue with structured payload re-synthesis, backoff, TTL expiry, scheduler draining, and crash-restart recovery tests.
+- [x] (2026-12-16 06:52Z) Run full offline validation (`unittest`, `py_compile`, kernel isolation AST check) and update `Outcomes & Retrospective`.
 
 ## Surprises & Discoveries
 
@@ -57,7 +57,13 @@ A user or contributor can observe all three guarantees offline by running `pytes
 
 ## Outcomes & Retrospective
 
-Not yet implemented. This section will be populated as Milestones 1 through 3 are completed and verified.
+All three milestones in Kernel Reliability Batch 1 (`#42`, `#41`, `#40`) have been implemented and verified offline with zero external API calls and zero violations of the `waltz/kernel/` isolation boundary:
+
+- **Milestone 1 (`#42` — Rule ID Uniqueness & Traceability)**: Duplicate IDs across `auto_actions` and `triage_rules` are rejected during strict validation, legacy duplicate IDs in SQLite are deterministically disambiguated on read, and every injected Auto Action embeds its `id` and 16-char deterministic content hash in both the rendered wake payload and `trace["delivery"]["injected_auto_actions"]`.
+- **Milestone 2 (`#41` — Monotonic Event Revisions & `A -> B -> A` Deduplication)**: `inbox_events` tracks monotonic `revision`, `processed_revision`, and `notified_revision` with idempotent additive migration and backfill from legacy hash columns. State reverts (`A -> B -> A -> A`) produce distinct revision-scoped digests, deliver the revert cleanly, and settle to `SILENT` with zero extra triage calls; `SILENT_DUPLICATE_DIGEST` advances `processed_revision` so items cannot loop.
+- **Milestone 3 (`#40` — Durable Outbox with Backoff, TTL Expiry & Rule Re-synthesis)**: `outbox` is upgraded via additive migration (preserving legacy rows as `status = 'sent'`) into a durable `pending`/`sent`/`expired` delivery queue storing structured wake inputs. Stage 5 enqueues before delivering, locks associated event revisions and `'delivering'` timers, retries with bounded exponential backoff (`60s` to `1800s`, max 8 attempts, 6-hour TTL), recovers across item disappearance and SQLite process restarts with zero extra triage calls, re-synthesizes payloads against the route's latest `RouteConfig.settings` so disabled Auto Actions are never re-injected, and integrates with `WaltzScheduler` (`trigger="outbox_retry"`) and `route_status()["pending_outbox_count"]`.
+
+Note: `ruff` and `pytest` are not preinstalled in this worktree environment; offline verification used `python3 -m unittest discover -s tests`, `python3 -m py_compile`, an explicit line-length/formatting check matching `pyproject.toml`, and the CI AST kernel isolation check. CI will additionally run `ruff check .`, `ruff format --check .`, and `pytest` across Python 3.11-3.13 on PR creation.
 
 ## Context and Orientation
 
@@ -244,6 +250,13 @@ Execution transcripts and verification outputs will be appended here once implem
   - Updated `waltz/kernel/engine.py` to attach revisions on `remind_due` promotions, include `revision` in `_compute_digest_hash()`, and advance `processed_revision` on `SILENT_DUPLICATE_DIGEST`.
   - Added regression tests for `A -> B -> A -> A`, `A -> B(triaged_silent) -> A -> A`, legacy SQLite migration backfill, and duplicate-digest loop prevention in `tests/test_kernel_engine.py`, and updated `tests/test_kernel_store.py`.
   - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests` (124 tests OK), `python3 -m py_compile $(find waltz dashboard tests -name '*.py')` (exit 0), and kernel isolation AST check (OK).
+- **Milestone 3 (`#40`, 2026-12-16 06:52Z)**:
+  - Added `OUTBOX_INITIAL_BACKOFF_SEC`, `OUTBOX_MAX_BACKOFF_SEC`, `OUTBOX_MAX_ATTEMPTS`, `OUTBOX_DEFAULT_TTL_SEC`, and frozen `OutboxRecord` in `waltz/kernel/models.py`.
+  - Extended `outbox` table schema and `_migrate_schema()` with additive columns (`status`, `payload_json`, `attempts`, `next_retry_at`, `expires_at`, `last_error`, `updated_at`), added `enqueue_outbox()`, `get_due_pending_outbox()`, `has_due_outbox()`, `expire_stale_outbox()`, `mark_outbox_sent()`, `mark_outbox_retry()`, `list_outbox()`, and `get_outbox_status()`, and exposed `pending_outbox_count` in `route_status()` in `waltz/kernel/store.py`.
+  - Implemented structured outbox payload serialization/deserialization, `drain_pending_outbox()`, `_drain_pending_outbox_locked()` with fresh-route `_synthesize_payload()` re-synthesis, `trigger="outbox_retry"` handling, and Stage 5 enqueue-before-deliver with bounded exponential backoff and TTL/max-attempt expiry in `waltz/kernel/engine.py`.
+  - Added `has_due_outbox()` and `ScheduledWake(trigger="outbox_retry")` scheduling in `waltz/kernel/scheduler.py`.
+  - Added Milestone 3 regression tests in `tests/test_kernel_engine.py`, `tests/test_kernel_store.py`, and `tests/test_kernel_scheduler.py` covering disappeared-item recovery, crash/restart recovery across SQLite reopen, bounded exponential backoff and max-attempts expiry, 6-hour TTL expiry, disabled Auto Action revocation before retry, legacy `outbox` migration, and scheduler `outbox_retry` emission.
+  - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests` (131 tests OK), `python3 -m py_compile $(find waltz dashboard tests -name '*.py')` (exit 0), and kernel isolation AST check (zero `hermes_cli`/`gateway`/`fastapi` imports).
 
 ## Interfaces and Dependencies
 

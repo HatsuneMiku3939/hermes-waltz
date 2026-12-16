@@ -5,13 +5,17 @@ from __future__ import annotations
 import inspect
 import json
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
+    OUTBOX_DEFAULT_TTL_SEC,
+    OUTBOX_INITIAL_BACKOFF_SEC,
+    OUTBOX_MAX_ATTEMPTS,
+    OUTBOX_MAX_BACKOFF_SEC,
     InboxItem,
     RouteConfig,
     SourceError,
@@ -172,6 +176,218 @@ def _call_filter_triage(
     return filter_port.triage(route_id, items, context_summary, **kwargs)
 
 
+def _serialize_inbox_item(item: InboxItem) -> dict[str, Any]:
+    return {
+        "source": item.source,
+        "item_id": item.item_id,
+        "kind": item.kind,
+        "snapshot_hash": item.snapshot_hash,
+        "metadata": dict(item.metadata),
+        "revision": item.revision,
+    }
+
+
+def _deserialize_inbox_item(raw: Any) -> InboxItem | None:
+    if not isinstance(raw, dict):
+        return None
+    source = raw.get("source")
+    item_id = raw.get("item_id")
+    kind = raw.get("kind")
+    snapshot_hash = raw.get("snapshot_hash")
+    if not (
+        isinstance(source, str)
+        and isinstance(item_id, str)
+        and isinstance(kind, str)
+        and isinstance(snapshot_hash, str)
+    ):
+        return None
+    raw_meta = raw.get("metadata")
+    raw_rev = raw.get("revision")
+    revision = raw_rev if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) else None
+    return InboxItem(
+        source=source,
+        item_id=item_id,
+        kind=kind,
+        snapshot_hash=snapshot_hash,
+        metadata=dict(raw_meta) if isinstance(raw_meta, dict) else {},
+        revision=revision,
+    )
+
+
+def _serialize_timer_record(timer: TimerRecord) -> dict[str, Any]:
+    return {
+        "id": timer.id,
+        "route_id": timer.route_id,
+        "kind": timer.kind,
+        "due_at": timer.due_at,
+        "title": timer.title,
+        "payload": dict(timer.payload),
+        "status": timer.status,
+        "created_at": timer.created_at,
+        "completed_at": timer.completed_at,
+    }
+
+
+def _deserialize_timer_record(raw: Any) -> TimerRecord | None:
+    if not isinstance(raw, dict):
+        return None
+    timer_id = raw.get("id")
+    route_id = raw.get("route_id")
+    kind = raw.get("kind")
+    due_at = raw.get("due_at")
+    title = raw.get("title")
+    if not (
+        isinstance(timer_id, str)
+        and isinstance(route_id, str)
+        and isinstance(kind, str)
+        and isinstance(due_at, str)
+        and isinstance(title, str)
+    ):
+        return None
+    raw_payload = raw.get("payload")
+    raw_status = raw.get("status")
+    raw_created = raw.get("created_at")
+    raw_completed = raw.get("completed_at")
+    return TimerRecord(
+        id=timer_id,
+        route_id=route_id,
+        kind=kind,
+        due_at=due_at,
+        title=title,
+        payload=dict(raw_payload) if isinstance(raw_payload, dict) else {},
+        status=raw_status if isinstance(raw_status, str) else "pending",
+        created_at=raw_created if isinstance(raw_created, str) else "",
+        completed_at=raw_completed if isinstance(raw_completed, str) else None,
+    )
+
+
+def _serialize_source_error(err: SourceError) -> dict[str, str]:
+    return {"source": err.source, "error": err.error}
+
+
+def _deserialize_source_error(raw: Any) -> SourceError | None:
+    if not isinstance(raw, dict):
+        return None
+    source = raw.get("source")
+    error = raw.get("error")
+    if not isinstance(source, str) or not isinstance(error, str):
+        return None
+    return SourceError(source=source, error=error)
+
+
+def _serialize_triage_decision(decision: TriageDecision | None) -> dict[str, Any] | None:
+    if decision is None:
+        return None
+    return {
+        "should_notify": bool(decision.should_notify),
+        "urgency": decision.urgency,
+        "reason": decision.reason,
+        "brief_hint": decision.brief_hint,
+        "selected_item_ids": list(decision.selected_item_ids),
+        "remind_before": normalize_remind_before_map(decision.remind_before),
+    }
+
+
+def _deserialize_triage_decision(raw: Any) -> TriageDecision | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_selected = raw.get("selected_item_ids")
+    selected = (
+        tuple(item_id for item_id in raw_selected if isinstance(item_id, str))
+        if isinstance(raw_selected, list)
+        else ()
+    )
+    return TriageDecision(
+        should_notify=bool(raw.get("should_notify", True)),
+        urgency=str(raw.get("urgency", "normal") or "normal"),
+        reason=str(raw.get("reason", "") or ""),
+        brief_hint=str(raw.get("brief_hint", "") or ""),
+        selected_item_ids=selected,
+        remind_before=normalize_remind_before_map(raw.get("remind_before")),
+    )
+
+
+def _serialize_triggered_reminders(
+    triggered_reminders: list[tuple[str, str, list[int]]],
+) -> list[list[Any]]:
+    return [[source, item_id, list(offsets)] for source, item_id, offsets in triggered_reminders]
+
+
+def _deserialize_triggered_reminders(raw: Any) -> list[tuple[str, str, list[int]]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[tuple[str, str, list[int]]] = []
+    for entry in raw:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            continue
+        source, item_id, offsets = entry
+        if not isinstance(source, str) or not isinstance(item_id, str):
+            continue
+        if not isinstance(offsets, list):
+            continue
+        clean_offsets = [o for o in offsets if isinstance(o, int) and not isinstance(o, bool)]
+        if clean_offsets:
+            result.append((source, item_id, clean_offsets))
+    return result
+
+
+def _build_outbox_payload_data(
+    *,
+    trigger: str,
+    started_iso: str,
+    local_date: str,
+    daily_brief_date: str | None,
+    changed_items: list[InboxItem],
+    due_timers: list[TimerRecord],
+    source_errors: list[SourceError],
+    triage_decision: TriageDecision | None,
+    triggered_reminders: list[tuple[str, str, list[int]]],
+) -> dict[str, Any]:
+    return {
+        "trigger": trigger,
+        "started_iso": started_iso,
+        "local_date": local_date,
+        "daily_brief_date": daily_brief_date,
+        "changed_items": [_serialize_inbox_item(item) for item in changed_items],
+        "due_timers": [_serialize_timer_record(timer) for timer in due_timers],
+        "source_errors": [_serialize_source_error(err) for err in source_errors],
+        "triage_decision": _serialize_triage_decision(triage_decision),
+        "triggered_reminders": _serialize_triggered_reminders(triggered_reminders),
+    }
+
+
+def _unpack_outbox_payload_data(
+    data: dict[str, Any],
+) -> tuple[
+    list[InboxItem],
+    list[TimerRecord],
+    list[SourceError],
+    TriageDecision | None,
+    list[tuple[str, str, list[int]]],
+]:
+    raw_items = data.get("changed_items")
+    changed_items = (
+        [item for raw in raw_items if (item := _deserialize_inbox_item(raw)) is not None]
+        if isinstance(raw_items, list)
+        else []
+    )
+    raw_timers = data.get("due_timers")
+    due_timers = (
+        [timer for raw in raw_timers if (timer := _deserialize_timer_record(raw)) is not None]
+        if isinstance(raw_timers, list)
+        else []
+    )
+    raw_errors = data.get("source_errors")
+    source_errors = (
+        [err for raw in raw_errors if (err := _deserialize_source_error(raw)) is not None]
+        if isinstance(raw_errors, list)
+        else []
+    )
+    triage_decision = _deserialize_triage_decision(data.get("triage_decision"))
+    triggered_reminders = _deserialize_triggered_reminders(data.get("triggered_reminders"))
+    return changed_items, due_timers, source_errors, triage_decision, triggered_reminders
+
+
 class WaltzKernel:
     """Deterministic workflow engine executing the five-stage route wake pipeline."""
 
@@ -270,6 +486,274 @@ class WaltzKernel:
         """Return durable status for route_id from SQLite."""
         return self._store.route_status(route_id)
 
+    def drain_pending_outbox(self, route_id: str) -> list[WakeResult]:
+        """Expire stale outbox rows and retry due pending deliveries under the per-route lock."""
+        lock = self._get_route_lock(route_id)
+        if not lock.acquire(blocking=False):
+            return [
+                WakeResult(
+                    route_id=route_id,
+                    trigger="outbox_retry",
+                    decision="SKIPPED_LOCKED",
+                    delivered=False,
+                )
+            ]
+        try:
+            route = self._store.get_route(route_id)
+            if route is None:
+                raise KeyError(f"Unknown route: {route_id}")
+            return self._drain_pending_outbox_locked(route, self._now_utc())
+        finally:
+            lock.release()
+
+    def _drain_pending_outbox_locked(
+        self,
+        route: RouteConfig,
+        now_dt: datetime,
+        *,
+        ignore_backoff: bool = False,
+    ) -> list[WakeResult]:
+        now_iso = format_utc_timestamp(now_dt)
+        triage_mode = str(
+            route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
+        )
+        results: list[WakeResult] = []
+
+        expired_records = self._store.expire_stale_outbox(route.route_id, now_dt, now_iso)
+        for expired in expired_records:
+            changed_items, due_timers, source_errors, triage_decision, _ = (
+                _unpack_outbox_payload_data(expired.payload_data)
+            )
+            expired_trace = {
+                "sources_polled": [],
+                "fetched_count": 0,
+                "items": [],
+                "due_timers": [
+                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
+                    for timer in due_timers
+                ],
+                "triage": {
+                    "ran": False,
+                    "mode": triage_mode,
+                    "skipped_reason": "outbox_retry",
+                    "notify": None,
+                    "urgency": None,
+                    "reason": None,
+                    "selected_item_ids": [],
+                },
+                "delivery": {
+                    "attempted": False,
+                    "delivered": False,
+                    "digest_hash": expired.digest_hash,
+                    "payload_preview": None,
+                    "injected_auto_actions": [],
+                    "outbox_id": expired.id,
+                    "outbox_status": "expired",
+                    "attempts": expired.attempts,
+                },
+            }
+            self._store.record_run(
+                route.route_id,
+                trigger="outbox_retry",
+                started_at=now_iso,
+                finished_at=now_iso,
+                changed_events=len(changed_items),
+                due_timers=len(due_timers),
+                decision="OUTBOX_EXPIRED",
+                source_errors=source_errors,
+                trace=expired_trace,
+            )
+            results.append(
+                WakeResult(
+                    route_id=route.route_id,
+                    trigger="outbox_retry",
+                    decision="OUTBOX_EXPIRED",
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    delivered=False,
+                    digest_hash=expired.digest_hash,
+                    source_errors=tuple(source_errors),
+                    triage_decision=triage_decision,
+                )
+            )
+
+        due_records = self._store.get_due_pending_outbox(
+            route.route_id,
+            now_dt,
+            ignore_backoff=ignore_backoff,
+        )
+        for record in due_records:
+            data = record.payload_data
+            orig_trigger = str(data.get("trigger") or "poll")
+            orig_started_iso = str(data.get("started_iso") or record.created_at or now_iso)
+            raw_brief_date = data.get("daily_brief_date")
+            daily_brief_date = raw_brief_date if isinstance(raw_brief_date, str) else None
+            changed_items, due_timers, source_errors, triage_decision, triggered_reminders = (
+                _unpack_outbox_payload_data(data)
+            )
+            injected_auto_actions: list[dict[str, str]] = []
+            payload, _summary = self._synthesize_payload(
+                route=route,
+                trigger=orig_trigger,
+                started_iso=orig_started_iso,
+                changed_items=changed_items,
+                due_timers=due_timers,
+                source_errors=source_errors,
+                triage_decision=triage_decision,
+                digest_hash=record.digest_hash,
+                injected_auto_actions_out=injected_auto_actions,
+            )
+            attempt_started_iso = format_utc_timestamp(self._now_utc())
+            delivered, last_error = self._deliver_with_error(route.session_key, payload)
+            attempt_finished_dt = self._now_utc()
+            attempt_finished_iso = format_utc_timestamp(attempt_finished_dt)
+            timer_ids = [timer.id for timer in due_timers]
+
+            if delivered:
+                self._store.mark_outbox_sent(
+                    route.route_id,
+                    record.id,
+                    items=changed_items,
+                    timer_ids=timer_ids,
+                    now_iso=attempt_finished_iso,
+                    daily_brief_date=daily_brief_date,
+                )
+                self._mark_triggered_reminders(route.route_id, triggered_reminders)
+                sent_trace = {
+                    "sources_polled": [],
+                    "fetched_count": 0,
+                    "items": [],
+                    "due_timers": [
+                        {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
+                        for timer in due_timers
+                    ],
+                    "triage": {
+                        "ran": False,
+                        "mode": triage_mode,
+                        "skipped_reason": "outbox_retry",
+                        "notify": None,
+                        "urgency": None,
+                        "reason": None,
+                        "selected_item_ids": [],
+                    },
+                    "delivery": {
+                        "attempted": True,
+                        "delivered": True,
+                        "digest_hash": record.digest_hash,
+                        "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
+                        "injected_auto_actions": injected_auto_actions,
+                        "outbox_id": record.id,
+                        "outbox_status": "sent",
+                        "attempts": record.attempts + 1,
+                    },
+                }
+                self._store.record_run(
+                    route.route_id,
+                    trigger="outbox_retry",
+                    started_at=attempt_started_iso,
+                    finished_at=attempt_finished_iso,
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    decision="DELIVERED",
+                    source_errors=source_errors,
+                    trace=sent_trace,
+                )
+                results.append(
+                    WakeResult(
+                        route_id=route.route_id,
+                        trigger="outbox_retry",
+                        decision="DELIVERED",
+                        changed_events=len(changed_items),
+                        due_timers=len(due_timers),
+                        delivered=True,
+                        digest_hash=record.digest_hash,
+                        source_errors=tuple(source_errors),
+                        triage_decision=triage_decision,
+                    )
+                )
+                continue
+
+            next_attempts = record.attempts + 1
+            backoff_sec = min(
+                OUTBOX_INITIAL_BACKOFF_SEC * (2**record.attempts),
+                OUTBOX_MAX_BACKOFF_SEC,
+            )
+            next_retry_dt = attempt_finished_dt + timedelta(seconds=backoff_sec)
+            expires_dt = (
+                parse_utc_timestamp(record.expires_at)
+                if isinstance(record.expires_at, str) and record.expires_at.strip()
+                else None
+            )
+            exhausted = next_attempts >= OUTBOX_MAX_ATTEMPTS or (
+                expires_dt is not None and next_retry_dt >= expires_dt
+            )
+            final_status = self._store.mark_outbox_retry(
+                route.route_id,
+                record.id,
+                next_retry_at=format_utc_timestamp(next_retry_dt),
+                last_error=last_error,
+                now_iso=attempt_finished_iso,
+                exhausted=exhausted,
+                timer_ids=timer_ids,
+            )
+            decision = "OUTBOX_EXPIRED" if final_status == "expired" else "DELIVERY_FAILED"
+            retry_trace = {
+                "sources_polled": [],
+                "fetched_count": 0,
+                "items": [],
+                "due_timers": [
+                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
+                    for timer in due_timers
+                ],
+                "triage": {
+                    "ran": False,
+                    "mode": triage_mode,
+                    "skipped_reason": "outbox_retry",
+                    "notify": None,
+                    "urgency": None,
+                    "reason": None,
+                    "selected_item_ids": [],
+                },
+                "delivery": {
+                    "attempted": True,
+                    "delivered": False,
+                    "digest_hash": record.digest_hash,
+                    "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
+                    "injected_auto_actions": injected_auto_actions,
+                    "outbox_id": record.id,
+                    "outbox_status": final_status,
+                    "attempts": next_attempts,
+                    "last_error": last_error,
+                    "next_retry_at": None if exhausted else format_utc_timestamp(next_retry_dt),
+                },
+            }
+            self._store.record_run(
+                route.route_id,
+                trigger="outbox_retry",
+                started_at=attempt_started_iso,
+                finished_at=attempt_finished_iso,
+                changed_events=len(changed_items),
+                due_timers=len(due_timers),
+                decision=decision,
+                source_errors=source_errors,
+                trace=retry_trace,
+            )
+            results.append(
+                WakeResult(
+                    route_id=route.route_id,
+                    trigger="outbox_retry",
+                    decision=decision,
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    delivered=False,
+                    digest_hash=record.digest_hash,
+                    source_errors=tuple(source_errors),
+                    triage_decision=triage_decision,
+                )
+            )
+
+        return results
+
     def _run_wake(
         self,
         route_id: str,
@@ -295,6 +779,63 @@ class WaltzKernel:
 
             started_dt = self._now_utc()
             started_iso = format_utc_timestamp(started_dt)
+
+            if not seed and trigger == "outbox_retry":
+                drained = self._drain_pending_outbox_locked(route, started_dt)
+                if drained:
+                    return drained[-1]
+                finished_iso = format_utc_timestamp(self._now_utc())
+                triage_mode = str(
+                    route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
+                )
+                self._store.record_run(
+                    route_id,
+                    trigger="outbox_retry",
+                    started_at=started_iso,
+                    finished_at=finished_iso,
+                    changed_events=0,
+                    due_timers=0,
+                    decision="SILENT",
+                    source_errors=[],
+                    trace={
+                        "sources_polled": [],
+                        "fetched_count": 0,
+                        "items": [],
+                        "due_timers": [],
+                        "triage": {
+                            "ran": False,
+                            "mode": triage_mode,
+                            "skipped_reason": "no_due_outbox",
+                            "notify": None,
+                            "urgency": None,
+                            "reason": None,
+                            "selected_item_ids": [],
+                        },
+                        "delivery": {
+                            "attempted": False,
+                            "delivered": False,
+                            "digest_hash": None,
+                            "payload_preview": None,
+                            "injected_auto_actions": [],
+                        },
+                    },
+                )
+                return WakeResult(
+                    route_id=route_id,
+                    trigger="outbox_retry",
+                    decision="SILENT",
+                    changed_events=0,
+                    due_timers=0,
+                    delivered=False,
+                )
+
+            drained_outbox: list[WakeResult] = []
+            if not seed:
+                drained_outbox = self._drain_pending_outbox_locked(
+                    route,
+                    started_dt,
+                    ignore_backoff=(trigger == "manual"),
+                )
 
             # Stage 2: Ingest & Diff (error-isolated sources)
             adapters = self._sources_by_route.get(route_id, [])
@@ -323,6 +864,14 @@ class WaltzKernel:
             triggered_reminders: list[tuple[str, str, list[int]]] = []
             remind_due_meta: dict[tuple[str, str], dict[str, Any]] = {}
             if not seed:
+                pending_reminder_offsets: dict[tuple[str, str], set[int]] = {}
+                for pending_rec in self._store.list_outbox(route_id, status="pending"):
+                    for rem_src, rem_item_id, rem_offsets in _deserialize_triggered_reminders(
+                        pending_rec.payload_data.get("triggered_reminders")
+                    ):
+                        pending_reminder_offsets.setdefault((rem_src, rem_item_id), set()).update(
+                            rem_offsets
+                        )
                 deduped_polled: dict[tuple[str, str], InboxItem] = {}
                 for item in polled_items:
                     deduped_polled[(item.source, item.item_id)] = item
@@ -338,7 +887,9 @@ class WaltzKernel:
                     if event_dt is None:
                         continue
                     minutes_until = (event_dt - started_dt).total_seconds() / 60.0
-                    reminded_set = set(reminded_offsets)
+                    reminded_set = set(reminded_offsets) | pending_reminder_offsets.get(
+                        (item_source, item_id), set()
+                    )
                     due_offsets = [
                         offset
                         for offset in remind_before
@@ -473,8 +1024,19 @@ class WaltzKernel:
                     source_errors=tuple(source_errors),
                 )
 
-            effective_force_brief = force_brief or trigger == "daily_brief"
+            local_date = started_dt.astimezone(ZoneInfo(route.timezone or "UTC")).date().isoformat()
+            just_delivered_daily_brief = (
+                trigger == "daily_brief"
+                and any(res.delivered for res in drained_outbox)
+                and (self._store.get_route_meta(route_id) or {}).get("last_daily_brief_date")
+                == local_date
+            )
+            effective_force_brief = (
+                force_brief or trigger == "daily_brief"
+            ) and not just_delivered_daily_brief
             if not changed_items and not due_timers and not effective_force_brief:
+                if drained_outbox:
+                    return drained_outbox[-1]
                 finished_iso = format_utc_timestamp(self._now_utc())
                 trace["triage"]["skipped_reason"] = "no_changes"
                 self._store.record_run(
@@ -628,7 +1190,6 @@ class WaltzKernel:
                 trace["triage"]["skipped_reason"] = "no_filter"
 
             # Stage 4: Synthesize (untrusted envelope + idempotent digest)
-            local_date = started_dt.astimezone(ZoneInfo(route.timezone or "UTC")).date().isoformat()
             digest_hash = self._compute_digest_hash(
                 route_id=route_id,
                 trigger=trigger,
@@ -642,7 +1203,10 @@ class WaltzKernel:
                 finished_iso = format_utc_timestamp(self._now_utc())
                 if changed_items:
                     self._store.mark_events_processed(route_id, changed_items)
-                if triggered_reminders:
+                if (
+                    triggered_reminders
+                    and self._store.get_outbox_status(route_id, digest_hash) != "pending"
+                ):
                     self._mark_triggered_reminders(route_id, triggered_reminders)
                 trace["delivery"]["digest_hash"] = digest_hash
                 self._store.record_run(
@@ -681,29 +1245,81 @@ class WaltzKernel:
                 injected_auto_actions_out=injected_auto_actions,
             )
 
-            # Stage 5: Emit & Commit (atomic commit only after deliver() returns True)
-            delivered = self._deliver(route.session_key, payload)
-            finished_iso = format_utc_timestamp(self._now_utc())
+            # Stage 5: Durable Outbox Enqueue -> Emit -> Commit / Schedule Retry
+            daily_brief_date = local_date if trigger == "daily_brief" else None
+            timer_ids = [timer.id for timer in due_timers]
+            payload_data = _build_outbox_payload_data(
+                trigger=trigger,
+                started_iso=started_iso,
+                local_date=local_date,
+                daily_brief_date=daily_brief_date,
+                changed_items=changed_items,
+                due_timers=due_timers,
+                source_errors=source_errors,
+                triage_decision=triage_decision,
+                triggered_reminders=triggered_reminders,
+            )
+            expires_dt = started_dt + timedelta(seconds=OUTBOX_DEFAULT_TTL_SEC)
+            outbox_record = self._store.enqueue_outbox(
+                route_id,
+                digest_hash=digest_hash,
+                summary=summary,
+                payload_data=payload_data,
+                now_iso=started_iso,
+                expires_at=format_utc_timestamp(expires_dt),
+                items=changed_items,
+                timer_ids=timer_ids,
+            )
+            if outbox_record is None:
+                finished_iso = format_utc_timestamp(self._now_utc())
+                trace["delivery"]["digest_hash"] = digest_hash
+                self._store.record_run(
+                    route_id,
+                    trigger=trigger,
+                    started_at=started_iso,
+                    finished_at=finished_iso,
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    decision="SILENT_DUPLICATE_DIGEST",
+                    source_errors=source_errors,
+                    trace=trace,
+                )
+                return WakeResult(
+                    route_id=route_id,
+                    trigger=trigger,
+                    decision="SILENT_DUPLICATE_DIGEST",
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    delivered=False,
+                    digest_hash=digest_hash,
+                    source_errors=tuple(source_errors),
+                    triage_decision=triage_decision,
+                )
+
+            delivered, last_error = self._deliver_with_error(route.session_key, payload)
+            finished_dt = self._now_utc()
+            finished_iso = format_utc_timestamp(finished_dt)
             trace["delivery"] = {
                 "attempted": True,
                 "delivered": delivered,
                 "digest_hash": digest_hash,
                 "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
                 "injected_auto_actions": injected_auto_actions,
+                "outbox_id": outbox_record.id,
             }
 
             if delivered:
-                daily_brief_date = local_date if trigger == "daily_brief" else None
-                self._store.commit_delivery(
+                self._store.mark_outbox_sent(
                     route_id,
+                    outbox_record.id,
                     items=changed_items,
-                    timer_ids=[timer.id for timer in due_timers],
-                    digest_hash=digest_hash,
-                    summary=summary,
+                    timer_ids=timer_ids,
                     now_iso=finished_iso,
                     daily_brief_date=daily_brief_date,
                 )
                 self._mark_triggered_reminders(route_id, triggered_reminders)
+                trace["delivery"]["outbox_status"] = "sent"
+                trace["delivery"]["attempts"] = 1
                 self._store.record_run(
                     route_id,
                     trigger=trigger,
@@ -727,6 +1343,24 @@ class WaltzKernel:
                     triage_decision=triage_decision,
                 )
 
+            next_retry_dt = finished_dt + timedelta(seconds=OUTBOX_INITIAL_BACKOFF_SEC)
+            exhausted = 1 >= OUTBOX_MAX_ATTEMPTS or next_retry_dt >= expires_dt
+            final_status = self._store.mark_outbox_retry(
+                route_id,
+                outbox_record.id,
+                next_retry_at=format_utc_timestamp(next_retry_dt),
+                last_error=last_error,
+                now_iso=finished_iso,
+                exhausted=exhausted,
+                timer_ids=timer_ids,
+            )
+            decision = "OUTBOX_EXPIRED" if final_status == "expired" else "DELIVERY_FAILED"
+            trace["delivery"]["outbox_status"] = final_status
+            trace["delivery"]["attempts"] = 1
+            trace["delivery"]["last_error"] = last_error
+            trace["delivery"]["next_retry_at"] = (
+                None if exhausted else format_utc_timestamp(next_retry_dt)
+            )
             self._store.record_run(
                 route_id,
                 trigger=trigger,
@@ -734,14 +1368,14 @@ class WaltzKernel:
                 finished_at=finished_iso,
                 changed_events=len(changed_items),
                 due_timers=len(due_timers),
-                decision="DELIVERY_FAILED",
+                decision=decision,
                 source_errors=source_errors,
                 trace=trace,
             )
             return WakeResult(
                 route_id=route_id,
                 trigger=trigger,
-                decision="DELIVERY_FAILED",
+                decision=decision,
                 changed_events=len(changed_items),
                 due_timers=len(due_timers),
                 delivered=False,
@@ -934,10 +1568,16 @@ class WaltzKernel:
         )
         return payload, summary
 
-    def _deliver(self, session_key: str, payload: str) -> bool:
+    def _deliver_with_error(self, session_key: str, payload: str) -> tuple[bool, str]:
         if self._delivery_adapter is None:
-            return False
+            return False, "No delivery adapter configured"
         try:
-            return bool(self._delivery_adapter.deliver(session_key, payload))
-        except Exception:
-            return False
+            ok = bool(self._delivery_adapter.deliver(session_key, payload))
+        except Exception as exc:
+            detail = " ".join(str(exc).split()).strip()[:300]
+            return False, f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        return (True, "") if ok else (False, "Delivery adapter returned False")
+
+    def _deliver(self, session_key: str, payload: str) -> bool:
+        delivered, _ = self._deliver_with_error(session_key, payload)
+        return delivered

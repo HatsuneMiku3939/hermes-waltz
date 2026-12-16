@@ -189,6 +189,10 @@ MAX_AUTO_ACTION_INSTRUCTION_LEN = 3000
 MAX_TRIAGE_RULES = 100
 MAX_TRIAGE_RULE_TITLE_LEN = 120
 MAX_TRIAGE_RULE_INSTRUCTION_LEN = 3000
+OUTBOX_INITIAL_BACKOFF_SEC = 60
+OUTBOX_MAX_BACKOFF_SEC = 1800
+OUTBOX_MAX_ATTEMPTS = 8
+OUTBOX_DEFAULT_TTL_SEC = 6 * 3600
 DEFAULT_BRIEF_INSTRUCTIONS = (
     "Summarize today's schedule in chronological order, highlight urgent unread emails "
     "and active follow-up timers, and keep the briefing concise."
@@ -468,6 +472,24 @@ class SourceError:
 
     source: str
     error: str
+
+
+@dataclass(frozen=True)
+class OutboxRecord:
+    """Durable outbox entry supporting backoff retries, TTL expiry, and rule re-synthesis."""
+
+    id: int
+    route_id: str
+    digest_hash: str
+    summary: str
+    status: str
+    payload_data: dict[str, Any] = field(default_factory=dict)
+    attempts: int = 0
+    next_retry_at: str | None = None
+    expires_at: str | None = None
+    last_error: str = ""
+    created_at: str = ""
+    updated_at: str | None = None
 
 
 @dataclass(frozen=True)

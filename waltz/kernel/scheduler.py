@@ -134,6 +134,11 @@ class WaltzScheduler:
         current = self._resolve_now(now)
         return bool(self._store.get_due_timers(route_id, current))
 
+    def has_due_outbox(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when at least one pending outbox entry is due for retry or expiry."""
+        current = self._resolve_now(now)
+        return self._store.has_due_outbox(route_id, current)
+
     def due_wakes(self, now: datetime | None = None) -> list[ScheduledWake]:
         """Return at most one prioritized ScheduledWake per registered route."""
         current = self._resolve_now(now)
@@ -154,6 +159,14 @@ class WaltzScheduler:
                     ScheduledWake(
                         route_id=route_id,
                         trigger="followup",
+                        force_brief=False,
+                    )
+                )
+            elif self.has_due_outbox(route_id, current):
+                wakes.append(
+                    ScheduledWake(
+                        route_id=route_id,
+                        trigger="outbox_retry",
                         force_brief=False,
                     )
                 )
