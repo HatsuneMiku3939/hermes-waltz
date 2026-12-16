@@ -267,6 +267,26 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "pass null to reset to default or empty string to clear)."
             ),
         },
+        "auto_actions": {
+            "type": "array",
+            "description": (
+                "List of pre-authorized post-triage Auto-Action rules (up to 20 entries: "
+                "{id?, title, enabled?, instruction}). Enabled rules are injected when Waltz "
+                "wakes the bound channel after triage so Hermes can act without asking first."
+            ),
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 120},
+                    "enabled": {"type": "boolean", "default": True},
+                    "instruction": {"type": "string", "maxLength": 3000},
+                },
+                "required": ["title", "instruction"],
+                "additionalProperties": False,
+            },
+        },
         "workspace_dir": {
             "type": ["string", "null"],
             "description": (
@@ -696,7 +716,8 @@ class WaltzPluginRuntime:
             description=(
                 "Update settings for an existing bound Waltz route (sources, poll interval, "
                 "daily brief time, timezone, per-source configs/extra_params, custom read-only "
-                "connector sources, quiet hours, triage toggle and mode, and custom instructions)."
+                "connector sources, quiet hours, triage toggle and mode, pre-authorized "
+                "auto_actions, and custom instructions)."
             ),
             emoji="⚙️",
         )

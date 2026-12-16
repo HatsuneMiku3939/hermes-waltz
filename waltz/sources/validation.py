@@ -5,11 +5,15 @@ from __future__ import annotations
 import math
 import re
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from waltz.kernel.models import (
     DEFAULT_BRIEF_INSTRUCTIONS,
     DEFAULT_TRIAGE_INSTRUCTIONS,
+    MAX_AUTO_ACTION_INSTRUCTION_LEN,
+    MAX_AUTO_ACTION_TITLE_LEN,
+    MAX_AUTO_ACTIONS,
     MAX_INSTRUCTIONS_LEN,
     MAX_TRIAGE_TIMEOUT_SEC,
     MAX_WORKSPACE_DIR_LEN,
@@ -211,6 +215,65 @@ def validate_workspace_dir(raw_workspace_dir: Any) -> str:
     if len(trimmed) > MAX_WORKSPACE_DIR_LEN:
         raise ValueError(f"'workspace_dir' must be at most {MAX_WORKSPACE_DIR_LEN} characters.")
     return trimmed
+
+
+def validate_auto_actions(raw: Any) -> list[dict[str, Any]]:
+    """Validate per-route auto_actions list (up to MAX_AUTO_ACTIONS rules)."""
+    if not isinstance(raw, list):
+        raise ValueError("'auto_actions' must be a list of auto-action objects.")
+    if len(raw) > MAX_AUTO_ACTIONS:
+        raise ValueError(f"'auto_actions' must contain at most {MAX_AUTO_ACTIONS} entries.")
+
+    validated: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f"'auto_actions[{idx}]' must be a JSON object.")
+
+        raw_title = entry.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raise ValueError(f"'auto_actions[{idx}].title' must be a non-empty string.")
+        title = raw_title.strip()
+        if len(title) > MAX_AUTO_ACTION_TITLE_LEN:
+            raise ValueError(
+                f"'auto_actions[{idx}].title' must be at most {MAX_AUTO_ACTION_TITLE_LEN} characters."
+            )
+
+        raw_instruction = entry.get("instruction")
+        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
+            raise ValueError(f"'auto_actions[{idx}].instruction' must be a non-empty string.")
+        instruction = raw_instruction.strip()
+        if len(instruction) > MAX_AUTO_ACTION_INSTRUCTION_LEN:
+            raise ValueError(
+                f"'auto_actions[{idx}].instruction' must be at most "
+                f"{MAX_AUTO_ACTION_INSTRUCTION_LEN} characters."
+            )
+
+        if "enabled" in entry:
+            raw_enabled = entry["enabled"]
+            if not isinstance(raw_enabled, bool):
+                raise ValueError(f"'auto_actions[{idx}].enabled' must be a boolean.")
+            enabled = raw_enabled
+        else:
+            enabled = True
+
+        raw_id = entry.get("id")
+        if raw_id is None:
+            action_id = uuid4().hex[:8]
+        elif isinstance(raw_id, str):
+            action_id = raw_id.strip() or uuid4().hex[:8]
+        else:
+            raise ValueError(f"'auto_actions[{idx}].id' must be a string.")
+
+        validated.append(
+            {
+                "id": action_id,
+                "title": title,
+                "enabled": enabled,
+                "instruction": instruction,
+            }
+        )
+
+    return validated
 
 
 def validate_source_configs(
@@ -455,6 +518,7 @@ def apply_route_update(
         "triage_mode",
         "triage_timeout_sec",
         "triage_instructions",
+        "auto_actions",
         "workspace_dir",
     ):
         if key in body:
@@ -508,6 +572,11 @@ def apply_route_update(
         if "triage_instructions" in merged_input
         else existing_settings["triage_instructions"]
     )
+    auto_actions = (
+        validate_auto_actions(merged_input["auto_actions"])
+        if "auto_actions" in merged_input
+        else existing_settings["auto_actions"]
+    )
     workspace_dir = (
         validate_workspace_dir(merged_input["workspace_dir"])
         if "workspace_dir" in merged_input
@@ -531,6 +600,7 @@ def apply_route_update(
             "triage_mode": triage_mode,
             "triage_timeout_sec": triage_timeout_sec,
             "triage_instructions": triage_instructions,
+            "auto_actions": auto_actions,
             "workspace_dir": workspace_dir,
         },
     )

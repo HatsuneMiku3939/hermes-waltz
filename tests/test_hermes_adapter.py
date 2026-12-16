@@ -2009,6 +2009,77 @@ class TestDbPathHelper(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_configure_persists_and_validates_auto_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:88",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                cfg_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "auto_actions": [
+                                {
+                                    "id": "aa-rsvp",
+                                    "title": "Auto-RSVP standups",
+                                    "enabled": True,
+                                    "instruction": "Accept team standups when free.",
+                                },
+                                {
+                                    "title": "Paused rule",
+                                    "enabled": False,
+                                    "instruction": "Create draft reply.",
+                                },
+                            ],
+                        }
+                    )
+                )
+                self.assertTrue(cfg_resp["ok"])
+                actions = cfg_resp["route"]["settings"]["auto_actions"]
+                self.assertEqual(len(actions), 2)
+                self.assertEqual(actions[0]["id"], "aa-rsvp")
+                self.assertTrue(actions[0]["enabled"])
+                self.assertTrue(actions[1]["id"])
+                self.assertFalse(actions[1]["enabled"])
+
+                # Verify persisted to SQLite.
+                stored = runtime.store.get_route("personal")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.settings["auto_actions"], actions)
+
+                # Schema exposes auto_actions property.
+                self.assertIn(
+                    "auto_actions",
+                    ctx.tools["waltz_configure"]["schema"]["properties"],
+                )
+
+                # Invalid auto_actions rejected cleanly.
+                bad_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "auto_actions": [{"title": "", "instruction": "Empty title"}],
+                        }
+                    )
+                )
+                self.assertFalse(bad_resp["ok"])
+                self.assertEqual(bad_resp["error"], "INVALID_ARGUMENT")
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()
