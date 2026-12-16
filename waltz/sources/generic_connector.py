@@ -14,6 +14,7 @@ from waltz.sources.connector_port import (
 )
 
 MAX_SNIPPET_LENGTH = 200
+MAX_PARTICIPANTS = 15
 _COMMON_ITEMS_KEYS: tuple[str, ...] = (
     "items",
     "results",
@@ -38,20 +39,64 @@ def _lookup_dotted(obj: Any, path: str) -> tuple[bool, Any]:
     return True, current
 
 
+def _extract_field_value(raw: dict[str, Any], field_path: str) -> tuple[bool, Any]:
+    """Extract a raw field value supporting dotted paths."""
+    if not field_path:
+        return False, None
+    if "." in field_path:
+        return _lookup_dotted(raw, field_path)
+    return (field_path in raw, raw.get(field_path))
+
+
 def _extract_field_str(raw: dict[str, Any], field_path: str) -> str:
     """Extract a scalar field (supporting dotted paths) as a string, or ''."""
-    if not field_path:
-        return ""
-    found, value = (
-        _lookup_dotted(raw, field_path)
-        if "." in field_path
-        else (field_path in raw, raw.get(field_path))
-    )
+    found, value = _extract_field_value(raw, field_path)
     if not found or value is None:
         return ""
     if isinstance(value, (dict, list)):
         return ""
     return str(value)
+
+
+def _extract_participant_label(entry: Any) -> str:
+    """Normalize a single participant string or object into a compact label."""
+    if isinstance(entry, str):
+        return entry.strip()
+    if isinstance(entry, dict):
+        for key in ("email", "name", "login", "displayName"):
+            val = entry.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+def _extract_participants(raw: dict[str, Any], field_path: str) -> list[str]:
+    """Extract up to MAX_PARTICIPANTS deduplicated participant labels from a field path."""
+    found, value = _extract_field_value(raw, field_path)
+    if not found or value is None:
+        return []
+    candidates: list[Any]
+    if isinstance(value, list):
+        candidates = value
+    elif isinstance(value, (str, dict)):
+        candidates = [value]
+    else:
+        return []
+
+    participants: list[str] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        if len(participants) >= MAX_PARTICIPANTS:
+            break
+        label = _extract_participant_label(entry)
+        if not label:
+            continue
+        key = label.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        participants.append(label)
+    return participants
 
 
 def _discover_items(payload: Any, items_path: str) -> tuple[list[Any] | None, str | None]:
@@ -98,6 +143,9 @@ class GenericConnectorSource:
         title_field: str = "title",
         timestamp_field: str = "",
         snippet_field: str = "",
+        thread_field: str = "",
+        participants_field: str = "",
+        due_field: str = "",
         clock: Clock | None = None,
     ) -> None:
         self.name = name.strip()
@@ -113,6 +161,11 @@ class GenericConnectorSource:
         )
         self._timestamp_field = timestamp_field.strip() if isinstance(timestamp_field, str) else ""
         self._snippet_field = snippet_field.strip() if isinstance(snippet_field, str) else ""
+        self._thread_field = thread_field.strip() if isinstance(thread_field, str) else ""
+        self._participants_field = (
+            participants_field.strip() if isinstance(participants_field, str) else ""
+        )
+        self._due_field = due_field.strip() if isinstance(due_field, str) else ""
         self._clock: Clock = clock if clock is not None else SystemClock()
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
@@ -197,6 +250,18 @@ class GenericConnectorSource:
                     metadata["status"] = status
                 if snippet:
                     metadata["snippet"] = snippet
+                if self._thread_field:
+                    thread_id = _extract_field_str(raw, self._thread_field).strip()
+                    if thread_id:
+                        metadata["thread_id"] = thread_id
+                if self._due_field:
+                    due_at = _extract_field_str(raw, self._due_field).strip()
+                    if due_at:
+                        metadata["due_at"] = due_at
+                if self._participants_field:
+                    participants = _extract_participants(raw, self._participants_field)
+                    if participants:
+                        metadata["participants"] = participants
 
                 inbox_items.append(
                     InboxItem(

@@ -329,6 +329,9 @@ def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
                 "title_field": str(entry.get("title_field", "title") or "title").strip() or "title",
                 "timestamp_field": str(entry.get("timestamp_field", "") or "").strip(),
                 "snippet_field": str(entry.get("snippet_field", "") or "").strip(),
+                "thread_field": str(entry.get("thread_field", "") or "").strip(),
+                "participants_field": str(entry.get("participants_field", "") or "").strip(),
+                "due_field": str(entry.get("due_field", "") or "").strip(),
             }
         )
     return normalized

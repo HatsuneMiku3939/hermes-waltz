@@ -370,6 +370,53 @@ class TestGoogleCalendarSource(unittest.TestCase):
         self.assertTrue(src_cap.last_poll_truncated)
         self.assertEqual([item.item_id for item in items_cap], ["e1", "e2", "e3"])
 
+    def test_extracts_organizer_bounded_attendees_and_participants_without_changing_hash(
+        self,
+    ) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        attendees_raw: list[Any] = [
+            {"email": "ALICE@example.com", "displayName": "Alice"},
+            {"displayName": "Bob Display"},
+        ] + [{"email": f"guest{i}@example.com"} for i in range(1, 18)]
+        raw_event = {
+            "id": "evt-meta-1",
+            "updated": "2026-12-16T08:00:00Z",
+            "status": "confirmed",
+            "summary": "Architecture Sync",
+            "location": "Room 3B",
+            "start": {"dateTime": "2026-12-16T14:00:00Z"},
+            "end": {"dateTime": "2026-12-16T15:00:00Z"},
+            "organizer": {"email": "alice@example.com", "displayName": "Alice"},
+            "attendees": attendees_raw,
+        }
+        conn = StubConnector({"response": {"successful": True, "data": {"items": [raw_event]}}})
+        src = GoogleCalendarSource(conn, clock=clock)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        expected_hash = compute_snapshot_hash(
+            {
+                "id": "evt-meta-1",
+                "updated": "2026-12-16T08:00:00Z",
+                "status": "confirmed",
+                "start": "2026-12-16T14:00:00Z",
+                "end": "2026-12-16T15:00:00Z",
+                "summary": "Architecture Sync",
+                "has_location": True,
+            }
+        )
+        self.assertEqual(item.snapshot_hash, expected_hash)
+        self.assertEqual(item.metadata["organizer"], "alice@example.com")
+        self.assertEqual(len(item.metadata["attendees"]), 15)
+        self.assertEqual(item.metadata["attendees"][0], "ALICE@example.com")
+        self.assertEqual(item.metadata["attendees"][1], "Bob Display")
+        # Organizer + 15 attendees, with case-insensitive dedup removing duplicate ALICE@example.com
+        self.assertEqual(item.metadata["participants"][0], "alice@example.com")
+        self.assertEqual(item.metadata["participants"][1], "Bob Display")
+        self.assertEqual(len(item.metadata["participants"]), 15)
+        self.assertNotIn("ALICE@example.com", item.metadata["participants"])
+
 
 class TestGmailSource(unittest.TestCase):
     def test_stable_hashing_snippet_truncation_and_unread_detection(self) -> None:
@@ -586,6 +633,56 @@ class TestGmailSource(unittest.TestCase):
         self.assertTrue(src_err.last_poll_truncated)
         self.assertEqual([item.item_id for item in items_e], ["m1"])
 
+    def test_extracts_thread_id_and_participants_without_changing_hash(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            {
+                "response": {
+                    "successful": True,
+                    "data": {
+                        "messages": [
+                            {
+                                "messageId": "msg-meta-1",
+                                "threadId": "thr-meta-1",
+                                "labelIds": ["INBOX", "UNREAD"],
+                                "messageTimestamp": "2026-12-16T08:45:00Z",
+                                "subject": "Follow-up",
+                                "sender": "Alice <alice@example.com>",
+                                "snippet": "See you at 2pm",
+                            },
+                            {
+                                "messageId": "msg-meta-2",
+                                "threadId": "thr-meta-2",
+                                "labelIds": ["INBOX"],
+                                "messageTimestamp": "2026-12-16T08:50:00Z",
+                                "subject": "System notice",
+                                "sender": "",
+                                "snippet": "Automated",
+                            },
+                        ]
+                    },
+                }
+            }
+        )
+        src = GmailSource(conn, clock=clock)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 2)
+
+        expected_hash = compute_snapshot_hash(
+            {
+                "id": "msg-meta-1",
+                "threadId": "thr-meta-1",
+                "labels": ["INBOX", "UNREAD"],
+                "timestamp": "2026-12-16T08:45:00Z",
+            }
+        )
+        self.assertEqual(items[0].snapshot_hash, expected_hash)
+        self.assertEqual(items[0].metadata["thread_id"], "thr-meta-1")
+        self.assertEqual(items[0].metadata["participants"], ["Alice <alice@example.com>"])
+        self.assertEqual(items[1].metadata["thread_id"], "thr-meta-2")
+        self.assertEqual(items[1].metadata["participants"], [])
+
 
 class TestOpenMeteoWeatherSource(unittest.TestCase):
     def test_condition_bucketing_suppresses_jitter_and_detects_precipitation(self) -> None:
@@ -756,6 +853,70 @@ class TestGenericConnectorSource(unittest.TestCase):
         self.assertIsNotNone(err)
         assert err is not None
         self.assertIn("RuntimeError", err)
+
+    def test_extracts_optional_thread_participants_and_due_fields(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            {
+                "response": {
+                    "data": {
+                        "issues": [
+                            {
+                                "id": "LIN-10",
+                                "title": "Ship milestone 2",
+                                "updatedAt": "2026-12-16T08:30:00Z",
+                                "meta": {
+                                    "thread": "proj-alpha",
+                                    "due": "2026-12-16T15:00:00Z",
+                                },
+                                "people": [
+                                    {"email": "alice@example.com"},
+                                    {"login": "bob-dev"},
+                                    {"name": "Carol"},
+                                    {"displayName": "Dave"},
+                                    "ALICE@example.com",
+                                ]
+                                + [f"user{i}@example.com" for i in range(1, 18)],
+                            },
+                            {
+                                "id": "LIN-11",
+                                "title": "Single assignee string",
+                                "updatedAt": "2026-12-16T08:35:00Z",
+                                "meta": {"thread": "proj-beta"},
+                                "people": "erin@example.com",
+                            },
+                        ]
+                    }
+                }
+            }
+        )
+        registry = SourceRegistry()
+        src = registry.build(
+            {
+                "type": "connector",
+                "name": "linear-tasks",
+                "tool": "connectors__linear__LIST_ISSUES",
+                "items_path": "data.issues",
+                "thread_field": "meta.thread",
+                "participants_field": "people",
+                "due_field": "meta.due",
+            },
+            connector=conn,
+            clock=clock,
+        )
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].metadata["thread_id"], "proj-alpha")
+        self.assertEqual(items[0].metadata["due_at"], "2026-12-16T15:00:00Z")
+        self.assertEqual(len(items[0].metadata["participants"]), 15)
+        self.assertEqual(
+            items[0].metadata["participants"][:4],
+            ["alice@example.com", "bob-dev", "Carol", "Dave"],
+        )
+        self.assertEqual(items[1].metadata["thread_id"], "proj-beta")
+        self.assertNotIn("due_at", items[1].metadata)
+        self.assertEqual(items[1].metadata["participants"], ["erin@example.com"])
 
 
 class TestSourceRegistry(unittest.TestCase):

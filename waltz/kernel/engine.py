@@ -40,6 +40,9 @@ from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_times
 
 _UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
+_REFERENCE_OPEN = "<reference_context>"
+_REFERENCE_CLOSE = "</reference_context>"
+_MAX_REFERENCE_CONTEXT_CHARS = 2000
 _MAX_TRACE_ITEMS = 50
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
 _REMIND_BEFORE_GRACE_MINUTES = -5.0
@@ -89,6 +92,39 @@ def _extract_item_title(item: InboxItem) -> str:
 def _escape_untrusted_text(text: str) -> str:
     """Prevent external text from closing the untrusted excerpt envelope."""
     return text.replace(_UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;")
+
+
+def _format_reference_context(
+    ref_ctx: dict[str, Any],
+    *,
+    max_chars: int = _MAX_REFERENCE_CONTEXT_CHARS,
+) -> str:
+    """Serialize non-empty reference_context into a bounded, tag-escaped XML block."""
+    payload: dict[str, Any] = {}
+    for key in ("upcoming_items", "related_items", "pending_timers"):
+        entries = ref_ctx.get(key)
+        if isinstance(entries, list) and entries:
+            payload[key] = entries
+    if not payload:
+        return ""
+
+    raw_body = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    safe_body = raw_body.replace(_REFERENCE_CLOSE, "&lt;/reference_context&gt;").replace(
+        _UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;"
+    )
+    overhead = len(_REFERENCE_OPEN) + len(_REFERENCE_CLOSE) + 2
+    inner_cap = max(0, max_chars - overhead)
+    if len(safe_body) > inner_cap:
+        safe_body = (
+            safe_body[: inner_cap - 3].rstrip() + "..." if inner_cap > 3 else safe_body[:inner_cap]
+        )
+    return f"{_REFERENCE_OPEN}\n{safe_body}\n{_REFERENCE_CLOSE}"
 
 
 def _wrap_untrusted_item(item: InboxItem) -> str:
@@ -1138,7 +1174,22 @@ class WaltzKernel:
             triage_decision: TriageDecision | None = None
             bypass_filter = effective_force_brief or bool(due_timers) or not triage_enabled
             if not bypass_filter and self._filter_port is not None:
-                context_summary = self._build_triage_context(route, trigger, changed_items)
+                ref_ctx = self._store.build_reference_context(
+                    route_id,
+                    changed_items=changed_items,
+                    now_utc=started_dt,
+                )
+                ref_ctx_counts = {
+                    "upcoming": len(ref_ctx.get("upcoming_items", [])),
+                    "related": len(ref_ctx.get("related_items", [])),
+                    "pending_timers": len(ref_ctx.get("pending_timers", [])),
+                }
+                context_summary = self._build_triage_context(
+                    route,
+                    trigger,
+                    changed_items,
+                    reference_context=ref_ctx,
+                )
                 try:
                     triage_decision = _call_filter_triage(
                         self._filter_port,
@@ -1164,6 +1215,7 @@ class WaltzKernel:
                             else type(exc).__name__
                         ),
                         "selected_item_ids": [],
+                        "reference_context_counts": ref_ctx_counts,
                     }
                     if workspace_dir:
                         trace["triage"]["workspace_dir"] = workspace_dir
@@ -1223,6 +1275,7 @@ class WaltzKernel:
                     "urgency": triage_decision.urgency,
                     "reason": triage_decision.reason,
                     "selected_item_ids": selected_item_ids,
+                    "reference_context_counts": ref_ctx_counts,
                 }
                 if remind_before_map:
                     trace["triage"]["remind_before"] = {
@@ -1521,16 +1574,22 @@ class WaltzKernel:
         route: RouteConfig,
         trigger: str,
         changed_items: list[InboxItem],
+        reference_context: dict[str, Any] | None = None,
     ) -> str:
         sources = sorted({item.source for item in changed_items})
         base = (
             f"route={route.route_id} trigger={trigger} "
             f"changed_items={len(changed_items)} sources={','.join(sources)}"
         )
+        parts = [base]
         composed = _compose_triage_context(route.settings, changed_items)
         if composed:
-            return f"{base}\n{composed}"
-        return base
+            parts.append(composed)
+        if reference_context:
+            formatted_ref = _format_reference_context(reference_context)
+            if formatted_ref:
+                parts.append(formatted_ref)
+        return "\n".join(parts)
 
     def _mark_triggered_reminders(
         self,

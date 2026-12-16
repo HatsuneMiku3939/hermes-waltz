@@ -2503,6 +2503,201 @@ class TestWaltzKernel(unittest.TestCase):
             )
             self.assertEqual(states_after_rec["googlecalendar"]["last_error"], "")
 
+    def test_cross_source_reference_context_passed_to_triage_and_strictly_separated(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        upcoming_meeting = InboxItem(
+            source="googlecalendar",
+            item_id="evt-sync-1",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-sync-1", "status": "confirmed"}),
+            metadata={
+                "summary": "Design Review with Alice",
+                "start": "2026-12-16T11:00:00Z",
+                "end": "2026-12-16T12:00:00Z",
+                "organizer": "alice@example.com",
+                "attendees": ["alice@example.com", "me@example.com"],
+                "participants": ["alice@example.com", "me@example.com"],
+            },
+        )
+        removed_meeting = InboxItem(
+            source="googlecalendar",
+            item_id="evt-removed-1",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-removed-1", "status": "removed"}),
+            metadata={
+                "summary": "Cancelled Lunch",
+                "start": "2026-12-16T12:30:00Z",
+                "status": "removed",
+                "participants": ["alice@example.com"],
+            },
+        )
+        prior_thread_mail = InboxItem(
+            source="gmail",
+            item_id="msg-old-1",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash({"id": "msg-old-1", "threadId": "thr-42"}),
+            metadata={
+                "subject": "Design doc draft",
+                "sender": "Alice <alice@example.com>",
+                "thread_id": "thr-42",
+                "participants": ["Alice <alice@example.com>"],
+                "timestamp": "2026-12-16T08:00:00Z",
+                "snippet": "Here is the draft before our review.",
+            },
+        )
+        gmail = FakeSource("gmail", [prior_thread_mail])
+        cal = FakeSource("googlecalendar", [upcoming_meeting, removed_meeting], lookahead_hours=24)
+        flt = FakeFilter(
+            TriageDecision(should_notify=True, urgency="high", reason="related to upcoming meeting")
+        )
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail, cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                ),
+                seed=True,
+            )
+            kernel.add_followup(
+                "personal",
+                "Send slides to Alice",
+                "2026-12-16T10:30:00+00:00",
+            )
+
+            # 1. Unchanged poll -> SILENT with 0 LLM calls.
+            clock.advance(minutes=10)
+            r_quiet = kernel.wake_route("personal")
+            self.assertEqual(r_quiet.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 0)
+
+            # 2. New email from Alice on same thread -> triage gets ONLY new email in changed_items,
+            #    and receives unchanged upcoming meeting + prior thread mail + timer in
+            #    <reference_context>.
+            clock.advance(minutes=10)
+            new_mail = InboxItem(
+                source="gmail",
+                item_id="msg-new-2",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "msg-new-2", "threadId": "thr-42"}),
+                metadata={
+                    "subject": "Running 15m late",
+                    "sender": "Alice <alice@example.com>",
+                    "thread_id": "thr-42",
+                    "participants": ["Alice <alice@example.com>"],
+                    "timestamp": "2026-12-16T09:19:00Z",
+                    "snippet": "Can we push the review by 15 minutes?",
+                },
+            )
+            gmail.items = [prior_thread_mail, new_mail]
+            r_wake = kernel.wake_route("personal")
+            self.assertEqual(r_wake.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 1)
+
+            _route_id, triaged_items, context_summary = flt.calls[0]
+            self.assertEqual([item.item_id for item in triaged_items], ["msg-new-2"])
+            self.assertIn("<reference_context>", context_summary)
+            self.assertIn("</reference_context>", context_summary)
+            self.assertIn("Design Review with Alice", context_summary)
+            self.assertIn("Design doc draft", context_summary)
+            self.assertIn("Send slides to Alice", context_summary)
+            self.assertNotIn("Cancelled Lunch", context_summary)
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(
+                detail["trace"]["triage"]["reference_context_counts"],
+                {"upcoming": 1, "related": 1, "pending_timers": 1},
+            )
+
+    def test_custom_source_metadata_participates_in_reference_context_without_hardcoding(
+        self,
+    ) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        due_task = InboxItem(
+            source="linear-tasks",
+            item_id="LIN-100",
+            kind="connector_item",
+            snapshot_hash=compute_snapshot_hash({"id": "LIN-100", "status": "open"}),
+            metadata={
+                "title": "Release cut deadline",
+                "due_at": "2026-12-16T14:00:00Z",
+                "participants": ["bob@acme.io"],
+            },
+        )
+        related_ticket = InboxItem(
+            source="linear-tasks",
+            item_id="LIN-101",
+            kind="connector_item",
+            snapshot_hash=compute_snapshot_hash({"id": "LIN-101", "status": "open"}),
+            metadata={
+                "title": "Auth refactor thread",
+                "thread_id": "epic-auth",
+                "participants": ["bob@acme.io"],
+            },
+        )
+        linear_src = FakeSource("linear-tasks", [due_task, related_ticket])
+        github_src = FakeSource("github-prs", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="pr review"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [linear_src, github_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                ),
+                seed=True,
+            )
+
+            clock.advance(minutes=15)
+            github_src.items = [
+                InboxItem(
+                    source="github-prs",
+                    item_id="PR-55",
+                    kind="connector_item",
+                    snapshot_hash=compute_snapshot_hash({"id": "PR-55", "status": "open"}),
+                    metadata={
+                        "title": "Fix auth token refresh",
+                        "thread_id": "epic-auth",
+                        "participants": ["Bob <bob@acme.io>"],
+                    },
+                )
+            ]
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 1)
+            _route_id, triaged_items, context_summary = flt.calls[0]
+            self.assertEqual([item.item_id for item in triaged_items], ["PR-55"])
+            self.assertIn("<reference_context>", context_summary)
+            self.assertIn("Release cut deadline", context_summary)
+            self.assertIn("Auth refactor thread", context_summary)
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(
+                detail["trace"]["triage"]["reference_context_counts"],
+                {"upcoming": 1, "related": 1, "pending_timers": 0},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

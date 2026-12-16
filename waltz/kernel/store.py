@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -123,12 +124,97 @@ CREATE TABLE IF NOT EXISTS source_state (
 """
 
 
+_ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
+
+
 def parse_utc_timestamp(value: str) -> datetime:
     """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _parse_aware_utc_timestamp(value: Any) -> datetime | None:
+    """Parse a timezone-aware ISO-8601 timestamp string into UTC, or None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or ("T" not in text and " " not in text):
+        return None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(UTC)
+
+
+def _normalize_participant_token(raw: Any) -> str:
+    """Normalize a participant string to a lowercase email or identifier token."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    match = _ANGLE_EMAIL_RE.search(cleaned)
+    if match:
+        return match.group(1).strip().lower()
+    return cleaned.lower()
+
+
+def _extract_participant_tokens(metadata: dict[str, Any]) -> set[str]:
+    """Extract normalized participant tokens from item metadata."""
+    tokens: set[str] = set()
+    raw_participants = metadata.get("participants")
+    if isinstance(raw_participants, list):
+        for entry in raw_participants:
+            token = _normalize_participant_token(entry)
+            if token:
+                tokens.add(token)
+    for key in ("sender", "organizer"):
+        token = _normalize_participant_token(metadata.get(key))
+        if token:
+            tokens.add(token)
+    return tokens
+
+
+def _compact_reference_item(
+    source: str,
+    item_id: str,
+    kind: str,
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a compact read-only reference dictionary for an inbox_events row."""
+    title = ""
+    for key in ("title", "subject", "summary", "label"):
+        val = metadata.get(key)
+        if isinstance(val, str) and val.strip():
+            title = val.strip()[:160]
+            break
+    if not title:
+        title = item_id[:160]
+
+    compact: dict[str, Any] = {
+        "source": source,
+        "item_id": item_id,
+        "kind": kind,
+        "title": title,
+    }
+    for key in ("start", "due_at", "timestamp", "thread_id"):
+        val = metadata.get(key)
+        if isinstance(val, str) and val.strip():
+            compact[key] = val.strip()
+    raw_participants = metadata.get("participants")
+    if isinstance(raw_participants, list):
+        participants = [str(p).strip() for p in raw_participants[:15] if str(p).strip()]
+        if participants:
+            compact["participants"] = participants
+    raw_snippet = metadata.get("snippet")
+    if isinstance(raw_snippet, str) and raw_snippet.strip():
+        compact["snippet"] = raw_snippet.strip()[:160]
+    return compact
 
 
 def format_utc_timestamp(dt: datetime) -> str:
@@ -558,6 +644,134 @@ class WaltzStore:
                     )
                 )
         return items
+
+    def build_reference_context(
+        self,
+        route_id: str,
+        *,
+        changed_items: list[InboxItem],
+        now_utc: datetime,
+        lookahead_hours: int = 12,
+        max_upcoming: int = 10,
+        max_related: int = 5,
+        max_timers: int = 5,
+    ) -> dict[str, Any]:
+        """Query local SQLite for read-only cross-source context related to changed_items."""
+        now_dt = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+        window_start = now_dt - timedelta(minutes=30)
+        window_end = now_dt + timedelta(hours=max(1, int(lookahead_hours)))
+        upcoming_cap = max(0, int(max_upcoming))
+        related_cap = max(0, int(max_related))
+        timers_cap = max(0, int(max_timers))
+
+        changed_keys: set[tuple[str, str]] = {(item.source, item.item_id) for item in changed_items}
+        changed_threads: set[str] = set()
+        changed_participants: set[str] = set()
+        for item in changed_items:
+            meta = item.metadata or {}
+            raw_tid = meta.get("thread_id")
+            if isinstance(raw_tid, str) and raw_tid.strip():
+                changed_threads.add(raw_tid.strip())
+            changed_participants.update(_extract_participant_tokens(meta))
+
+        with self._lock:
+            event_rows = self._conn.execute(
+                """
+                SELECT source, item_id, kind, metadata_json, last_seen_at
+                FROM inbox_events
+                WHERE route_id = ?
+                ORDER BY last_seen_at DESC
+                """,
+                (route_id,),
+            ).fetchall()
+            timer_rows = (
+                self._conn.execute(
+                    """
+                    SELECT id, kind, due_at, title
+                    FROM timers
+                    WHERE route_id = ? AND status = 'pending'
+                    ORDER BY due_at ASC
+                    LIMIT ?
+                    """,
+                    (route_id, timers_cap),
+                ).fetchall()
+                if timers_cap > 0
+                else []
+            )
+
+        parsed_rows: list[tuple[str, str, str, dict[str, Any]]] = []
+        upcoming_candidates: list[tuple[datetime, str, str, dict[str, Any]]] = []
+
+        for row in event_rows:
+            source = str(row["source"])
+            item_id = str(row["item_id"])
+            if (source, item_id) in changed_keys:
+                continue
+            try:
+                metadata = json.loads(row["metadata_json"])
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            if metadata.get("status") == "removed":
+                continue
+
+            kind = str(row["kind"])
+            parsed_rows.append((source, item_id, kind, metadata))
+
+            event_dt = _parse_aware_utc_timestamp(metadata.get("start"))
+            if event_dt is None:
+                event_dt = _parse_aware_utc_timestamp(metadata.get("due_at"))
+            if event_dt is not None and window_start <= event_dt <= window_end:
+                upcoming_candidates.append(
+                    (
+                        event_dt,
+                        source,
+                        item_id,
+                        _compact_reference_item(source, item_id, kind, metadata),
+                    )
+                )
+
+        upcoming_candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        upcoming_selected = upcoming_candidates[:upcoming_cap]
+        upcoming_items = [entry[3] for entry in upcoming_selected]
+        upcoming_keys = {(entry[1], entry[2]) for entry in upcoming_selected}
+
+        related_items: list[dict[str, Any]] = []
+        if related_cap > 0 and (changed_threads or changed_participants):
+            for source, item_id, kind, metadata in parsed_rows:
+                if (source, item_id) in upcoming_keys:
+                    continue
+                raw_tid = metadata.get("thread_id")
+                tid_match = (
+                    isinstance(raw_tid, str)
+                    and bool(raw_tid.strip())
+                    and raw_tid.strip() in changed_threads
+                )
+                participant_match = bool(
+                    changed_participants
+                    and _extract_participant_tokens(metadata).intersection(changed_participants)
+                )
+                if tid_match or participant_match:
+                    related_items.append(_compact_reference_item(source, item_id, kind, metadata))
+                    if len(related_items) >= related_cap:
+                        break
+
+        pending_timers = [
+            {
+                "id": str(row["id"]),
+                "kind": str(row["kind"]),
+                "due_at": str(row["due_at"]),
+                "title": str(row["title"])[:160],
+            }
+            for row in timer_rows
+        ]
+
+        return {
+            "upcoming_items": upcoming_items,
+            "related_items": related_items,
+            "pending_timers": pending_timers,
+        }
 
     def upsert_and_diff_events(
         self,
