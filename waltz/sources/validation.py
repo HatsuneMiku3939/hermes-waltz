@@ -235,6 +235,7 @@ def _validate_source_scoped_rules(
         raise ValueError(f"'{field_name}' must contain at most {max_items} entries.")
 
     validated: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise ValueError(f"'{field_name}[{idx}]' must be a JSON object.")
@@ -269,10 +270,21 @@ def _validate_source_scoped_rules(
         raw_id = entry.get("id")
         if raw_id is None:
             rule_id = uuid4().hex[:8]
+            while rule_id in seen_ids:
+                rule_id = uuid4().hex[:8]
         elif isinstance(raw_id, str):
-            rule_id = raw_id.strip() or uuid4().hex[:8]
+            stripped_id = raw_id.strip()
+            if stripped_id:
+                if stripped_id in seen_ids:
+                    raise ValueError(f"Duplicate '{field_name}' id: {stripped_id!r}.")
+                rule_id = stripped_id
+            else:
+                rule_id = uuid4().hex[:8]
+                while rule_id in seen_ids:
+                    rule_id = uuid4().hex[:8]
         else:
             raise ValueError(f"'{field_name}[{idx}].id' must be a string.")
+        seen_ids.add(rule_id)
 
         raw_sources = entry.get("sources")
         rule_sources: list[str] = []

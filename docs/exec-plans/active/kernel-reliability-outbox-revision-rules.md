@@ -17,7 +17,7 @@ A user or contributor can observe all three guarantees offline by running `pytes
 - [x] (2026-12-16 09:00Z) Completed code-backed triage of the improvement briefing and scoped Batch 1 (`#40`, `#41`, `#42`).
 - [x] (2026-12-16 09:30Z) Authored initial self-contained ExecPlan at `docs/exec-plans/active/kernel-reliability-outbox-revision-rules.md` and linked it in `docs/exec-plans/active/README.md`.
 - [x] (2026-12-16 09:45Z) Migrated Batch 1 tracking issues to public GitHub Issues (`#40`, `#41`, `#42`) and updated ExecPlan references accordingly.
-- [ ] Milestone 1 (`#42`): Reject duplicate rule IDs in validation and record `rule_id` plus content hash in wake payloads and `trace_json`.
+- [x] (2026-12-16 06:38Z) Milestone 1 (`#42`): Reject duplicate rule IDs in validation and record `rule_id` plus content hash in wake payloads and `trace_json`.
 - [ ] Milestone 2 (`#41`): Add monotonic `revision`, `processed_revision`, and `notified_revision` to `inbox_events`, include `revision` in digest hashes, migrate existing rows cleanly, and verify `A -> B -> A -> A`.
 - [ ] Milestone 3 (`#40`): Upgrade `outbox` to a durable pending/retry/sent/expired queue with structured payload re-synthesis, backoff, TTL expiry, scheduler draining, and crash-restart recovery tests.
 - [ ] Run full offline validation (`ruff check .`, `ruff format --check .`, kernel isolation check, `pytest`) and update `Outcomes & Retrospective`.
@@ -232,6 +232,12 @@ Planned file touch list:
     tests/test_dashboard_api.py
 
 Execution transcripts and verification outputs will be appended here once implementation begins.
+
+- **Milestone 1 (`#42`, 2026-12-16 06:38Z)**:
+  - Implemented `compute_rule_content_hash()` and deterministic legacy duplicate ID disambiguation in `waltz/kernel/models.py`.
+  - Enforced unique `id` validation and collision-free auto-ID generation for `auto_actions` and `triage_rules` in `waltz/sources/validation.py`.
+  - Embedded `id` and `hash` in injected Auto-Action lines and recorded `trace["delivery"]["injected_auto_actions"]` in `waltz/kernel/engine.py`.
+  - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests -v` (120 tests OK) and `python3 -m py_compile $(find waltz dashboard tests -name '*.py')` (exit 0).
 
 ## Interfaces and Dependencies
 

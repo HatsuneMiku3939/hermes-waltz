@@ -15,6 +15,7 @@ from waltz.kernel.models import (
     SourceError,
 )
 from waltz.kernel.store import WaltzStore
+from waltz.sources.validation import validate_auto_actions, validate_triage_rules
 
 try:
     from fastapi import FastAPI
@@ -201,6 +202,27 @@ class TestWaltzDashboardService(unittest.TestCase):
 
         with self.assertRaises(LookupError):
             self.service.update_route("missing-route", {"poll_interval_sec": 60})
+
+    def test_duplicate_rule_ids_rejected(self) -> None:
+        _seed_sample_db(self.db_path)
+
+        dup_auto = [
+            {"id": "dup-1", "title": "Rule A", "instruction": "Do A."},
+            {"id": " dup-1 ", "title": "Rule B", "instruction": "Do B."},
+        ]
+        with self.assertRaisesRegex(ValueError, "Duplicate 'auto_actions' id: 'dup-1'"):
+            validate_auto_actions(dup_auto)
+        with self.assertRaisesRegex(ValueError, "Duplicate 'auto_actions' id: 'dup-1'"):
+            self.service.update_route("personal", {"auto_actions": dup_auto})
+
+        dup_triage = [
+            {"id": "tr-dup", "title": "Triage A", "instruction": "Check A."},
+            {"id": "tr-dup", "title": "Triage B", "instruction": "Check B."},
+        ]
+        with self.assertRaisesRegex(ValueError, "Duplicate 'triage_rules' id: 'tr-dup'"):
+            validate_triage_rules(dup_triage)
+        with self.assertRaisesRegex(ValueError, "Duplicate 'triage_rules' id: 'tr-dup'"):
+            self.service.update_route("personal", {"triage_rules": dup_triage})
 
     def test_create_and_cancel_timer(self) -> None:
         _seed_sample_db(self.db_path)
@@ -742,6 +764,12 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": "gmail"}]},
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": ["  "]}]},
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": [123]}]},
+            {
+                "auto_actions": [
+                    {"id": "dup-1", "title": "Rule A", "instruction": "Do A."},
+                    {"id": "dup-1", "title": "Rule B", "instruction": "Do B."},
+                ]
+            },
             {"auto_actions": too_many},
         ]
         for payload in bad_payloads:
@@ -813,6 +841,12 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": "gmail"}]},
             {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": ["  "]}]},
             {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": [123]}]},
+            {
+                "triage_rules": [
+                    {"id": "dup-1", "title": "Rule A", "instruction": "Check A."},
+                    {"id": " dup-1 ", "title": "Rule B", "instruction": "Check B."},
+                ]
+            },
             {"triage_rules": too_many},
         ]
         for payload in bad_payloads:
