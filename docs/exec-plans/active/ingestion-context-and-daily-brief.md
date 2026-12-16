@@ -17,8 +17,9 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 - [x] (2026-12-16 10:30Z) Migrated Batch 2 tracking issues to public GitHub Issues (`#48`, `#49`, `#50`) and authored this ExecPlan with Milestones 1 through 4.
 - [x] (2026-12-16 07:55Z) Milestone 1 (`#48`): Bounded pagination in Gmail/Google Calendar sources, vanished future calendar event detection, and per-source SQLite state (`source_state`) tracking.
 - [x] (2026-12-16 08:05Z) Milestone 2 (`#49`): Source-agnostic optional metadata contract (`start`/`due_at`, `thread_id`, `participants`), built-in and `GenericConnectorSource` metadata enrichment, local SQLite context lookup, and `<reference_context>` prompt separation in Light/Full triage.
-- [x] (2026-12-16 08:25Z) Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded (implemented and offline-verified; pending PR/CI/merge).
-- [ ] Milestone 4 (`v0.11.0` release): Bump version to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.11.0]` release notes to `CHANGELOG.md`.
+- [x] (2026-12-16 08:25Z) Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded (merged in PR `#54` with 151 tests and 6 CI checks passing).
+- [x] (2026-12-16 08:37Z) Milestone 4 (`v0.11.0` release — offline implementation): Bumped version to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and added `[0.11.0]` release notes to `CHANGELOG.md` covering `#48`, `#49`, `#50`, and their limitations; verified offline with 151 tests and Ruff checks.
+- [ ] Milestone 4 (`v0.11.0` release — CI & merge gate): Pass hosted CI on the release PR, merge to `master`, and complete any downstream tag/release/deployment steps outside this worktree.
 
 ## Surprises & Discoveries
 
@@ -47,7 +48,9 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 
 ## Outcomes & Retrospective
 
-Not yet implemented. This section will be populated as Milestones 1 through 4 are completed and verified.
+Milestones 1 through 3 are merged into `master` (`#52` for `#48`, `#53` for `#49`, and `#54` for `#50` with 151 tests and 6 CI checks passing). Milestone 4 (`v0.11.0` version bump across `plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, and `[0.11.0]` entry in `CHANGELOG.md`) is implemented and offline-verified in the release worktree.
+
+Remaining gates before completion: hosted CI verification on the Milestone 4 PR, merge to `master`, plan archival to `docs/exec-plans/completed/` after merge, and any GitHub tag/release or runtime deployment actions.
 
 ## Context and Orientation
 
@@ -242,6 +245,12 @@ Milestone 3 (`#50`) offline verification notes (2026-12-16):
 - Preserved provider `status` in `waltz/sources/googlecalendar.py` metadata without altering `stable_fields` or `snapshot_hash`, and updated `waltz/kernel/store.py` (`list_active_future_items`, `build_reference_context`) to exclude `cancelled`/`canceled` alongside `removed` and support optional `sources` scoping.
 - Added `WaltzKernel._build_daily_brief_context()`, unified brief-mode handling (`is_brief = effective_force_brief`) across `daily_brief` and `force_brief=True`, persisted `is_brief` and `brief_context` (with original `snapshot_at`) in Durable Outbox payloads, handled date-only (`YYYY-MM-DD`) all-day calendar events in the route's timezone (preserving original ISO dates and leaving reminder parsing unchanged), distinguished configured-but-unpolled sources as `not_polled` and partial-error sources as fresh observations with degraded coverage and no duplicate cached entries, rendered `coverage_notes`, `source_health`, `upcoming_events`, `active_inbox_items`, and `pending_timers` as bounded structured JSON inside `<untrusted_external_excerpt>` markers (with no raw source identifiers, provider errors, or timer titles outside markers), prevented recycling out-of-window calendar events into `active_inbox_items`, limited cached fallback strictly to failed sources (marked stale/last-known), and recorded `brief_context_counts` in `trace["delivery"]`.
 - Offline verification: `pytest -ra` (151 passed), `ruff check .` (all checks passed), `ruff format --check .` (50 files already formatted), `py_compile`, and kernel isolation AST check (CI/merge/live deployment not yet run).
+
+Milestone 4 (`v0.11.0` release) offline verification notes (2026-12-16):
+
+- Bumped `version` from `0.10.0` to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`; confirmed no other runtime version fields (`__version__` or `0.10.0` in `waltz/`, `dashboard/`, or `tests/`) exist.
+- Added dated `## [0.11.0] — 2026-12-16` changelog entry in `CHANGELOG.md` summarizing `#48`, `#49`, and `#50` and their actual limitations.
+- Offline verification after final edits: `git diff --check` (clean), `PYTHONPATH=. python3 -m unittest discover -s tests` (Ran 151 tests, OK), `pytest -ra` (151 passed, 1 Starlette `TestClient` deprecation warning), `ruff check .` (All checks passed), `ruff format --check .` (50 files already formatted), and `py_compile` across `waltz`, `dashboard`, and `tests`. Hosted CI, PR merge, GitHub tag/release, and runtime deployment have not been run.
 
 ## Interfaces and Dependencies
 
