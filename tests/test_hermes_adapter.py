@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -2514,6 +2515,161 @@ class TestDbPathHelper(unittest.TestCase):
                     self.assertEqual(bad_resp["error"], "INVALID_ARGUMENT")
             finally:
                 runtime.close()
+
+    def test_scheduler_tick_executes_multiple_routes_in_parallel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 10, 0, tzinfo=UTC))
+            slow_entered = threading.Event()
+            fast_completed = threading.Event()
+            overlap_observed = {"slow_waited_ok": False, "fast_waited_ok": False}
+            tick_active = False
+
+            class SlowSource:
+                name = "slow_src"
+
+                def poll(self) -> tuple[list[InboxItem], str | None]:
+                    if tick_active:
+                        slow_entered.set()
+                        overlap_observed["slow_waited_ok"] = fast_completed.wait(timeout=5.0)
+                    return [], None
+
+            class FastSource:
+                name = "fast_src"
+
+                def poll(self) -> tuple[list[InboxItem], str | None]:
+                    if tick_active:
+                        overlap_observed["fast_waited_ok"] = slow_entered.wait(timeout=5.0)
+                        fast_completed.set()
+                    return [], None
+
+            registry = SourceRegistry()
+            registry.register("slow_src", lambda _cfg, _conn, _clk: SlowSource())
+            registry.register("fast_src", lambda _cfg, _conn, _clk: FastSource())
+
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={"max_concurrent_routes": 4},
+            )
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            try:
+                runtime.handle_bind(
+                    {
+                        "route_id": "route-slow",
+                        "session_key": "discord:dm:slow",
+                        "sources": ["slow_src"],
+                        "poll_interval_sec": 60,
+                        "seed": True,
+                    }
+                )
+                runtime.handle_bind(
+                    {
+                        "route_id": "route-fast",
+                        "session_key": "discord:dm:fast",
+                        "sources": ["fast_src"],
+                        "poll_interval_sec": 60,
+                        "seed": True,
+                    }
+                )
+
+                clock.advance(seconds=61)
+                expected_order = [wake.route_id for wake in runtime.scheduler.due_wakes()]
+                self.assertEqual(set(expected_order), {"route-slow", "route-fast"})
+
+                tick_active = True
+                results = runtime.run_scheduler_tick_sync()
+                self.assertEqual([r.route_id for r in results], expected_order)
+                self.assertTrue(slow_entered.is_set())
+                self.assertTrue(fast_completed.is_set())
+                self.assertTrue(overlap_observed["slow_waited_ok"])
+                self.assertTrue(overlap_observed["fast_waited_ok"])
+            finally:
+                runtime.close()
+
+    def test_scheduler_tick_isolates_exception_in_sibling_route(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 10, 0, tzinfo=UTC))
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={"max_concurrent_routes": 4},
+            )
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="route-bad",
+                        session_key="discord:dm:bad",
+                        poll_interval_sec=60,
+                    ),
+                    seed=True,
+                )
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="route-good",
+                        session_key="discord:dm:good",
+                        poll_interval_sec=60,
+                    ),
+                    seed=True,
+                )
+
+                original_wake_route = runtime.kernel.wake_route
+
+                def flaky_wake_route(
+                    route_id: str,
+                    *,
+                    trigger: str = "poll",
+                    force_brief: bool = False,
+                ) -> Any:
+                    if route_id == "route-bad":
+                        raise RuntimeError("boom from route-bad")
+                    return original_wake_route(
+                        route_id,
+                        trigger=trigger,
+                        force_brief=force_brief,
+                    )
+
+                clock.advance(seconds=61)
+                with mock.patch.object(runtime.kernel, "wake_route", side_effect=flaky_wake_route):
+                    results = runtime.run_scheduler_tick_sync()
+
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0].route_id, "route-good")
+            finally:
+                runtime.close()
+
+    def test_max_concurrent_routes_clamping_and_plugin_yaml_wiring(self) -> None:
+        plugin_yaml_text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("max_concurrent_routes:", plugin_yaml_text)
+        self.assertRegex(
+            plugin_yaml_text,
+            r"max_concurrent_routes:\s*\n\s*type:\s*int\s*\n\s*default:\s*4",
+        )
+
+        cases: list[tuple[dict[str, Any], int | None, int]] = [
+            ({}, None, 4),
+            ({"max_concurrent_routes": 8}, None, 8),
+            ({"max_concurrent_routes": 0}, None, 1),
+            ({"max_concurrent_routes": -5}, None, 1),
+            ({"max_concurrent_routes": 99}, None, 16),
+            ({"max_concurrent_routes": "not-an-int"}, None, 4),
+            ({"max_concurrent_routes": True}, None, 4),
+            ({"max_concurrent_routes": 8}, 2, 2),
+            ({"max_concurrent_routes": 8}, 0, 1),
+            ({"max_concurrent_routes": 8}, 32, 16),
+        ]
+        for cfg, explicit, expected in cases:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                ctx = StubPluginContext(Path(tmpdir), config=cfg)
+                runtime = WaltzPluginRuntime(ctx, max_concurrent_routes=explicit)
+                try:
+                    self.assertEqual(
+                        runtime._max_concurrent_routes,
+                        expected,
+                        msg=f"cfg={cfg!r}, explicit={explicit!r}",
+                    )
+                finally:
+                    runtime.close()
 
 
 if __name__ == "__main__":
