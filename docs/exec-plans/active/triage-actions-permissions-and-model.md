@@ -15,7 +15,7 @@ A user or contributor can verify every behavior offline via `pytest` (or `python
 ## Progress
 
 - [x] (2026-12-16 08:50Z) Migrated Batch 3 tracking issues to public GitHub Issues (`#57`, `#58`, `#59`), verified Hermes CLI (`hermes chat -m/--model --provider`) and `PluginLlm.complete_structured(..., provider=, model=)` signatures, and authored this ExecPlan with Milestones 1 through 4.
-- [ ] Milestone 1 (`#57`): Pass compact source-scoped enabled Auto-Actions summaries to triage context, respect `triage_decision.selected_item_ids` in `_synthesize_payload()` (distinguishing primary selected targets from unselected items), and document the wake-coupled policy.
+- [x] (2026-12-16 09:00Z) Milestone 1 (`#57`): Passed compact, bounded source-scoped enabled Auto-Actions summaries into triage context (`_compose_triage_context`), updated Light/Full triage prompts (`filter_port.py`), enforced `triage_decision.selected_item_ids` partitioning and Auto-Actions source scoping in `_synthesize_payload()` (including safe fallback and Durable Outbox retries), and added regression tests in `tests/test_kernel_engine.py`.
 - [ ] Milestone 2 (`#58`): Audit and align Full Triage vs. Auto-Actions permission, approval, and safety boundaries across `plugin.py`, `filter_port.py`, `skills/hermes-waltz/SKILL.md`, and design docs; harden against untrusted rule self-modification and add regression tests for safety guards and timeout/error paths.
 - [ ] Milestone 3 (`#59`): Add optional per-route `triage_model` and `triage_provider` settings across `models.py`, `validation.py`, `filter_port.py` (Light + Full), `plugin.py`, Dashboard API, `desktop/plugin.js`, and Run Trace (`trace["triage"]`).
 - [ ] Milestone 4 (`v0.12.0` release): Bump version to `0.12.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.12.0]` release notes to `CHANGELOG.md`.
@@ -174,6 +174,10 @@ Acceptance is proven by offline automated tests and linters with zero live exter
 All route settings additions (`triage_model`, `triage_provider`) default to `""` in `normalize_route_settings()`, requiring zero SQLite table migrations and remaining 100% backward-compatible with existing `routes.settings_json` rows. Each milestone executes in an isolated task worktree without touching `worktrees/hermes-waltz/master` or live `~/.hermes/` runtime state.
 
 ## Artifacts and Notes
+
+Milestone 1 (`#57`) offline verification notes (2026-12-16):
+- Verified `ruff check .`, `ruff format --check .`, `pytest -ra`, and `waltz/kernel/` AST isolation check (zero `hermes_cli`/`gateway`/`fastapi` imports) in task worktree `b3-m1-auto-actions-triage`.
+- Regression coverage added in `tests/test_kernel_engine.py` for: source-scoped enabled Auto-Actions triage context injection & bounds, `selected_item_ids` payload & Auto-Actions source scoping, unknown/empty `selected_item_ids` safety fallback, Durable Outbox retry preservation, `daily_brief` exclusion, and 0-call Quiet Gate invariance.
 
 Planned file touch list across Milestones 1-4:
 
