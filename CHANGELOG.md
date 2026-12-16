@@ -2,6 +2,15 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.12.0] — 2026-12-16
+
+### Added
+- **Auto-Actions Triage Awareness & `selected_item_ids` Scoping (`#57`):** Pass compact, bounded, source-scoped summaries of enabled `auto_actions` into Light/Full triage context so matching items are not silently skipped, and scope `_synthesize_payload()` `changed_events:` and Auto-Actions source filtering to `triage_decision.selected_item_ids` (with safe fallback when empty/unmatched and identical scoping across Durable Outbox retries). *Limitations:* Auto-Actions remain wake-coupled (`daily_brief` excluded; no separate Action-only Wake).
+- **Per-Route Triage Model & Provider Overrides (`#59`):** Added optional `triage_model` and `triage_provider` route settings across `models.py`, strict validation (rejecting control characters and leading `-` flags), `waltz_configure`, Dashboard API, `desktop/plugin.js` Triage UI, and `trace["triage"]`, forwarding overrides to both Light (`ctx.llm.complete_structured`) and Full (`hermes chat --oneshot -Q --model/--provider`) triage.
+
+### Fixed
+- **Full Triage & Auto-Actions Permission & Safety Alignment (`#58`):** Reconciled the stale `"in read-only mode"` `triage_mode="full"` schema description in `plugin.py` with `filter_port.py`, hardened `_FULL_TRIAGE_PREAMBLE` (no `--yolo`, explicit prohibition of `waltz_configure` / rule mutation during Full Triage, idempotent housekeeping and prompt `waltz_record_triage` guidance), escaped `</reference_context>` alongside `</untrusted_external_excerpt>`, and aligned `SKILL.md`, PRD `003`, and architecture docs.
+
 ## [0.11.0] — 2026-12-16
 
 ### Added
