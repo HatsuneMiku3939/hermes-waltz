@@ -267,6 +267,35 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "pass null to reset to default or empty string to clear)."
             ),
         },
+        "triage_rules": {
+            "type": "array",
+            "description": (
+                "List of toggleable source-scoped Triage Rules (up to 100 entries: "
+                "{id?, title, enabled?, sources?, instruction}). Enabled rules matching the "
+                "changed items' sources (or with empty/omitted sources) are appended to the "
+                "triage context alongside common triage_instructions."
+            ),
+            "maxItems": 100,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 120},
+                    "enabled": {"type": "boolean", "default": True},
+                    "sources": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional list of source names (e.g. ['gmail']); "
+                            "empty/omitted matches all sources."
+                        ),
+                    },
+                    "instruction": {"type": "string", "maxLength": 3000},
+                },
+                "required": ["title", "instruction"],
+                "additionalProperties": False,
+            },
+        },
         "auto_actions": {
             "type": "array",
             "description": (
@@ -725,7 +754,7 @@ class WaltzPluginRuntime:
             description=(
                 "Update settings for an existing bound Waltz route (sources, poll interval, "
                 "daily brief time, timezone, per-source configs/extra_params, custom read-only "
-                "connector sources, quiet hours, triage toggle and mode, pre-authorized "
+                "connector sources, quiet hours, triage toggle/mode/rules, pre-authorized "
                 "auto_actions, and custom instructions)."
             ),
             emoji="⚙️",

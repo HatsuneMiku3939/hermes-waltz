@@ -28,6 +28,9 @@ const MAX_WORKSPACE_DIR = 1024
 const MAX_AUTO_ACTIONS = 100
 const MAX_AUTO_ACTION_TITLE = 120
 const MAX_AUTO_ACTION_INSTRUCTION = 3000
+const MAX_TRIAGE_RULES = 100
+const MAX_TRIAGE_RULE_TITLE = 120
+const MAX_TRIAGE_RULE_INSTRUCTION = 3000
 const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
 const MIN_TRIAGE_TIMEOUT_SEC = 10
 const MAX_TRIAGE_TIMEOUT_SEC = 1800
@@ -1124,15 +1127,15 @@ function normalizeCustomSourceDrafts(rawList) {
     }))
 }
 
-function normalizeAutoActionDrafts(rawList) {
+function normalizeRuleDrafts(rawList, maxItems, idPrefix) {
   if (!Array.isArray(rawList)) {
     return []
   }
   return rawList
     .filter((entry) => entry && typeof entry === 'object')
-    .slice(0, MAX_AUTO_ACTIONS)
+    .slice(0, maxItems)
     .map((entry, idx) => ({
-      id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `aa-${idx + 1}`,
+      id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `${idPrefix}-${idx + 1}`,
       title: typeof entry.title === 'string' ? entry.title : '',
       enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
       sources: normalizeSourceList(Array.isArray(entry.sources) ? entry.sources : []),
@@ -1140,10 +1143,29 @@ function normalizeAutoActionDrafts(rawList) {
     }))
 }
 
+function normalizeAutoActionDrafts(rawList) {
+  return normalizeRuleDrafts(rawList, MAX_AUTO_ACTIONS, 'aa')
+}
+
 function createEmptyAutoActionDraft() {
   const rand = Math.random().toString(36).slice(2, 6)
   return {
     id: `aa-${Date.now().toString(36)}-${rand}`,
+    title: '',
+    enabled: true,
+    sources: [],
+    instruction: '',
+  }
+}
+
+function normalizeTriageRuleDrafts(rawList) {
+  return normalizeRuleDrafts(rawList, MAX_TRIAGE_RULES, 'tr')
+}
+
+function createEmptyTriageRuleDraft() {
+  const rand = Math.random().toString(36).slice(2, 6)
+  return {
+    id: `tr-${Date.now().toString(36)}-${rand}`,
     title: '',
     enabled: true,
     sources: [],
@@ -1212,6 +1234,7 @@ function initialDraft(route) {
       typeof settings.triage_instructions === 'string'
         ? settings.triage_instructions
         : DEFAULT_TRIAGE_INSTRUCTIONS,
+    triageRules: normalizeTriageRuleDrafts(settings.triage_rules),
     autoActions: normalizeAutoActionDrafts(settings.auto_actions),
   }
 }
@@ -1735,6 +1758,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     schedule: false,
     dailyBrief: false,
     triage: false,
+    triageRules: false,
     autoActions: false,
     inboxSources: false,
     customConnectors: false,
@@ -1750,6 +1774,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     'schedule',
     'dailyBrief',
     'triage',
+    'triageRules',
     'autoActions',
     'inboxSources',
     'customConnectors',
@@ -1763,6 +1788,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       schedule: nextOpen,
       dailyBrief: nextOpen,
       triage: nextOpen,
+      triageRules: nextOpen,
       autoActions: nextOpen,
       inboxSources: nextOpen,
       customConnectors: nextOpen,
@@ -1892,6 +1918,54 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     setDraft((prev) =>
       Object.assign({}, prev, {
         customSources: prev.customSources.filter((_, idx) => idx !== index),
+      })
+    )
+  }
+
+  const addTriageRule = () => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      if (prev.triageRules.length >= MAX_TRIAGE_RULES) {
+        return prev
+      }
+      return Object.assign({}, prev, {
+        triageRules: [...prev.triageRules, createEmptyTriageRuleDraft()],
+      })
+    })
+  }
+
+  const updateTriageRule = (index, patch) => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      const nextList = prev.triageRules.map((item, idx) =>
+        idx === index ? Object.assign({}, item, patch) : item
+      )
+      return Object.assign({}, prev, { triageRules: nextList })
+    })
+  }
+
+  const toggleTriageRuleSource = (index, sourceName, checked) => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      const nextList = prev.triageRules.map((item, idx) => {
+        if (idx !== index) {
+          return item
+        }
+        const current = Array.isArray(item.sources) ? item.sources : []
+        const nextSources = checked
+          ? normalizeSourceList([...current, sourceName])
+          : current.filter((src) => src !== sourceName)
+        return Object.assign({}, item, { sources: nextSources })
+      })
+      return Object.assign({}, prev, { triageRules: nextList })
+    })
+  }
+
+  const removeTriageRule = (index) => {
+    setSaveFeedback(null)
+    setDraft((prev) =>
+      Object.assign({}, prev, {
+        triageRules: prev.triageRules.filter((_, idx) => idx !== index),
       })
     )
   }
@@ -2179,6 +2253,60 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       return
     }
 
+    if (draft.triageRules.length > MAX_TRIAGE_RULES) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Triage Rules must contain at most ${MAX_TRIAGE_RULES} rules.`,
+      })
+      return
+    }
+
+    const validatedTriageRules = []
+    for (let idx = 0; idx < draft.triageRules.length; idx += 1) {
+      const entry = draft.triageRules[idx]
+      const title = (entry.title || '').trim()
+      if (!title) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Triage Rule ${idx + 1} requires a non-empty title.`,
+        })
+        return
+      }
+      if (title.length > MAX_TRIAGE_RULE_TITLE) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Triage Rule "${title.slice(0, 32)}" title must be at most ${MAX_TRIAGE_RULE_TITLE} characters.`,
+        })
+        return
+      }
+      const instruction = (entry.instruction || '').trim()
+      if (!instruction) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Triage Rule "${title}" requires a non-empty instruction.`,
+        })
+        return
+      }
+      if (instruction.length > MAX_TRIAGE_RULE_INSTRUCTION) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Triage Rule "${title}" instruction must be at most ${MAX_TRIAGE_RULE_INSTRUCTION} characters.`,
+        })
+        return
+      }
+      const cleanedRule = {
+        title,
+        enabled: Boolean(entry.enabled),
+        sources: normalizeSourceList(Array.isArray(entry.sources) ? entry.sources : []),
+        instruction,
+      }
+      const trimmedId = (entry.id || '').trim()
+      if (trimmedId) {
+        cleanedRule.id = trimmedId
+      }
+      validatedTriageRules.push(cleanedRule)
+    }
+
     if (draft.autoActions.length > MAX_AUTO_ACTIONS) {
       setSaveFeedback({
         kind: 'error',
@@ -2275,6 +2403,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       triage_timeout_sec: parsedTriageTimeout,
       workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
+      triage_rules: validatedTriageRules,
       auto_actions: validatedAutoActions,
     }
 
@@ -2389,10 +2518,31 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     ? `ON · ${(draft.dailyBriefTime || '').trim() || 'no time set'}`
     : 'OFF'
 
+  const totalTriageRules = draft.triageRules.length
+  const activeTriageRules = draft.triageRules.filter((rule) => rule.enabled !== false)
+  const activeTriageRulesCount = activeTriageRules.length
+  let triageRulesSummary = '0 configured'
+  if (totalTriageRules > 0) {
+    const rulePool = activeTriageRulesCount > 0 ? activeTriageRules : draft.triageRules
+    const titles = rulePool.map((rule, idx) => (rule.title || '').trim() || `rule-${idx + 1}`)
+    const top3 = titles.slice(0, 3).join(', ')
+    const rest = titles.length - 3
+    const titlesLabel = rest > 0 ? `${top3} +${rest}` : top3
+    const countLabel =
+      activeTriageRulesCount === totalTriageRules
+        ? `${activeTriageRulesCount} active`
+        : `${activeTriageRulesCount}/${totalTriageRules} active`
+    triageRulesSummary = `${countLabel} · ${titlesLabel}`
+  }
+
+  const triageRulesSuffix =
+    activeTriageRulesCount > 0
+      ? ` · ${activeTriageRulesCount} ${activeTriageRulesCount === 1 ? 'rule' : 'rules'}`
+      : ''
   const triageSummary = draft.triageEnabled
     ? `ON · ${draft.triageMode || 'light'} · ${
         String(draft.triageTimeoutSec || '').trim() || DEFAULT_TRIAGE_TIMEOUT_SEC
-      }s`
+      }s${triageRulesSuffix}`
     : 'OFF'
 
   const totalAutoActions = draft.autoActions.length
@@ -2958,6 +3108,178 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                       jsx('span', {
                         className: 'hw-char-count',
                         children: `${draft.triageInstructions.length} / ${MAX_INSTRUCTIONS}`,
+                      }),
+                    ],
+                  }),
+                  jsxs(CollapsibleSection, {
+                    nested: true,
+                    title: 'Triage Rules',
+                    summary: triageRulesSummary,
+                    open: sectionsOpen.triageRules,
+                    onToggle: () => toggleSection('triageRules'),
+                    children: [
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children:
+                          'Source-scoped triage rules appended to triage context alongside common Triage Instructions when enabled and matching the changed items’ sources (leave Sources empty for all sources). Click Save Settings to persist changes.',
+                      }),
+                      draft.triageRules.length === 0
+                        ? jsx('p', {
+                            className: 'hw-hint',
+                            children: 'No Triage Rules configured for this route.',
+                          })
+                        : jsx('div', {
+                            className: 'hw-connector-list',
+                            children: draft.triageRules.map((rule, idx) =>
+                              jsxs(
+                                'div',
+                                {
+                                  className: 'hw-connector-card',
+                                  children: [
+                                    jsxs('div', {
+                                      className: 'hw-connector-card-head',
+                                      children: [
+                                        jsxs('label', {
+                                          className: 'hw-checkbox-row',
+                                          children: [
+                                            jsx(Checkbox, {
+                                              checked: Boolean(rule.enabled),
+                                              onCheckedChange: (val) =>
+                                                updateTriageRule(idx, { enabled: Boolean(val) }),
+                                              'aria-label': `Enable Triage Rule ${
+                                                rule.title || idx + 1
+                                              } for ${routeId}`,
+                                            }),
+                                            jsx('span', { children: 'Enabled' }),
+                                          ],
+                                        }),
+                                        jsx(Button, {
+                                          type: 'button',
+                                          size: 'sm',
+                                          variant: 'outline',
+                                          onClick: () => removeTriageRule(idx),
+                                          children: 'Remove',
+                                        }),
+                                      ],
+                                    }),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', { className: 'hw-label', children: 'Title' }),
+                                        jsx(Input, {
+                                          type: 'text',
+                                          maxLength: MAX_TRIAGE_RULE_TITLE,
+                                          placeholder: 'Prioritize VIP sender emails',
+                                          value: rule.title,
+                                          onChange: (e) =>
+                                            updateTriageRule(idx, { title: e.target.value }),
+                                          'aria-label': `Triage Rule ${idx + 1} title for ${routeId}`,
+                                        }),
+                                      ],
+                                    }),
+                                    (() => {
+                                      const selectedSources = Array.isArray(rule.sources)
+                                        ? rule.sources
+                                        : []
+                                      const sourceFilterOptions = normalizeSourceList([
+                                        ...allSourceOptions,
+                                        ...draft.customSources.map((entry) => entry.name),
+                                        ...selectedSources,
+                                      ])
+                                      return jsxs('div', {
+                                        className: 'hw-field',
+                                        children: [
+                                          jsxs('div', {
+                                            className: 'hw-field-label-row',
+                                            children: [
+                                              jsx('span', {
+                                                className: 'hw-label',
+                                                children: 'Sources',
+                                              }),
+                                              selectedSources.length === 0
+                                                ? jsx('span', {
+                                                    className: 'hw-hint',
+                                                    children: 'All sources',
+                                                  })
+                                                : null,
+                                            ],
+                                          }),
+                                          jsx('div', {
+                                            className: 'hw-source-list',
+                                            children: sourceFilterOptions.map((sourceName) => {
+                                              const checked = selectedSources.includes(sourceName)
+                                              return jsxs(
+                                                'label',
+                                                {
+                                                  className: 'hw-source-chip hw-source-chip-sm',
+                                                  children: [
+                                                    jsx(Checkbox, {
+                                                      checked,
+                                                      onCheckedChange: (val) =>
+                                                        toggleTriageRuleSource(
+                                                          idx,
+                                                          sourceName,
+                                                          Boolean(val)
+                                                        ),
+                                                      'aria-label': `Filter Triage Rule ${
+                                                        rule.title || idx + 1
+                                                      } to source ${sourceName} for ${routeId}`,
+                                                    }),
+                                                    jsx('span', { children: sourceName }),
+                                                  ],
+                                                },
+                                                `tr-${rule.id || idx}-src-${sourceName}`
+                                              )
+                                            }),
+                                          }),
+                                        ],
+                                      })
+                                    })(),
+                                    jsxs('label', {
+                                      className: 'hw-field',
+                                      children: [
+                                        jsx('span', {
+                                          className: 'hw-label',
+                                          children: 'Instruction',
+                                        }),
+                                        jsx(Textarea, {
+                                          rows: 3,
+                                          maxLength: MAX_TRIAGE_RULE_INSTRUCTION,
+                                          placeholder:
+                                            'Describe when items from the selected sources should interrupt or stay silent.',
+                                          value: rule.instruction,
+                                          onChange: (e) =>
+                                            updateTriageRule(idx, { instruction: e.target.value }),
+                                          'aria-label': `Triage Rule ${idx + 1} instruction for ${routeId}`,
+                                        }),
+                                        jsx('span', {
+                                          className: 'hw-char-count',
+                                          children: `${rule.instruction.length} / ${MAX_TRIAGE_RULE_INSTRUCTION}`,
+                                        }),
+                                      ],
+                                    }),
+                                  ],
+                                },
+                                rule.id || `triage-rule-${idx}`
+                              )
+                            ),
+                          }),
+                      jsxs('div', {
+                        className: 'hw-status-bar',
+                        children: [
+                          jsx(Button, {
+                            type: 'button',
+                            size: 'sm',
+                            variant: 'outline',
+                            disabled: draft.triageRules.length >= MAX_TRIAGE_RULES,
+                            onClick: addTriageRule,
+                            children: '+ Add Triage Rule',
+                          }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children: `${draft.triageRules.length} / ${MAX_TRIAGE_RULES} rules`,
+                          }),
+                        ],
                       }),
                     ],
                   }),

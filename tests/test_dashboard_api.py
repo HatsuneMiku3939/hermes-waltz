@@ -149,6 +149,7 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "triage_mode": "light",
                 "triage_timeout_sec": 300,
                 "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
+                "triage_rules": [],
                 "auto_actions": [],
                 "workspace_dir": "",
             },
@@ -742,6 +743,77 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": ["  "]}]},
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": [123]}]},
             {"auto_actions": too_many},
+        ]
+        for payload in bad_payloads:
+            bad = self.client.put(
+                "/api/plugins/hermes-waltz/routes/personal",
+                json=payload,
+            )
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for {payload!r}")
+
+    def test_fastapi_triage_rules_persist_and_validation(self) -> None:
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "triage_rules": [
+                    {
+                        "title": "VIP Gmail Rule",
+                        "instruction": "Always notify for VIP sender emails.",
+                    },
+                    {
+                        "id": "tr-custom-1",
+                        "title": "Calendar Conflict Rule",
+                        "enabled": False,
+                        "sources": [" Gmail ", "gmail", "GoogleCalendar"],
+                        "instruction": "Escalate overlapping calendar invites.",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        saved_rules = resp.json()["route"]["settings"]["triage_rules"]
+        self.assertEqual(len(saved_rules), 2)
+        self.assertTrue(saved_rules[0]["id"])
+        self.assertEqual(saved_rules[0]["title"], "VIP Gmail Rule")
+        self.assertTrue(saved_rules[0]["enabled"])
+        self.assertEqual(saved_rules[0]["sources"], [])
+        self.assertEqual(
+            saved_rules[0]["instruction"],
+            "Always notify for VIP sender emails.",
+        )
+        self.assertEqual(
+            saved_rules[1],
+            {
+                "id": "tr-custom-1",
+                "title": "Calendar Conflict Rule",
+                "enabled": False,
+                "sources": ["gmail", "googlecalendar"],
+                "instruction": "Escalate overlapping calendar invites.",
+            },
+        )
+
+        # Verify persisted via GET /overview
+        overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
+        self.assertEqual(
+            overview["routes"][0]["route"]["settings"]["triage_rules"],
+            saved_rules,
+        )
+
+        # Invalid payloads -> 400
+        too_many = [{"title": f"Rule {idx}", "instruction": "Check item."} for idx in range(101)]
+        bad_payloads = [
+            {"triage_rules": "not-a-list"},
+            {"triage_rules": ["not-a-dict"]},
+            {"triage_rules": [{"title": "   ", "instruction": "Valid instruction"}]},
+            {"triage_rules": [{"title": "Missing instruction", "instruction": ""}]},
+            {"triage_rules": [{"title": "x" * 121, "instruction": "Valid"}]},
+            {"triage_rules": [{"title": "Valid", "instruction": "x" * 3001}]},
+            {"triage_rules": [{"title": "Valid", "instruction": "Ok", "enabled": "yes"}]},
+            {"triage_rules": [{"id": 123, "title": "Valid", "instruction": "Ok"}]},
+            {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": "gmail"}]},
+            {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": ["  "]}]},
+            {"triage_rules": [{"title": "Valid", "instruction": "Ok", "sources": [123]}]},
+            {"triage_rules": too_many},
         ]
         for payload in bad_payloads:
             bad = self.client.put(

@@ -28,10 +28,10 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 
 - **Manual `Wake Now`**: Queues a durable manual wake (`POST /routes/{route_id}/wake`) consumed by the scheduler on its next tick.
 - **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
-- **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Custom Connectors` section) simultaneously.
+- **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Triage Rules` and `Custom Connectors` sections) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
 
-Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus a nested collapsible **`Custom Connectors`** section inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
+Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus nested collapsible **`Triage Rules`** inside **`Triage`** and **`Custom Connectors`** inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 
 ### 1. Schedule & Quiet Hours (Collapsed by Default)
 
@@ -49,14 +49,19 @@ Below the header, all settings and operational panels are organized into **7 col
 
 ### 3. Triage (Collapsed by Default)
 
-- **Summary badge**: `ON · <mode> · <timeout>s` when enabled; `OFF` when disabled.
+- **Summary badge**: `ON · <mode> · <timeout>s` (plus ` · <N> rule(s)` when active `triage_rules` are configured) when enabled; `OFF` when disabled.
 - **`triage_enabled`**: Toggles the 2-stage LLM triage filter (when disabled, changed items bypass triage and notify directly).
 - **`triage_mode`**:
   - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
   - `full`: Invokes the full Hermes Agent harness via `hermes chat --oneshot -Q [--in <workspace_dir>] -q <prompt>` for memory, `AGENTS.md`, skills, workspace-aware judgment, and permitted background housekeeping under the bound session's Hermes approval policy (fail-closed on timeout/error/invalid JSON).
 - **`triage_timeout_sec`**: Configurable triage execution timeout in seconds (`10`–`1800`, default `300s`).
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
-- **`triage_instructions`**: Route-specific natural-language triage rules (up to 10,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
+- **`triage_instructions`**: Route-specific common natural-language triage instructions (up to 10,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
+- **Nested Collapsible Section: Triage Rules (Collapsed by Default)**:
+  - **Summary badge**: `0 configured` when empty, or `<active> active · <top 3 titles [+rest]>` (or `<active>/<total> active · ...` when some rules are disabled).
+  - **`triage_rules`**: Ordered list of up to 100 toggleable source-scoped triage rules (`{id, title, enabled, sources, instruction}` — title up to 120 chars, instruction up to 3,000 chars, optional `sources` list of lowercase source names where `[]` matches all sources).
+  - When triage runs on changed items, ONLY enabled `triage_rules` whose `sources` is empty (`All sources`) or intersects the changed items' sources are appended as a `Source-Scoped Triage Rules:` section to the triage context passed to `FilterPort.triage(...)`. Disabled rules are excluded, and `daily_brief` wakes are never affected.
+  - Each Triage Rule card renders a compact **Sources** filter row of checkbox chips for the route's built-in sources (`googlecalendar`, `gmail`) and configured custom connector names, showing an `All sources` label when none are checked.
 
 ### 4. Auto-Actions (Collapsed by Default)
 
@@ -112,7 +117,7 @@ Below the header, all settings and operational panels are organized into **7 col
 
 ## Validation & Non-Goals
 
-- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, invalid or oversized `auto_actions` (max 100 rules, title <= 120 chars, instruction <= 3,000 chars, optional `sources` list of non-empty strings), or write-capable connector tools are rejected before mutating SQLite.
+- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, invalid or oversized `triage_rules` / `auto_actions` (max 100 rules each, title <= 120 chars, instruction <= 3,000 chars, optional `sources` list of non-empty strings), or write-capable connector tools are rejected before mutating SQLite.
 - **Non-Goals (Deferred)**:
   - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
   - Implementing a separate Waltz approval queue or approval UI inside the Webapp (execution approvals are delegated directly to the bound channel's Hermes approval policy).

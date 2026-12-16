@@ -85,7 +85,7 @@ Start the day with a concise summary anchored on your live schedule, unread mail
 Between briefings, Waltz polls your configured Inbox sources on a schedule.
 
 - **Nothing changed:** `SILENT` — zero LLM calls, zero tokens, zero messages.
-- **New item arrived:** Evaluated by your chosen triage mode (`light` or `full`) against your `triage_instructions`.
+- **New item arrived:** Evaluated by your chosen triage mode (`light` or `full`) against your common `triage_instructions` plus any enabled source-scoped `triage_rules` (up to 100 rules filtered by the changed items' sources).
 - **Worth interrupting:** Delivered directly into your bound chat stream so you can reply naturally in the same session.
 
 ### 3. One-Shot Follow-Ups
@@ -309,7 +309,7 @@ Hermes Waltz registers **6 tools** and **1 bundled operator skill** (`hermes-wal
 | Tool | Purpose |
 | --- | --- |
 | `waltz_bind` | Bind a named route (`personal`, `work`, ...) to the current session, capture `workspace_dir`, and run a silent baseline seed |
-| `waltz_configure` | Live-edit any route setting from chat (sources, `extra_params`, `custom_sources`, quiet hours, daily brief, triage mode/instructions, `auto_actions`) |
+| `waltz_configure` | Live-edit any route setting from chat (sources, `extra_params`, `custom_sources`, quiet hours, daily brief, triage mode/instructions, source-scoped `triage_rules`, `auto_actions`) |
 | `waltz_status` | Read durable SQLite state (active timers, recent runs, tracked events, source errors) |
 | `waltz_followup` | Schedule a durable one-shot follow-up timer (`delay` e.g. `"1h30m"`, `delay_minutes`, or ISO-8601 UTC `due_at`) |
 | `waltz_wake_now` | Trigger an immediate check (with optional `force_brief: true`) |

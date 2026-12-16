@@ -1468,6 +1468,100 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertNotIn("Draft VIP reply", payload3)
             self.assertNotIn("Auto-RSVP standups", payload3)
 
+    def test_triage_rules_source_scoped_filtering(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="matched"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src, gcal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail", "googlecalendar"),
+                daily_brief_time="08:00",
+                timezone="UTC",
+                settings={
+                    "triage_instructions": "Common triage baseline rule.",
+                    "triage_rules": [
+                        {
+                            "id": "tr-gmail",
+                            "title": "Gmail VIP Rule",
+                            "enabled": True,
+                            "sources": [" Gmail ", "gmail"],
+                            "instruction": "Always notify for CEO emails.",
+                        },
+                        {
+                            "id": "tr-all",
+                            "title": "Unscoped Urgency Rule",
+                            "enabled": True,
+                            "sources": [],
+                            "instruction": "Notify for urgent deadlines across all sources.",
+                        },
+                        {
+                            "id": "tr-disabled",
+                            "title": "Disabled Rule",
+                            "enabled": False,
+                            "sources": [],
+                            "instruction": "Never inject disabled triage rule.",
+                        },
+                        "malformed-entry",
+                    ],
+                },
+            )
+            self.assertEqual(len(cfg.settings["triage_rules"]), 3)
+            self.assertEqual(cfg.settings["triage_rules"][0]["sources"], ["gmail"])
+            self.assertEqual(cfg.settings["triage_rules"][1]["sources"], [])
+            kernel.bind_route(cfg, seed=True)
+
+            # 1. Gmail item: injects common triage_instructions + gmail rule + unscoped rule; excludes disabled rule.
+            gmail_src.items = [_make_item("gmail", "m-ceo", "v1", "Urgent from CEO")]
+            res1 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res1.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 1)
+            ctx1 = flt.calls[0][2]
+            self.assertIn("triage_instructions: Common triage baseline rule.", ctx1)
+            self.assertIn("Source-Scoped Triage Rules:", ctx1)
+            self.assertIn("- [Gmail VIP Rule]: Always notify for CEO emails.", ctx1)
+            self.assertIn(
+                "- [Unscoped Urgency Rule]: Notify for urgent deadlines across all sources.",
+                ctx1,
+            )
+            self.assertNotIn("Disabled Rule", ctx1)
+            self.assertNotIn("Never inject disabled triage rule.", ctx1)
+
+            # 2. Google Calendar-only item: injects common triage_instructions + unscoped rule; excludes gmail-only & disabled rules.
+            gcal_src.items = [_make_item("googlecalendar", "ev-1", "v1", "Board Review")]
+            res2 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res2.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 2)
+            ctx2 = flt.calls[1][2]
+            self.assertIn("triage_instructions: Common triage baseline rule.", ctx2)
+            self.assertIn("Source-Scoped Triage Rules:", ctx2)
+            self.assertIn(
+                "- [Unscoped Urgency Rule]: Notify for urgent deadlines across all sources.",
+                ctx2,
+            )
+            self.assertNotIn("Gmail VIP Rule", ctx2)
+            self.assertNotIn("Always notify for CEO emails.", ctx2)
+            self.assertNotIn("Disabled Rule", ctx2)
+
+            # 3. daily_brief never injects triage_rules.
+            res_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res_brief.decision, "DELIVERED")
+            brief_payload = dlv.deliveries[-1][1]
+            self.assertNotIn("Source-Scoped Triage Rules:", brief_payload)
+            self.assertNotIn("Gmail VIP Rule", brief_payload)
+            self.assertNotIn("Unscoped Urgency Rule", brief_payload)
+
 
 if __name__ == "__main__":
     unittest.main()
