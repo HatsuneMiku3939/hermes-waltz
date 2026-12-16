@@ -729,6 +729,62 @@ class TestWaltzStore(unittest.TestCase):
                     ([60, 15], []),
                 )
 
+    def test_legacy_outbox_table_migration_defaults_existing_rows_to_sent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_outbox.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE routes (
+                        route_id TEXT PRIMARY KEY,
+                        session_key TEXT NOT NULL,
+                        sources_json TEXT NOT NULL,
+                        poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                        daily_brief_time TEXT,
+                        timezone TEXT NOT NULL DEFAULT 'UTC',
+                        last_daily_brief_date TEXT,
+                        seeded_at TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        route_id TEXT NOT NULL,
+                        digest_hash TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE (route_id, digest_hash)
+                    );
+                    INSERT INTO routes (
+                        route_id, session_key, sources_json, updated_at
+                    ) VALUES ('personal', 'discord:1', '["gmail"]', '2026-12-15T08:00:00+00:00');
+                    INSERT INTO outbox (
+                        route_id, digest_hash, summary, created_at
+                    ) VALUES (
+                        'personal', 'legacyhash123456', 'legacy summary',
+                        '2026-12-15T09:00:00+00:00'
+                    );
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with WaltzStore(db_path) as store:
+                now = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+                self.assertTrue(store.has_outbox_digest("personal", "legacyhash123456"))
+                self.assertEqual(
+                    store.get_outbox_status("personal", "legacyhash123456"),
+                    "sent",
+                )
+                self.assertFalse(store.has_due_outbox("personal", now))
+                rows = store.list_outbox("personal")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].status, "sent")
+                self.assertEqual(rows[0].attempts, 0)
+                self.assertEqual(rows[0].payload_data, {})
+                self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

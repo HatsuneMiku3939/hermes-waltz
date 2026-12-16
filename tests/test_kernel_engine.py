@@ -11,6 +11,10 @@ from pathlib import Path
 
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
+    OUTBOX_DEFAULT_TTL_SEC,
+    OUTBOX_INITIAL_BACKOFF_SEC,
+    OUTBOX_MAX_ATTEMPTS,
+    OUTBOX_MAX_BACKOFF_SEC,
     InboxItem,
     RouteConfig,
     TriageDecision,
@@ -18,7 +22,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.scheduler import WaltzScheduler
-from waltz.kernel.store import WaltzStore
+from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 
 
 class FakeClock:
@@ -255,28 +259,38 @@ class TestWaltzKernel(unittest.TestCase):
                 "2026-12-14T09:00:00+00:00",
             )
 
-            # First attempt fails delivery -> state stays uncommitted.
+            # First attempt fails delivery -> enqueued in outbox, timer locked as delivering.
             r1 = kernel.wake_route("personal")
             self.assertEqual(r1.decision, "DELIVERY_FAILED")
             self.assertFalse(r1.delivered)
-            self.assertEqual(len(store.list_timers("personal", status="pending")), 1)
-            self.assertFalse(store.has_outbox_digest("personal", r1.digest_hash or ""))
+            self.assertEqual(store.list_timers("personal", status="pending"), [])
+            self.assertEqual(len(store.list_timers("personal", status="delivering")), 1)
+            self.assertTrue(store.has_outbox_digest("personal", r1.digest_hash or ""))
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 1)
 
-            # Delivery raises exception -> also stays uncommitted.
+            # Delivery raises exception after initial backoff -> stays pending in outbox.
+            clock.advance(seconds=OUTBOX_INITIAL_BACKOFF_SEC)
             dlv.exc = RuntimeError("gateway offline")
             r2 = kernel.wake_route("personal")
             self.assertEqual(r2.decision, "DELIVERY_FAILED")
-            self.assertEqual(len(store.list_timers("personal", status="pending")), 1)
+            self.assertEqual(len(store.list_timers("personal", status="delivering")), 1)
+            pending_rows = store.list_outbox("personal", status="pending")
+            self.assertEqual(len(pending_rows), 1)
+            self.assertEqual(pending_rows[0].attempts, 2)
+            self.assertIn("RuntimeError: gateway offline", pending_rows[0].last_error)
 
-            # Gateway recovers -> retry succeeds and commits both event and timer.
+            # Gateway recovers after second backoff -> retry succeeds and commits event and timer.
+            clock.advance(seconds=OUTBOX_INITIAL_BACKOFF_SEC * 2)
             dlv.exc = None
             dlv.accept = True
             r3 = kernel.wake_route("personal")
             self.assertEqual(r3.decision, "DELIVERED")
             self.assertTrue(r3.delivered)
             self.assertEqual(store.list_timers("personal", status="pending"), [])
+            self.assertEqual(store.list_timers("personal", status="delivering"), [])
             done_timers = store.list_timers("personal", status="done")
             self.assertEqual([t.id for t in done_timers], [timer_id])
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
 
             # Next wake -> SILENT.
             r4 = kernel.wake_route("personal")
@@ -1972,6 +1986,307 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(r2.decision, "SILENT")
             self.assertEqual(len(flt.calls), 1)
             self.assertEqual(len(dlv.deliveries), 0)
+
+    def test_outbox_recovery_after_item_disappears_with_zero_extra_triage(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="urgent alert"))
+        dlv = FakeDelivery(accept=False)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            # Run 1: item arrives, triage says notify, delivery fails -> persisted in outbox.
+            src.items = [_make_item("gmail", "m-vanish", "v1", "Urgent flight update")]
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "DELIVERY_FAILED")
+            self.assertFalse(r1.delivered)
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 1)
+            pending = store.list_outbox("personal", status="pending")
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0].attempts, 1)
+
+            # Before backoff expires, another poll does not re-triage or re-attempt delivery.
+            clock.advance(seconds=30)
+            r_early = kernel.wake_route("personal")
+            self.assertEqual(r_early.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 1)
+
+            # Item disappears from source; advance past backoff; delivery recovers.
+            src.items = []
+            clock.advance(seconds=30)
+            dlv.accept = True
+            r2 = kernel.wake_route("personal")
+            self.assertEqual(r2.decision, "DELIVERED")
+            self.assertTrue(r2.delivered)
+            self.assertEqual(r2.digest_hash, r1.digest_hash)
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 2)
+            self.assertIn("Urgent flight update", dlv.deliveries[1][1])
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
+            sent_rows = store.list_outbox("personal", status="sent")
+            self.assertEqual(len(sent_rows), 1)
+            self.assertEqual(sent_rows[0].attempts, 2)
+
+            retry_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            retry_detail = store.get_run_detail("personal", retry_run_id)
+            assert retry_detail is not None
+            self.assertEqual(retry_detail["trigger"], "outbox_retry")
+            self.assertEqual(retry_detail["trace"]["delivery"]["outbox_id"], pending[0].id)
+
+            # Subsequent poll is SILENT with zero extra triage calls.
+            r3 = kernel.wake_route("personal")
+            self.assertEqual(r3.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 1)
+
+    def test_outbox_crash_restart_recovery_across_store_reopen(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 11, 0, 0, tzinfo=UTC))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "crash_recovery.db"
+
+            # Process 1: delivery fails, leaving a durable pending outbox row on disk.
+            src1 = FakeSource("gmail", [])
+            flt1 = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="urgent"))
+            dlv1 = FakeDelivery(accept=False)
+            with WaltzStore(db_path) as store1:
+                kernel1 = WaltzKernel(
+                    store1,
+                    sources_by_route={"personal": [src1]},
+                    filter_port=flt1,
+                    delivery_adapter=dlv1,
+                    clock=clock,
+                )
+                kernel1.bind_route(
+                    RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                    seed=True,
+                )
+                src1.items = [_make_item("gmail", "m-crash", "v1", "Server alert")]
+                r1 = kernel1.wake_route("personal")
+                self.assertEqual(r1.decision, "DELIVERY_FAILED")
+                self.assertEqual(store1.route_status("personal")["pending_outbox_count"], 1)
+
+            # Process 2: fresh store + fresh kernel after restart, empty source, healthy delivery.
+            clock.advance(seconds=OUTBOX_INITIAL_BACKOFF_SEC)
+            src2 = FakeSource("gmail", [])
+            flt2 = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="unused"))
+            dlv2 = FakeDelivery(accept=True)
+            with WaltzStore(db_path) as store2:
+                kernel2 = WaltzKernel(
+                    store2,
+                    sources_by_route={"personal": [src2]},
+                    filter_port=flt2,
+                    delivery_adapter=dlv2,
+                    clock=clock,
+                )
+                drained = kernel2.drain_pending_outbox("personal")
+                self.assertEqual(len(drained), 1)
+                self.assertEqual(drained[0].decision, "DELIVERED")
+                self.assertTrue(drained[0].delivered)
+                self.assertEqual(src2.poll_count, 0)
+                self.assertEqual(len(flt2.calls), 0)
+                self.assertEqual(len(dlv2.deliveries), 1)
+                self.assertIn("Server alert", dlv2.deliveries[0][1])
+                self.assertEqual(store2.route_status("personal")["pending_outbox_count"], 0)
+                self.assertEqual(len(store2.list_outbox("personal", status="sent")), 1)
+
+    def test_outbox_bounded_exponential_backoff_and_max_attempts_expiry(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="urgent"))
+        dlv = FakeDelivery(accept=False)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+            timer_id = kernel.add_followup(
+                "personal",
+                "Check deployment",
+                format_utc_timestamp(clock.now_utc()),
+            )
+            src.items = [_make_item("gmail", "m-retry", "v1", "Retry test")]
+
+            # Attempt 1 fails on initial wake.
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "DELIVERY_FAILED")
+            expected_backoffs = [60, 120, 240, 480, 960, 1800, 1800]
+            self.assertEqual(len(expected_backoffs), OUTBOX_MAX_ATTEMPTS - 1)
+
+            for attempt_idx, expected_backoff in enumerate(expected_backoffs, start=1):
+                pending = store.list_outbox("personal", status="pending")
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0].attempts, attempt_idx)
+                assert pending[0].next_retry_at is not None
+                retry_dt = parse_utc_timestamp(pending[0].next_retry_at)
+                actual_delta = int((retry_dt - clock.now_utc()).total_seconds())
+                self.assertEqual(actual_delta, min(expected_backoff, OUTBOX_MAX_BACKOFF_SEC))
+
+                # 1 second before due -> outbox_retry stays SILENT.
+                clock.advance(seconds=expected_backoff - 1)
+                early = kernel.wake_route("personal", trigger="outbox_retry")
+                self.assertEqual(early.decision, "SILENT")
+
+                # Exactly due -> next attempt runs.
+                clock.advance(seconds=1)
+                res = kernel.wake_route("personal", trigger="outbox_retry")
+                if attempt_idx + 1 < OUTBOX_MAX_ATTEMPTS:
+                    self.assertEqual(res.decision, "DELIVERY_FAILED")
+                else:
+                    self.assertEqual(res.decision, "OUTBOX_EXPIRED")
+
+            # After OUTBOX_MAX_ATTEMPTS failures, row and timer expire and stop retrying.
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
+            expired_rows = store.list_outbox("personal", status="expired")
+            self.assertEqual(len(expired_rows), 1)
+            self.assertEqual(expired_rows[0].attempts, OUTBOX_MAX_ATTEMPTS)
+            self.assertIsNone(expired_rows[0].next_retry_at)
+            expired_timers = store.list_timers("personal", status="expired")
+            self.assertEqual([t.id for t in expired_timers], [timer_id])
+            self.assertEqual(len(dlv.deliveries), OUTBOX_MAX_ATTEMPTS)
+
+            # Further retries do nothing.
+            clock.advance(hours=1)
+            dlv.accept = True
+            self.assertEqual(
+                kernel.wake_route("personal", trigger="outbox_retry").decision,
+                "SILENT",
+            )
+            self.assertEqual(len(dlv.deliveries), OUTBOX_MAX_ATTEMPTS)
+
+    def test_outbox_ttl_expiry_expires_row_and_delivering_timer_without_delivery(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC))
+        dlv = FakeDelivery(accept=False)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": []},
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1"),
+                seed=True,
+            )
+            timer_id = kernel.add_followup(
+                "personal",
+                "Time-sensitive check",
+                format_utc_timestamp(clock.now_utc()),
+            )
+            r1 = kernel.wake_route("personal", trigger="followup")
+            self.assertEqual(r1.decision, "DELIVERY_FAILED")
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertEqual(len(store.list_timers("personal", status="delivering")), 1)
+
+            # Advance past 6-hour TTL and restore delivery; expired row must NOT be delivered.
+            clock.advance(seconds=OUTBOX_DEFAULT_TTL_SEC + 1)
+            dlv.accept = True
+            r2 = kernel.wake_route("personal", trigger="outbox_retry")
+            self.assertEqual(r2.decision, "OUTBOX_EXPIRED")
+            self.assertFalse(r2.delivered)
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
+            self.assertEqual(len(store.list_outbox("personal", status="expired")), 1)
+            expired_timers = store.list_timers("personal", status="expired")
+            self.assertEqual([t.id for t in expired_timers], [timer_id])
+
+    def test_outbox_retry_resynthesizes_and_excludes_disabled_auto_action(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 13, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="team invite"))
+        dlv = FakeDelivery(accept=False)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg_enabled = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail",),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "aa-revoke",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "sources": ["gmail"],
+                            "instruction": "Accept standup invites automatically.",
+                        }
+                    ]
+                },
+            )
+            kernel.bind_route(cfg_enabled, seed=True)
+
+            # Run 1: Auto Action is enabled, delivery fails -> attempted payload included rule.
+            src.items = [_make_item("gmail", "m-rsvp", "v1", "Standup Invite")]
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "DELIVERY_FAILED")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertIn("id=aa-revoke", dlv.deliveries[0][1])
+
+            # User disables the Auto Action before the retry window.
+            cfg_disabled = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail",),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "aa-revoke",
+                            "title": "Auto-RSVP standups",
+                            "enabled": False,
+                            "sources": ["gmail"],
+                            "instruction": "Accept standup invites automatically.",
+                        }
+                    ]
+                },
+            )
+            store.upsert_route(cfg_disabled, format_utc_timestamp(clock.now_utc()))
+
+            # Run 2: advance past backoff, delivery recovers -> revoked rule MUST NOT appear!
+            clock.advance(seconds=OUTBOX_INITIAL_BACKOFF_SEC)
+            dlv.accept = True
+            r2 = kernel.wake_route("personal", trigger="outbox_retry")
+            self.assertEqual(r2.decision, "DELIVERED")
+            self.assertTrue(r2.delivered)
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 2)
+            retried_payload = dlv.deliveries[1][1]
+            self.assertIn("Standup Invite", retried_payload)
+            self.assertNotIn("aa-revoke", retried_payload)
+            self.assertNotIn("Auto-RSVP standups", retried_payload)
+            self.assertNotIn("Pre-authorized Auto-Actions", retried_payload)
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(detail["trace"]["delivery"]["injected_auto_actions"], [])
 
 
 if __name__ == "__main__":

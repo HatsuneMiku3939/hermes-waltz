@@ -265,6 +265,91 @@ class TestWaltzScheduler(unittest.TestCase):
                 scheduler.is_poll_due("daytime", now=datetime(2026, 12, 15, 13, 0, tzinfo=UTC))
             )
 
+    def test_due_outbox_emits_outbox_retry_wake_respecting_backoff_and_expiry(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 1, 0, 0, tzinfo=UTC))
+        now_iso = format_utc_timestamp(clock.now_utc())
+        with WaltzStore(":memory:") as store:
+            scheduler = WaltzScheduler(store, clock=clock)
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="sess-1",
+                    poll_interval_sec=3600,
+                    timezone="UTC",
+                    settings={
+                        "quiet_hours": {
+                            "enabled": True,
+                            "start": "00:00",
+                            "end": "06:00",
+                        }
+                    },
+                ),
+                now_iso,
+            )
+            store.mark_seeded("personal", now_iso)
+
+            # Enqueue pending outbox row and schedule retry 60s in the future.
+            record = store.enqueue_outbox(
+                "personal",
+                digest_hash="deadbeef12345678",
+                summary="retry me",
+                payload_data={"trigger": "poll"},
+                now_iso=now_iso,
+                expires_at=format_utc_timestamp(clock.now_utc() + timedelta(hours=6)),
+                items=[],
+                timer_ids=[],
+            )
+            assert record is not None
+            store.mark_outbox_retry(
+                "personal",
+                record.id,
+                next_retry_at=format_utc_timestamp(clock.now_utc() + timedelta(seconds=60)),
+                last_error="transient",
+                now_iso=now_iso,
+            )
+
+            # Before backoff expires -> not due yet.
+            clock.advance(seconds=30)
+            self.assertFalse(scheduler.has_due_outbox("personal"))
+            self.assertEqual(scheduler.due_wakes(), [])
+
+            # At backoff -> emits outbox_retry even during quiet hours.
+            clock.advance(seconds=30)
+            self.assertTrue(scheduler.is_quiet_hours("personal"))
+            self.assertTrue(scheduler.has_due_outbox("personal"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="personal", trigger="outbox_retry", force_brief=False)],
+            )
+
+            # If next_retry_at exceeds TTL, has_due_outbox still wakes once expires_at passes.
+            store.mark_outbox_retry(
+                "personal",
+                record.id,
+                next_retry_at=format_utc_timestamp(clock.now_utc() + timedelta(hours=10)),
+                last_error="transient",
+                now_iso=format_utc_timestamp(clock.now_utc()),
+            )
+            self.assertFalse(scheduler.has_due_outbox("personal"))
+            clock.advance(hours=6)
+            self.assertTrue(scheduler.has_due_outbox("personal"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="personal", trigger="outbox_retry", force_brief=False)],
+            )
+
+            # Once expired -> outbox_retry is no longer due and scheduler falls back to normal poll.
+            store.expire_stale_outbox(
+                "personal",
+                clock.now_utc(),
+                format_utc_timestamp(clock.now_utc()),
+            )
+            self.assertFalse(scheduler.has_due_outbox("personal"))
+            self.assertEqual(
+                scheduler.due_wakes(),
+                [ScheduledWake(route_id="personal", trigger="poll", force_brief=False)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
