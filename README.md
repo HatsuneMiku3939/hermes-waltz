@@ -341,8 +341,10 @@ hermes-waltz/
 - [Documentation Index](docs/README.md)
 - [Product & User Experience (`docs/prd/001-product.md`)](docs/prd/001-product.md)
 - [Settings UI & Operator Controls (`docs/prd/002-settings-ui.md`)](docs/prd/002-settings-ui.md)
+- [Sources, Triage & Post-Triage Automation (`docs/prd/003-sources-triage-automation.md`)](docs/prd/003-sources-triage-automation.md)
 - [Design Principles (`docs/design/000-principles.md`)](docs/design/000-principles.md)
 - [Kernel & Plugin Architecture (`docs/design/001-architecture.md`)](docs/design/001-architecture.md)
+- [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
 
 ---
 
