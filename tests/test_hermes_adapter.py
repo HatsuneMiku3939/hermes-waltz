@@ -32,6 +32,7 @@ from waltz.hermes_adapter import (
     register,
     resolve_active_db_path,
 )
+from waltz.hermes_adapter.chat_port import ChatResult
 from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
 from waltz.kernel.store import WaltzStore
 from waltz.sources.connector_port import ConnectorPort
@@ -200,6 +201,60 @@ class StubPluginContext:
     def trigger_unload(self) -> None:
         for cb in list(self.unload_callbacks):
             cb()
+
+
+class StubChatPort:
+    def __init__(
+        self,
+        *,
+        ensure_result: ChatResult | None = None,
+        pin_result: ChatResult | None = None,
+        submit_result: ChatResult | None = None,
+        ensure_error: Exception | None = None,
+        pin_error: Exception | None = None,
+        submit_error: Exception | None = None,
+    ) -> None:
+        self.ensure_result = ensure_result
+        self.pin_result = pin_result
+        self.submit_result = submit_result
+        self.ensure_error = ensure_error
+        self.pin_error = pin_error
+        self.submit_error = submit_error
+        self.ensure_calls: list[tuple[str, bool]] = []
+        self.pin_calls: list[str] = []
+        self.submit_calls: list[tuple[str, str, bool]] = []
+
+    def ensure_pinned_chat(self, title: str, *, pin: bool = True) -> ChatResult:
+        self.ensure_calls.append((title, pin))
+        if self.ensure_error is not None:
+            raise self.ensure_error
+        if self.ensure_result is not None:
+            return self.ensure_result
+        sid = "local-chat-1"
+        return ChatResult(
+            ok=True,
+            session_id=sid,
+            title=title,
+            session_key=f"agent:main:local:dm:{sid}",
+            pinned=bool(pin),
+            existed=False,
+        )
+
+    def pin_session(self, session_id: str) -> ChatResult:
+        self.pin_calls.append(session_id)
+        if self.pin_error is not None:
+            raise self.pin_error
+        if self.pin_result is not None:
+            return self.pin_result
+        return ChatResult(ok=True, session_id=session_id, pinned=True, existed=True)
+
+    def submit(self, session_id: str, text: str, *, hidden: bool = True) -> ChatResult:
+        self.submit_calls.append((session_id, text, hidden))
+        if self.submit_error is not None:
+            raise self.submit_error
+        if self.submit_result is not None:
+            return self.submit_result
+        return ChatResult(ok=True, session_id=session_id, status="queued")
 
 
 class FakeSource:
@@ -1131,6 +1186,126 @@ class TestHermesDeliveryAdapter(unittest.TestCase):
             self.assertEqual(ctx.injected_messages, [])
             self.assertFalse(adapter.deliver("discord:channel:123", "Hello"))
 
+    def test_local_canonical_key_submits_through_chat_port(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort()
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+            self.assertTrue(adapter.deliver("agent:main:local:dm:local-1", "Hello"))
+            self.assertEqual(chat_port.submit_calls, [("local-1", "Hello", True)])
+            self.assertEqual(ctx.injected_messages, [])
+
+    def test_route_bound_chat_id_takes_precedence_over_canonical_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort()
+            store = types.SimpleNamespace(
+                list_routes=lambda: [
+                    types.SimpleNamespace(
+                        route_id="personal",
+                        session_key="agent:main:local:dm:local-old",
+                        settings={"bound_chat_id": "local-meta"},
+                    )
+                ]
+            )
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port, store=store)
+            self.assertTrue(adapter.deliver("agent:main:local:dm:local-old", "Hello"))
+            self.assertEqual(chat_port.submit_calls, [("local-meta", "Hello", True)])
+
+            empty_meta_store = types.SimpleNamespace(
+                list_routes=lambda: [
+                    types.SimpleNamespace(
+                        route_id="personal",
+                        session_key="agent:main:local:dm:local-old",
+                        settings={"bound_chat_id": "  "},
+                    )
+                ]
+            )
+            adapter2 = HermesDeliveryAdapter(
+                ctx,
+                chat_port=chat_port,
+                store=empty_meta_store,
+            )
+            self.assertTrue(adapter2.deliver("agent:main:local:dm:local-old", "Again"))
+            self.assertEqual(chat_port.submit_calls[-1], ("local-old", "Again", True))
+
+    def test_non_local_key_uses_inject_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort()
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+            self.assertTrue(adapter.deliver("discord:channel:123", "Hello"))
+            self.assertEqual(chat_port.submit_calls, [])
+            self.assertEqual(len(ctx.injected_messages), 1)
+            self.assertEqual(ctx.injected_messages[0]["session_key"], "discord:channel:123")
+
+            ctx.allow_gateway_injection = False
+            self.assertFalse(adapter.deliver("discord:channel:123", "Blocked"))
+
+    def test_chat_not_found_returns_false_without_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort(
+                submit_result=ChatResult(ok=False, error="CHAT_NOT_FOUND", message="gone")
+            )
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+            self.assertFalse(adapter.deliver("agent:main:local:dm:local-1", "Hello"))
+            self.assertEqual(ctx.injected_messages, [])
+
+    def test_chat_timeout_returns_false_without_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort(
+                submit_result=ChatResult(ok=False, error="CHAT_TIMEOUT", message="slow")
+            )
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+            self.assertFalse(adapter.deliver("agent:main:local:dm:local-1", "Hello"))
+            self.assertEqual(ctx.injected_messages, [])
+
+    def test_stale_bound_chat_id_on_non_local_key_never_submits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort()
+            store = types.SimpleNamespace(
+                list_routes=lambda: [
+                    types.SimpleNamespace(
+                        route_id="personal",
+                        session_key="discord:dm:1",
+                        settings={"bound_chat_id": "local-stale"},
+                    )
+                ]
+            )
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port, store=store)
+            self.assertTrue(adapter.deliver("discord:dm:1", "Hello"))
+            self.assertEqual(chat_port.submit_calls, [])
+            self.assertEqual(len(ctx.injected_messages), 1)
+            self.assertEqual(ctx.injected_messages[0]["session_key"], "discord:dm:1")
+
+    def test_chat_unavailable_or_too_old_falls_back_to_inject_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            for error in ("CHAT_UNAVAILABLE", "HERMES_TOO_OLD"):
+                chat_port = StubChatPort(
+                    submit_result=ChatResult(ok=False, error=error, message="unavailable")
+                )
+                adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+                self.assertTrue(adapter.deliver("agent:main:local:dm:local-1", "Hello"))
+                self.assertEqual(len(ctx.injected_messages), 1)
+                ctx.injected_messages.clear()
+
+                ctx.allow_gateway_injection = False
+                self.assertFalse(adapter.deliver("agent:main:local:dm:local-1", "Blocked"))
+                ctx.injected_messages.clear()
+                ctx.allow_gateway_injection = True
+
+    def test_submit_exception_returns_false_without_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort(submit_error=RuntimeError("boom"))
+            adapter = HermesDeliveryAdapter(ctx, chat_port=chat_port)
+            self.assertFalse(adapter.deliver("agent:main:local:dm:local-1", "Hello"))
+            self.assertEqual(ctx.injected_messages, [])
+
 
 class TestWaltzPluginEndToEnd(unittest.TestCase):
     def test_register_reexport_and_cleanup(self) -> None:
@@ -1450,6 +1625,333 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 assert stored is not None
                 self.assertEqual(stored.poll_interval_sec, 900)
                 self.assertEqual(stored.timezone, "Asia/Tokyo")
+            finally:
+                runtime.close()
+
+    def test_bind_ensure_chat_creates_binds_and_reports_chat_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            runtime.register_tools()
+            try:
+                bind_props = ctx.tools["waltz_bind"]["schema"]["properties"]
+                self.assertIn("ensure_chat", bind_props)
+                self.assertIn("pin_chat", bind_props)
+
+                resp = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertTrue(resp["ok"])
+                self.assertEqual(chat_port.ensure_calls, [("Waltz", True)])
+                self.assertEqual(resp["session_key"], "agent:main:local:dm:local-chat-1")
+                self.assertEqual(
+                    resp["chat_binding"],
+                    {
+                        "chat_id": "local-chat-1",
+                        "title": "Waltz",
+                        "session_key": "agent:main:local:dm:local-chat-1",
+                        "pinned": True,
+                        "existed": False,
+                    },
+                )
+                self.assertIn("previous_session_key", resp)
+                stored = runtime.store.get_route("personal")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.session_key, "agent:main:local:dm:local-chat-1")
+                self.assertEqual(stored.settings["bound_chat_id"], "local-chat-1")
+                self.assertEqual(stored.settings["bound_chat_title"], "Waltz")
+                self.assertTrue(stored.settings["bound_chat_pinned"])
+
+                resp_named = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "work", "ensure_chat": "Waltz Work", "seed": False}
+                    )
+                )
+                self.assertTrue(resp_named["ok"])
+                self.assertEqual(chat_port.ensure_calls[-1], ("Waltz Work", True))
+                work = runtime.store.get_route("work")
+                assert work is not None
+                self.assertEqual(work.settings["bound_chat_title"], "Waltz Work")
+
+                for i, disabled in enumerate(("", False)):
+                    route_id = f"plain-{i}"
+                    chat_port.ensure_calls.clear()
+                    plain = json.loads(
+                        runtime.handle_bind(
+                            {
+                                "route_id": route_id,
+                                "session_key": f"discord:dm:{i}",
+                                "ensure_chat": disabled,
+                                "seed": False,
+                            }
+                        )
+                    )
+                    self.assertTrue(plain["ok"])
+                    self.assertEqual(chat_port.ensure_calls, [])
+                    self.assertNotIn("chat_binding", plain)
+                    plain_route = runtime.store.get_route(route_id)
+                    assert plain_route is not None
+                    self.assertEqual(plain_route.settings["bound_chat_id"], "")
+            finally:
+                runtime.close()
+
+    def test_bind_ensure_chat_failure_leaves_route_unbound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort(
+                ensure_result=ChatResult(
+                    ok=False,
+                    error="CHAT_UNAVAILABLE",
+                    message="no runner",
+                )
+            )
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                resp = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp["error"], "CHAT_UNAVAILABLE")
+                self.assertIsNone(runtime.store.get_route("personal"))
+            finally:
+                runtime.close()
+
+    def test_bind_ensure_chat_exception_returns_failure_without_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort(ensure_error=RuntimeError("authority exploded"))
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                resp = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp["error"], "CHAT_ENSURE_FAILED")
+                self.assertIn("authority exploded", resp["message"])
+                self.assertIsNone(runtime.store.get_route("personal"))
+            finally:
+                runtime.close()
+
+    def test_rebind_ensure_route_to_discord_clears_chat_metadata_and_delivers_injected(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                ensured = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertTrue(ensured["ok"])
+                rebound = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:1",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(rebound["ok"])
+                self.assertEqual(rebound["session_key"], "discord:dm:1")
+                stored = runtime.store.get_route("personal")
+                assert stored is not None
+                self.assertEqual(stored.session_key, "discord:dm:1")
+                self.assertEqual(stored.settings["bound_chat_id"], "")
+                self.assertEqual(stored.settings["bound_chat_title"], "")
+                self.assertFalse(stored.settings["bound_chat_pinned"])
+
+                adapter = HermesDeliveryAdapter(
+                    ctx,
+                    chat_port=chat_port,
+                    store=runtime.store,
+                )
+                self.assertTrue(adapter.deliver("discord:dm:1", "Hello"))
+                self.assertEqual(chat_port.submit_calls, [])
+                self.assertEqual(len(ctx.injected_messages), 1)
+                self.assertEqual(ctx.injected_messages[0]["session_key"], "discord:dm:1")
+            finally:
+                runtime.close()
+
+    def test_bind_ensure_chat_failure_preserves_existing_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                first = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:7",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(first["ok"])
+                chat_port.ensure_result = ChatResult(
+                    ok=False,
+                    error="CHAT_UNAVAILABLE",
+                    message="no runner",
+                )
+                failed = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertFalse(failed["ok"])
+                self.assertEqual(failed["error"], "CHAT_UNAVAILABLE")
+                stored = runtime.store.get_route("personal")
+                assert stored is not None
+                self.assertEqual(stored.session_key, "discord:dm:7")
+                self.assertEqual(stored.settings["bound_chat_id"], "")
+            finally:
+                runtime.close()
+
+    def test_bind_ordinary_and_pin_chat_flag_behaviour(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                ordinary = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "session_key": "discord:dm:1", "seed": False}
+                    )
+                )
+                self.assertTrue(ordinary["ok"])
+                self.assertEqual(chat_port.ensure_calls, [])
+                self.assertEqual(chat_port.pin_calls, [])
+                self.assertEqual(chat_port.submit_calls, [])
+                for key in ("chat_binding", "previous_session_key", "pin_warning"):
+                    self.assertNotIn(key, ordinary)
+                stored = runtime.store.get_route("personal")
+                assert stored is not None
+                self.assertEqual(stored.settings["bound_chat_id"], "")
+                self.assertEqual(stored.settings["bound_chat_title"], "")
+                self.assertFalse(stored.settings["bound_chat_pinned"])
+
+                unpinned = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "no-pin",
+                            "ensure_chat": True,
+                            "pin_chat": False,
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(unpinned["ok"])
+                self.assertEqual(chat_port.ensure_calls[-1], ("Waltz", False))
+                self.assertFalse(unpinned["chat_binding"]["pinned"])
+                no_pin_route = runtime.store.get_route("no-pin")
+                assert no_pin_route is not None
+                self.assertFalse(no_pin_route.settings["bound_chat_pinned"])
+            finally:
+                runtime.close()
+
+    def test_bind_explicit_pin_chat_pins_canonical_local_chat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                pinned = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "legacy",
+                            "session_key": "agent:main:local:dm:local-old",
+                            "pin_chat": True,
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(pinned["ok"])
+                self.assertEqual(chat_port.pin_calls, ["local-old"])
+                self.assertEqual(chat_port.ensure_calls, [])
+                legacy_route = runtime.store.get_route("legacy")
+                assert legacy_route is not None
+                self.assertEqual(legacy_route.session_key, "agent:main:local:dm:local-old")
+                self.assertTrue(legacy_route.settings["bound_chat_pinned"])
+
+                chat_port.pin_result = ChatResult(
+                    ok=False,
+                    error="HERMES_TOO_OLD",
+                    message="old",
+                )
+                chat_port.pin_calls.clear()
+                warned = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "legacy-warn",
+                            "session_key": "agent:main:local:dm:local-old",
+                            "pin_chat": True,
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(warned["ok"])
+                self.assertEqual(chat_port.pin_calls, ["local-old"])
+                self.assertIn("HERMES_TOO_OLD", warned["pin_warning"])
+                warn_route = runtime.store.get_route("legacy-warn")
+                assert warn_route is not None
+                self.assertEqual(warn_route.session_key, "agent:main:local:dm:local-old")
+
+                chat_port.pin_calls.clear()
+                unpinned = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "legacy-plain",
+                            "session_key": "agent:main:local:dm:local-old",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(unpinned["ok"])
+                self.assertEqual(chat_port.pin_calls, [])
+                self.assertNotIn("pin_warning", unpinned)
+            finally:
+                runtime.close()
+
+    def test_bind_rebind_with_ensure_chat_reports_previous_session_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            chat_port = StubChatPort()
+            runtime = WaltzPluginRuntime(ctx, chat_port=chat_port)
+            try:
+                first = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:9",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(first["ok"])
+                rebound = json.loads(
+                    runtime.handle_bind(
+                        {"route_id": "personal", "ensure_chat": True, "seed": False}
+                    )
+                )
+                self.assertTrue(rebound["ok"])
+                self.assertEqual(rebound["previous_session_key"], "discord:dm:9")
+                self.assertEqual(rebound["session_key"], "agent:main:local:dm:local-chat-1")
+                stored = runtime.store.get_route("personal")
+                assert stored is not None
+                self.assertEqual(stored.session_key, "agent:main:local:dm:local-chat-1")
+                self.assertEqual(stored.settings["bound_chat_id"], "local-chat-1")
             finally:
                 runtime.close()
 

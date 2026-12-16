@@ -71,3 +71,4 @@ File concrete upstream feature proposals on `NousResearch/hermes-agent` and migr
 1. Official capability-gated `PluginContext` API (`connectors.read` / `connectors.invoke`, `ctx.call_connector(...)`, `ctx.call_mcp(...)`) that also works under `plugins.isolation: host`.
 2. Official `ctx.session_key()` API replacing lazy `gateway.session_context.bound_session_key`.
 3. Promote `allow_gateway_injection` into the standard `capabilities:` manifest consent flow (`plugin_capabilities.py`) and support lease-free background `ctx.fork_session(session_key=...)`.
+4. Optional core patch to restore closed/ended local sessions in `gateway/run_plugin_injection.py` so standard `ctx.inject_message` works for closed or restarted local chats, allowing the private Waltz authority chat port (`waltz/hermes_adapter/chat_port.py`) to migrate to official APIs later.

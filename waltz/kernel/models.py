@@ -227,6 +227,9 @@ def default_route_settings() -> dict[str, Any]:
         "triage_rules": [],
         "auto_actions": [],
         "workspace_dir": "",
+        "bound_chat_id": "",
+        "bound_chat_title": "",
+        "bound_chat_pinned": False,
     }
 
 
@@ -424,6 +427,13 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw_workspace_dir = raw.get("workspace_dir")
     workspace_dir = raw_workspace_dir.strip() if isinstance(raw_workspace_dir, str) else ""
 
+    raw_bound_chat_id = raw.get("bound_chat_id")
+    bound_chat_id = raw_bound_chat_id.strip() if isinstance(raw_bound_chat_id, str) else ""
+    raw_bound_chat_title = raw.get("bound_chat_title")
+    bound_chat_title = raw_bound_chat_title.strip() if isinstance(raw_bound_chat_title, str) else ""
+    raw_bound_chat_pinned = raw.get("bound_chat_pinned")
+    bound_chat_pinned = raw_bound_chat_pinned if isinstance(raw_bound_chat_pinned, bool) else False
+
     return {
         "source_configs": source_configs,
         "custom_sources": custom_sources,
@@ -439,6 +449,9 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "triage_rules": triage_rules,
         "auto_actions": auto_actions,
         "workspace_dir": workspace_dir,
+        "bound_chat_id": bound_chat_id,
+        "bound_chat_title": bound_chat_title,
+        "bound_chat_pinned": bound_chat_pinned,
     }
 
 

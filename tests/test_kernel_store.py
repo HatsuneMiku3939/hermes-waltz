@@ -106,6 +106,45 @@ class TestWaltzStore(unittest.TestCase):
             self.assertEqual(meta["seeded_at"], t0)
             self.assertEqual(meta["last_daily_brief_date"], "2026-12-14")
 
+    def test_route_bound_chat_settings_round_trip(self) -> None:
+        with WaltzStore(":memory:") as store:
+            t0 = "2026-12-14T09:00:00+00:00"
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:channel:1",
+                settings={
+                    "bound_chat_id": "chat-1",
+                    "bound_chat_title": "Waltz",
+                    "bound_chat_pinned": True,
+                },
+            )
+            store.upsert_route(cfg, t0)
+            loaded = store.get_route("personal")
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.settings["bound_chat_id"], "chat-1")
+            self.assertEqual(loaded.settings["bound_chat_title"], "Waltz")
+            self.assertEqual(loaded.settings["bound_chat_pinned"], True)
+
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:channel:1",
+                    settings={
+                        "bound_chat_id": "chat-1",
+                        "bound_chat_title": "Waltz",
+                        "bound_chat_pinned": True,
+                        "workspace_dir": "/tmp/w",
+                    },
+                ),
+                "2026-12-14T10:00:00+00:00",
+            )
+            updated = store.get_route("personal")
+            assert updated is not None
+            self.assertEqual(updated.settings["bound_chat_id"], "chat-1")
+            self.assertEqual(updated.settings["bound_chat_title"], "Waltz")
+            self.assertEqual(updated.settings["bound_chat_pinned"], True)
+
     def test_event_diff_reported_and_triaged_silent_transitions(self) -> None:
         with WaltzStore(":memory:") as store:
             now = "2026-12-14T09:00:00+00:00"

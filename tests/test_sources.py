@@ -7,7 +7,13 @@ import urllib.error
 from datetime import UTC, datetime
 from typing import Any
 
-from waltz.kernel.models import InboxItem, compute_snapshot_hash
+from waltz.kernel.models import (
+    InboxItem,
+    RouteConfig,
+    compute_snapshot_hash,
+    default_route_settings,
+    normalize_route_settings,
+)
 from waltz.sources import (
     DEFAULT_GMAIL_QUERY,
     GMAIL_FETCH_EMAILS_TOOL,
@@ -23,6 +29,7 @@ from waltz.sources import (
     is_readonly_connector_tool,
     normalize_connector_tool_name,
 )
+from waltz.sources.validation import apply_route_update
 
 
 class FakeClock:
@@ -1024,6 +1031,60 @@ class TestSourceRegistry(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].source, "ci-hooks")
         self.assertEqual(items[0].metadata["tag"], "deploy")
+
+
+class TestBoundChatSettings(unittest.TestCase):
+    def test_defaults_and_normalize(self) -> None:
+        defaults = default_route_settings()
+        self.assertEqual(defaults["bound_chat_id"], "")
+        self.assertEqual(defaults["bound_chat_title"], "")
+        self.assertEqual(defaults["bound_chat_pinned"], False)
+
+        normalized = normalize_route_settings(
+            {
+                "bound_chat_id": "  chat-1  ",
+                "bound_chat_title": "  Waltz  ",
+                "bound_chat_pinned": True,
+            }
+        )
+        self.assertEqual(normalized["bound_chat_id"], "chat-1")
+        self.assertEqual(normalized["bound_chat_title"], "Waltz")
+        self.assertEqual(normalized["bound_chat_pinned"], True)
+
+        fallback = normalize_route_settings(
+            {"bound_chat_id": 123, "bound_chat_title": None, "bound_chat_pinned": "yes"}
+        )
+        self.assertEqual(fallback["bound_chat_id"], "")
+        self.assertEqual(fallback["bound_chat_title"], "")
+        self.assertEqual(fallback["bound_chat_pinned"], False)
+
+    def test_apply_route_update_persists_and_preserves(self) -> None:
+        existing = RouteConfig(route_id="personal", session_key="discord:1")
+        updated = apply_route_update(
+            existing,
+            {
+                "bound_chat_id": " chat-1 ",
+                "bound_chat_title": " Waltz ",
+                "bound_chat_pinned": True,
+            },
+            (),
+        )
+        self.assertEqual(updated.settings["bound_chat_id"], "chat-1")
+        self.assertEqual(updated.settings["bound_chat_title"], "Waltz")
+        self.assertTrue(updated.settings["bound_chat_pinned"])
+
+        preserved = apply_route_update(updated, {"workspace_dir": "/tmp/w"}, ())
+        self.assertEqual(preserved.settings["bound_chat_id"], "chat-1")
+        self.assertEqual(preserved.settings["bound_chat_title"], "Waltz")
+        self.assertTrue(preserved.settings["bound_chat_pinned"])
+
+        for bad in (
+            {"bound_chat_id": 123},
+            {"bound_chat_title": []},
+            {"bound_chat_pinned": "true"},
+        ):
+            with self.assertRaises(ValueError):
+                apply_route_update(existing, bad, ())
 
 
 if __name__ == "__main__":

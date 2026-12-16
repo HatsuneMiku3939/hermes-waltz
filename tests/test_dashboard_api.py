@@ -155,6 +155,9 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "triage_rules": [],
                 "auto_actions": [],
                 "workspace_dir": "",
+                "bound_chat_id": "",
+                "bound_chat_title": "",
+                "bound_chat_pinned": False,
             },
         )
         self.assertFalse(route_entry["route"]["pending_manual_wake"])

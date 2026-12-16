@@ -46,6 +46,14 @@ config_schema:
     type: int
     default: 300
     description: "Default triage timeout in seconds (10-1800) for newly bound routes."
+  default_ensure_chat_title:
+    type: str
+    default: ""
+    description: "Optional default local chat title for newly bound routes (empty disables ensure_chat)."
+  default_pin_chat:
+    type: bool
+    default: true
+    description: "Whether a chat ensured by ensure_chat is pinned by default for newly bound routes."
   hermes_bin:
     type: str
     default: "hermes"

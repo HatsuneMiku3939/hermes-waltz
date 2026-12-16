@@ -14,9 +14,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from waltz.hermes_adapter.chat_port import HermesChatPort
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
 from waltz.hermes_adapter.db_path import record_active_db_path
-from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
+from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter, local_chat_session_id
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
@@ -101,6 +102,22 @@ _WALTZ_BIND_SCHEMA: dict[str, Any] = {
                 "does not flood the channel with historical alerts."
             ),
             "default": True,
+        },
+        "ensure_chat": {
+            "type": ["string", "boolean"],
+            "description": (
+                "Optional dedicated local chat title (true means 'Waltz'; empty/false disables). "
+                "Creates or adopts a titled local Hermes chat through the session authority and "
+                "binds this route to it. Opt-in."
+            ),
+        },
+        "pin_chat": {
+            "type": "boolean",
+            "description": (
+                "Pin the ensured local chat (default true when ensure_chat is used). With "
+                "ensure_chat omitted, explicitly passing true pins an already-bound canonical "
+                "local chat and reports failure non-fatally as pin_warning."
+            ),
         },
     },
     "additionalProperties": False,
@@ -558,6 +575,24 @@ def _resolve_bound_session_key() -> str | None:
     return None
 
 
+def _resolve_ensure_chat_title(
+    args: dict[str, Any],
+    route_defaults: dict[str, Any],
+    default_title: Any,
+) -> str:
+    if "ensure_chat" in args:
+        source = args["ensure_chat"]
+    elif "ensure_chat" in route_defaults:
+        source = route_defaults["ensure_chat"]
+    else:
+        source = default_title
+    if source is True:
+        return "Waltz"
+    if isinstance(source, str) and source.strip():
+        return source.strip()
+    return ""
+
+
 class WaltzPluginRuntime:
     """Owns the Waltz Kernel, SQLite store, scheduler task, and tool handlers."""
 
@@ -570,6 +605,7 @@ class WaltzPluginRuntime:
         registry: SourceRegistry | None = None,
         max_concurrent_routes: int | None = None,
         retention_days: int | None = None,
+        chat_port: Any | None = None,
     ) -> None:
         self.ctx = ctx
         self.clock: Clock = clock or SystemClock()
@@ -609,7 +645,14 @@ class WaltzPluginRuntime:
             if llm is not None
             else None
         )
-        self.delivery_adapter = HermesDeliveryAdapter(ctx)
+        self.chat_port = (
+            chat_port if chat_port is not None else HermesChatPort(owner_home=self._owner_home)
+        )
+        self.delivery_adapter = HermesDeliveryAdapter(
+            ctx,
+            chat_port=self.chat_port,
+            store=self.store,
+        )
 
         self.kernel = WaltzKernel(
             self.store,
@@ -999,13 +1042,28 @@ class WaltzPluginRuntime:
         raw_route_id = args.get("route_id", "personal")
         route_id = str(raw_route_id).strip() or "personal"
 
+        route_defaults = self._routes_config.get(route_id, {})
+        existing = self.store.get_route(route_id)
+        ensure_title = _resolve_ensure_chat_title(
+            args,
+            route_defaults,
+            self.ctx.get_config("default_ensure_chat_title", ""),
+        )
+        if "pin_chat" in args:
+            raw_pin_chat = args["pin_chat"]
+        elif "pin_chat" in route_defaults:
+            raw_pin_chat = route_defaults["pin_chat"]
+        else:
+            raw_pin_chat = self.ctx.get_config("default_pin_chat", True)
+        pin_chat_for_ensure = raw_pin_chat if isinstance(raw_pin_chat, bool) else True
+
         explicit_session = args.get("session_key")
-        session_key = (
+        resolved_session_key = (
             explicit_session.strip()
             if isinstance(explicit_session, str) and explicit_session.strip()
             else _resolve_bound_session_key()
         )
-        if not session_key:
+        if not ensure_title and not resolved_session_key:
             return _json_dumps(
                 {
                     "ok": False,
@@ -1016,9 +1074,9 @@ class WaltzPluginRuntime:
                     ),
                 }
             )
-
-        route_defaults = self._routes_config.get(route_id, {})
-        existing = self.store.get_route(route_id)
+        previous_session_key = (
+            existing.session_key if existing is not None else (resolved_session_key or "")
+        )
 
         if "sources" in args and args["sources"] is not None:
             source_specs = list(args["sources"])
@@ -1075,6 +1133,83 @@ class WaltzPluginRuntime:
                             "message": str(exc),
                         }
                     )
+
+        chat_binding: dict[str, Any] | None = None
+        pin_warning = ""
+        if ensure_title:
+            try:
+                result = self.chat_port.ensure_pinned_chat(ensure_title, pin=pin_chat_for_ensure)
+            except Exception as exc:
+                logger.warning("Waltz ensure_pinned_chat failed: %s", exc)
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "CHAT_ENSURE_FAILED",
+                        "message": f"Chat ensure failed: {exc}",
+                    }
+                )
+            if result is None:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "CHAT_ENSURE_FAILED",
+                        "message": "Failed to ensure dedicated chat.",
+                    }
+                )
+            if not result.ok:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": result.error or "CHAT_ENSURE_FAILED",
+                        "message": result.message or "Failed to ensure dedicated chat.",
+                    }
+                )
+            if not result.session_key:
+                return _json_dumps(
+                    {
+                        "ok": False,
+                        "error": "CHAT_ENSURE_FAILED",
+                        "message": "Hermes returned no session_key for the ensured chat.",
+                    }
+                )
+            session_key = result.session_key
+            title = result.title or ensure_title
+            chat_binding = {
+                "chat_id": result.session_id,
+                "title": title,
+                "session_key": result.session_key,
+                "pinned": bool(result.pinned),
+                "existed": bool(result.existed),
+            }
+            existing_settings["bound_chat_id"] = result.session_id
+            existing_settings["bound_chat_title"] = title
+            existing_settings["bound_chat_pinned"] = bool(result.pinned)
+        else:
+            session_key = resolved_session_key or ""
+            fits_local = bool(local_chat_session_id(session_key))
+            same_key = existing is not None and existing.session_key == session_key
+            if not fits_local or not same_key:
+                existing_settings["bound_chat_id"] = ""
+                existing_settings["bound_chat_title"] = ""
+                existing_settings["bound_chat_pinned"] = False
+            if "pin_chat" in args and args.get("pin_chat") is True:
+                local_id = local_chat_session_id(session_key)
+                if local_id:
+                    try:
+                        pin_result = self.chat_port.pin_session(local_id)
+                    except Exception as exc:
+                        logger.warning("Waltz pin_session failed: %s", exc)
+                        pin_result = None
+                    if pin_result is not None and pin_result.ok:
+                        existing_settings["bound_chat_pinned"] = True
+                    else:
+                        pin_error = (
+                            pin_result.error if pin_result is not None else ""
+                        ) or "CHAT_UNAVAILABLE"
+                        pin_message = (
+                            pin_result.message if pin_result is not None else ""
+                        ) or "could not pin bound local chat"
+                        pin_warning = f"{pin_error}: {pin_message}"
 
         existing_source_configs = existing_settings.get("source_configs")
         existing_custom_sources = existing_settings.get("custom_sources")
@@ -1174,19 +1309,23 @@ class WaltzPluginRuntime:
             settings=existing_settings,
         )
         wake_result = self.kernel.bind_route(config, seed=seed)
-        return _json_dumps(
-            {
-                "ok": True,
-                "route_id": route_id,
-                "session_key": session_key,
-                "sources": list(source_names),
-                "poll_interval_sec": poll_interval_sec,
-                "daily_brief_time": daily_brief_time,
-                "timezone": timezone,
-                "workspace_dir": config.settings.get("workspace_dir", ""),
-                "wake": _wake_result_to_dict(wake_result),
-            }
-        )
+        payload: dict[str, Any] = {
+            "ok": True,
+            "route_id": route_id,
+            "session_key": session_key,
+            "sources": list(source_names),
+            "poll_interval_sec": poll_interval_sec,
+            "daily_brief_time": daily_brief_time,
+            "timezone": timezone,
+            "workspace_dir": config.settings.get("workspace_dir", ""),
+            "wake": _wake_result_to_dict(wake_result),
+        }
+        if ensure_title:
+            payload["chat_binding"] = chat_binding
+            payload["previous_session_key"] = previous_session_key
+        if pin_warning:
+            payload["pin_warning"] = pin_warning
+        return _json_dumps(payload)
 
     def handle_status(self, args: dict[str, Any], **kwargs: Any) -> str:
         """Tool handler for waltz_status."""

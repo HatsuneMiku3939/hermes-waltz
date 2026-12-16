@@ -247,6 +247,33 @@ def validate_workspace_dir(raw_workspace_dir: Any) -> str:
     return trimmed
 
 
+def validate_bound_chat_id(raw: Any) -> str:
+    """Validate optional bound_chat_id string (None -> '', trimmed)."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("'bound_chat_id' must be a string.")
+    return raw.strip()
+
+
+def validate_bound_chat_title(raw: Any) -> str:
+    """Validate optional bound_chat_title string (None -> '', trimmed)."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("'bound_chat_title' must be a string.")
+    return raw.strip()
+
+
+def validate_bound_chat_pinned(raw: Any) -> bool:
+    """Validate bound_chat_pinned boolean (None -> False)."""
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise ValueError("'bound_chat_pinned' must be a boolean.")
+    return raw
+
+
 def _validate_source_scoped_rules(
     raw: Any,
     *,
@@ -618,6 +645,9 @@ def apply_route_update(
         "triage_rules",
         "auto_actions",
         "workspace_dir",
+        "bound_chat_id",
+        "bound_chat_title",
+        "bound_chat_pinned",
     ):
         if key in body:
             merged_input[key] = body[key]
@@ -695,6 +725,21 @@ def apply_route_update(
         if "workspace_dir" in merged_input
         else existing_settings["workspace_dir"]
     )
+    bound_chat_id = (
+        validate_bound_chat_id(merged_input["bound_chat_id"])
+        if "bound_chat_id" in merged_input
+        else existing_settings["bound_chat_id"]
+    )
+    bound_chat_title = (
+        validate_bound_chat_title(merged_input["bound_chat_title"])
+        if "bound_chat_title" in merged_input
+        else existing_settings["bound_chat_title"]
+    )
+    bound_chat_pinned = (
+        validate_bound_chat_pinned(merged_input["bound_chat_pinned"])
+        if "bound_chat_pinned" in merged_input
+        else existing_settings["bound_chat_pinned"]
+    )
 
     return RouteConfig(
         route_id=existing.route_id,
@@ -718,5 +763,8 @@ def apply_route_update(
             "triage_rules": triage_rules,
             "auto_actions": auto_actions,
             "workspace_dir": workspace_dir,
+            "bound_chat_id": bound_chat_id,
+            "bound_chat_title": bound_chat_title,
+            "bound_chat_pinned": bound_chat_pinned,
         },
     )

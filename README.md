@@ -123,6 +123,14 @@ Hermes (waltz_bind):
   (13 existing items recorded; no alert flood).
 ```
 
+Optional `ensure_chat` / `pin_chat` arguments let `waltz_bind` create or adopt a dedicated local chat (`ensure_chat: true` uses the title `"Waltz"`; a non-empty string uses that exact title), pin it when `pin_chat` is `true` (the default), and bind the route to it:
+
+```text
+waltz_bind(route="personal", ensure_chat=true, pin_chat=true)
+```
+
+When a route is bound to a local chat, wake payloads are delivered as hidden turns through Hermes's canonical session authority (`session.create` with titles + sidebar `session.mutate`), so delivery works when the chat is closed or the app is not viewing it and after a gateway restart; the reply is persisted and normal reply push notifies. On older Hermes or when the chat port is unavailable, delivery falls back to `ctx.inject_message`. `waltz_bind` never writes SQLite directly; failed chat creation returns a structured error (`CHAT_UNAVAILABLE`, `HERMES_TOO_OLD`, `CHAT_TITLE_ARCHIVED`, `CHAT_TITLE_HIDDEN`, `CHAT_ENSURE_FAILED`, `CHAT_NOT_FOUND`) without binding. If a bound chat is later deleted, delivery fails and the outbox retries; re-run `waltz_bind` with `ensure_chat` to recreate it. `ensure_chat` is opt-in, so ordinary Discord/Telegram/CLI bindings are unchanged. Without `ensure_chat`, passing `pin_chat: true` attempts to pin an already-bound canonical local chat and returns a non-fatal `pin_warning` on failure; existing bindings are never auto-pinned.
+
 Later, ask about state or change settings directly in conversation — no config file editing required:
 
 ```text
@@ -285,11 +293,13 @@ hermes plugins doctor hermes-waltz
 hermes gateway restart
 ```
 
-You can also inspect or edit plugin-level defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`, `default_daily_brief_enabled`, `default_daily_brief_time`, `default_triage_mode`, `default_triage_timeout_sec`, `hermes_bin`) with:
+You can also inspect or edit plugin-level defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`, `default_daily_brief_enabled`, `default_daily_brief_time`, `default_triage_mode`, `default_triage_timeout_sec`, `default_ensure_chat_title`, `default_pin_chat`, `hermes_bin`) with:
 
 ```bash
 hermes plugins config hermes-waltz
 ```
+
+Route config defaults `routes.<id>.ensure_chat` and `routes.<id>.pin_chat` are also supported; `default_ensure_chat_title` defaults to `""` (disabled) and `default_pin_chat` defaults to `true`.
 
 ### 3. Bind Your First Route
 
@@ -306,7 +316,7 @@ Hermes Waltz registers **6 tools** and **1 bundled operator skill** (`hermes-wal
 
 | Tool | Purpose |
 | --- | --- |
-| `waltz_bind` | Bind a named route (`personal`, `work`, ...) to the current session, capture `workspace_dir`, and run a silent baseline seed |
+| `waltz_bind` | Bind a named route (`personal`, `work`, ...) to the current session, capture `workspace_dir`, and run a silent baseline seed; optional `ensure_chat` creates/adopts a pinned local chat and `pin_chat` controls pinning |
 | `waltz_configure` | Live-edit any route setting from chat (sources, `extra_params`, `custom_sources`, quiet hours, daily brief, triage mode/instructions, source-scoped `triage_rules`, `auto_actions`) |
 | `waltz_status` | Read durable SQLite state (active timers, recent runs, tracked events, source errors) |
 | `waltz_followup` | Schedule a durable one-shot follow-up timer (`delay` e.g. `"1h30m"`, `delay_minutes`, or ISO-8601 UTC `due_at`) |
