@@ -15,7 +15,7 @@ After completing this plan, Hermes Waltz will execute due wakes across multiple 
 - [x] (2026-12-16 09:40Z) Migrated Batch 4 tracking issues to public GitHub Issues (`#67`, `#68`) and authored this ExecPlan with Milestones 1 through 3.
 - [x] (2026-12-16 09:35Z) Milestone 1 (`#67`): Bounded `ThreadPoolExecutor` multi-route execution isolation in `WaltzPluginRuntime.run_scheduler_tick_sync()` with `max_concurrent_routes` config and concurrent regression tests.
 - [x] (2026-12-16 09:40Z) Milestone 2 (`#68`): `WaltzStore.prune_history()` + periodic throttled pruning (`retention_days` config) and `WaltzStore.route_summary_stats()` (24h / 7d) exposed in `route_status()`, Dashboard `/overview`, and `desktop/plugin.js`.
-- [ ] Milestone 3 (`v0.13.0` release): Bump version to `0.13.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.13.0]` release notes to `CHANGELOG.md`.
+- [x] (2026-12-16 09:50Z) Milestone 3 (`v0.13.0` release): Bumped version to `0.13.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and added `[0.13.0]` release notes to `CHANGELOG.md`.
 
 ## Surprises & Discoveries
 

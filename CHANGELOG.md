@@ -2,6 +2,13 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.13.0] — 2026-12-16
+
+### Added
+- **Multi-Route Parallel Execution Isolation (`#67`):** Execute due wakes across multiple routes concurrently via a bounded `ThreadPoolExecutor` (`max_concurrent_routes` in `plugin.yaml`, default `4`, clamped `1..16`, inline when single-route) with per-route exception isolation and preserved per-route single-flight locking, preventing a slow Full Triage run (default `300s`, configurable up to `1800s`) from blocking sibling routes.
+- **SQLite History Retention / Pruning & 24h/7d Summary Statistics (`#68`):** Added `WaltzStore.prune_history()` (`retention_days` in `plugin.yaml`, default `30`, `0` disables) with hourly throttled pruning of aged `runs`, `triage_results`, and terminal (`sent`/`expired`) `outbox` rows while strictly preserving active state, plus `WaltzStore.route_summary_stats()` (`24h`/`7d` rollups) exposed in `route_status()`, `/overview`, and a compact stats strip in `desktop/plugin.js`.
+- **Triage Provider & Model Dropdowns (`#66`):** Replaced free-text Triage Provider / Model inputs in `desktop/plugin.js` with native `.hw-select` dropdowns populated dynamically from Gateway JSON-RPC `model.options` (with `Default` and saved-value fallback options).
+
 ## [0.12.0] — 2026-12-16
 
 ### Added
