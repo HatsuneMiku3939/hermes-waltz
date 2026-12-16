@@ -161,7 +161,7 @@ MIN_TRIAGE_TIMEOUT_SEC = 10
 MAX_TRIAGE_TIMEOUT_SEC = 1800
 MAX_INSTRUCTIONS_LEN = 10_000
 MAX_WORKSPACE_DIR_LEN = 1024
-MAX_AUTO_ACTIONS = 20
+MAX_AUTO_ACTIONS = 100
 MAX_AUTO_ACTION_TITLE_LEN = 120
 MAX_AUTO_ACTION_INSTRUCTION_LEN = 3000
 DEFAULT_BRIEF_INSTRUCTIONS = (
@@ -217,11 +217,22 @@ def _normalize_auto_actions(raw: Any) -> list[dict[str, Any]]:
         )
         raw_enabled = entry.get("enabled")
         enabled = raw_enabled if isinstance(raw_enabled, bool) else True
+        raw_sources = entry.get("sources")
+        sources: list[str] = []
+        if isinstance(raw_sources, list):
+            seen_sources: set[str] = set()
+            for src in raw_sources:
+                if isinstance(src, str) and src.strip():
+                    src_norm = src.strip().lower()
+                    if src_norm not in seen_sources:
+                        seen_sources.add(src_norm)
+                        sources.append(src_norm)
         normalized.append(
             {
                 "id": action_id,
                 "title": raw_title.strip()[:MAX_AUTO_ACTION_TITLE_LEN],
                 "enabled": enabled,
+                "sources": sources,
                 "instruction": raw_instruction.strip()[:MAX_AUTO_ACTION_INSTRUCTION_LEN],
             }
         )

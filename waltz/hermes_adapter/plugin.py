@@ -270,17 +270,26 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
         "auto_actions": {
             "type": "array",
             "description": (
-                "List of pre-authorized post-triage Auto-Action rules (up to 20 entries: "
-                "{id?, title, enabled?, instruction}). Enabled rules are injected when Waltz "
+                "List of pre-authorized post-triage Auto-Action rules (up to 100 entries: "
+                "{id?, title, enabled?, sources?, instruction}). Enabled rules matching the "
+                "wake's present sources (or with empty/omitted sources) are injected when Waltz "
                 "wakes the bound channel after triage so Hermes can act without asking first."
             ),
-            "maxItems": 20,
+            "maxItems": 100,
             "items": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
                     "title": {"type": "string", "maxLength": 120},
                     "enabled": {"type": "boolean", "default": True},
+                    "sources": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional list of source names (e.g. ['gmail']); "
+                            "empty/omitted matches all sources."
+                        ),
+                    },
                     "instruction": {"type": "string", "maxLength": 3000},
                 },
                 "required": ["title", "instruction"],

@@ -1390,6 +1390,84 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(len(dlv.deliveries), 3)
             self.assertNotIn("Pre-authorized Auto-Actions", dlv.deliveries[2][1])
 
+    def test_auto_actions_sources_filter(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="urgent"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src, gcal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail", "googlecalendar"),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "gmail-only",
+                            "title": "Draft VIP reply",
+                            "enabled": True,
+                            "sources": [" Gmail ", "gmail"],
+                            "instruction": "Draft a reply to VIP emails.",
+                        },
+                        {
+                            "id": "gcal-only",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "sources": ["googlecalendar"],
+                            "instruction": "Accept recurring standup invites.",
+                        },
+                        {
+                            "id": "all-src",
+                            "title": "Log urgent items",
+                            "enabled": True,
+                            "sources": [],
+                            "instruction": "Record urgent alerts in daily notes.",
+                        },
+                    ]
+                },
+            )
+            self.assertEqual(cfg.settings["auto_actions"][0]["sources"], ["gmail"])
+            self.assertEqual(cfg.settings["auto_actions"][1]["sources"], ["googlecalendar"])
+            self.assertEqual(cfg.settings["auto_actions"][2]["sources"], [])
+            kernel.bind_route(cfg, seed=True)
+
+            # 1. Gmail-only wake: injects gmail-scoped + unscoped, excludes googlecalendar-scoped.
+            gmail_src.items = [_make_item("gmail", "m-vip", "v1", "VIP Request")]
+            res1 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res1.decision, "DELIVERED")
+            payload1 = dlv.deliveries[0][1]
+            self.assertIn("- [Draft VIP reply]: Draft a reply to VIP emails.", payload1)
+            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload1)
+            self.assertNotIn("Auto-RSVP standups", payload1)
+
+            # 2. Google Calendar-only wake: injects gcal-scoped + unscoped, excludes gmail-scoped.
+            gcal_src.items = [_make_item("googlecalendar", "ev-1", "v1", "Team Standup")]
+            res2 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res2.decision, "DELIVERED")
+            payload2 = dlv.deliveries[1][1]
+            self.assertIn("- [Auto-RSVP standups]: Accept recurring standup invites.", payload2)
+            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload2)
+            self.assertNotIn("Draft VIP reply", payload2)
+
+            # 3. Due-timer-only wake (no changed items): injects only unscoped (sources: []) rules.
+            kernel.add_followup("personal", "Check build", "2026-12-14T09:05:00+00:00")
+            clock.advance(minutes=10)
+            res3 = kernel.wake_route("personal", trigger="followup")
+            self.assertEqual(res3.decision, "DELIVERED")
+            payload3 = dlv.deliveries[2][1]
+            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload3)
+            self.assertNotIn("Draft VIP reply", payload3)
+            self.assertNotIn("Auto-RSVP standups", payload3)
+
 
 if __name__ == "__main__":
     unittest.main()
