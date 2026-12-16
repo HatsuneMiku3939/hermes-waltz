@@ -19,7 +19,8 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 - [x] (2026-12-16 08:05Z) Milestone 2 (`#49`): Source-agnostic optional metadata contract (`start`/`due_at`, `thread_id`, `participants`), built-in and `GenericConnectorSource` metadata enrichment, local SQLite context lookup, and `<reference_context>` prompt separation in Light/Full triage.
 - [x] (2026-12-16 08:25Z) Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded (merged in PR `#54` with 151 tests and 6 CI checks passing).
 - [x] (2026-12-16 08:37Z) Milestone 4 (`v0.11.0` release — offline implementation): Bumped version to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and added `[0.11.0]` release notes to `CHANGELOG.md` covering `#48`, `#49`, `#50`, and their limitations; verified offline with 151 tests and Ruff checks.
-- [ ] Milestone 4 (`v0.11.0` release — CI & merge gate): Pass hosted CI on the release PR, merge to `master`, and complete any downstream tag/release/deployment steps outside this worktree.
+- [x] (2026-12-16 08:38Z) Milestone 4 (`v0.11.0` — CI and merge): All six hosted checks passed and [PR #55](https://github.com/HatsuneMiku3939/hermes-waltz/pull/55) merged into `master` at `b92e815`.
+- [x] (2026-12-16 08:38Z) Archived the completed plan and updated both execution-plan indexes.
 
 ## Surprises & Discoveries
 
@@ -48,9 +49,9 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 
 ## Outcomes & Retrospective
 
-Milestones 1 through 3 are merged into `master` (`#52` for `#48`, `#53` for `#49`, and `#54` for `#50` with 151 tests and 6 CI checks passing). Milestone 4 (`v0.11.0` version bump across `plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, and `[0.11.0]` entry in `CHANGELOG.md`) is implemented and offline-verified in the release worktree.
+All four milestones are merged into `master`: `#52` for `#48`, `#53` for `#49`, `#54` for `#50`, and `#55` for the `0.11.0` version and changelog update. The final candidate passed 151 local tests and all six hosted checks. The brief distinguishes fresh observations, incomplete coverage, and stale fallback, and carries the original observation time through delivery retries.
 
-Remaining gates before completion: hosted CI verification on the Milestone 4 PR, merge to `master`, plan archival to `docs/exec-plans/completed/` after merge, and any GitHub tag/release or runtime deployment actions.
+This plan records repository implementation and verification only. A GitHub tag, GitHub Release, and runtime deployment were not part of this execution.
 
 ## Context and Orientation
 
