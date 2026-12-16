@@ -125,6 +125,15 @@ CREATE TABLE IF NOT EXISTS source_state (
 
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
+_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled"})
+
+
+def _is_inactive_item_status(metadata: dict[str, Any]) -> bool:
+    """Return True when metadata marks an item as removed or cancelled."""
+    raw_status = metadata.get("status")
+    if not isinstance(raw_status, str):
+        return False
+    return raw_status.strip().lower() in _INACTIVE_ITEM_STATUSES
 
 
 def parse_utc_timestamp(value: str) -> datetime:
@@ -623,7 +632,7 @@ class WaltzStore:
                 continue
             if not isinstance(metadata, dict):
                 continue
-            if metadata.get("status") == "removed":
+            if _is_inactive_item_status(metadata):
                 continue
             raw_start = metadata.get("start")
             if not isinstance(raw_start, str) or not raw_start.strip():
@@ -655,6 +664,7 @@ class WaltzStore:
         max_upcoming: int = 10,
         max_related: int = 5,
         max_timers: int = 5,
+        sources: set[str] | None = None,
     ) -> dict[str, Any]:
         """Query local SQLite for read-only cross-source context related to changed_items."""
         now_dt = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
@@ -704,6 +714,8 @@ class WaltzStore:
 
         for row in event_rows:
             source = str(row["source"])
+            if sources is not None and source not in sources:
+                continue
             item_id = str(row["item_id"])
             if (source, item_id) in changed_keys:
                 continue
@@ -713,7 +725,7 @@ class WaltzStore:
                 continue
             if not isinstance(metadata, dict):
                 continue
-            if metadata.get("status") == "removed":
+            if _is_inactive_item_status(metadata):
                 continue
 
             kind = str(row["kind"])

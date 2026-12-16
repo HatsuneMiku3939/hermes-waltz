@@ -416,6 +416,36 @@ class TestGoogleCalendarSource(unittest.TestCase):
         self.assertEqual(item.metadata["participants"][1], "Bob Display")
         self.assertEqual(len(item.metadata["participants"]), 15)
         self.assertNotIn("ALICE@example.com", item.metadata["participants"])
+        self.assertEqual(item.metadata["status"], "confirmed")
+
+    def test_preserves_cancelled_status_in_metadata_without_changing_hash(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        raw_event = {
+            "id": "evt-cancelled-1",
+            "updated": "2026-12-16T08:30:00Z",
+            "status": "cancelled",
+            "summary": "Cancelled Sync",
+            "start": {"dateTime": "2026-12-16T14:00:00Z"},
+            "end": {"dateTime": "2026-12-16T15:00:00Z"},
+        }
+        conn = StubConnector({"response": {"successful": True, "data": {"items": [raw_event]}}})
+        src = GoogleCalendarSource(conn, clock=clock)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 1)
+        expected_hash = compute_snapshot_hash(
+            {
+                "id": "evt-cancelled-1",
+                "updated": "2026-12-16T08:30:00Z",
+                "status": "cancelled",
+                "start": "2026-12-16T14:00:00Z",
+                "end": "2026-12-16T15:00:00Z",
+                "summary": "Cancelled Sync",
+                "has_location": False,
+            }
+        )
+        self.assertEqual(items[0].snapshot_hash, expected_hash)
+        self.assertEqual(items[0].metadata["status"], "cancelled")
 
 
 class TestGmailSource(unittest.TestCase):

@@ -210,6 +210,7 @@ class GoogleCalendarSource:
                         snapshot_hash=snapshot_hash,
                         metadata={
                             "summary": summary,
+                            "status": status,
                             "start": start,
                             "end": end,
                             "location": location,
