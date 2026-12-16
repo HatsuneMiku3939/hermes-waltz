@@ -45,11 +45,15 @@ class FakeSource:
         *,
         error: str | None = None,
         exc: Exception | None = None,
+        lookahead_hours: int | None = None,
+        truncated: bool = False,
     ) -> None:
         self.name = name
         self.items: list[InboxItem] = list(items or [])
         self.error = error
         self.exc = exc
+        self.lookahead_hours = lookahead_hours
+        self.last_poll_truncated = truncated
         self.poll_count = 0
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
@@ -2287,6 +2291,217 @@ class TestWaltzKernel(unittest.TestCase):
             detail = store.get_run_detail("personal", run_id)
             assert detail is not None
             self.assertEqual(detail["trace"]["delivery"]["injected_auto_actions"], [])
+
+    def test_vanished_future_calendar_event_emits_removed_once_then_silent(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        evt = InboxItem(
+            source="googlecalendar",
+            item_id="evt-future-1",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-future-1", "status": "confirmed"}),
+            metadata={
+                "summary": "1:1 with Alice",
+                "start": "2026-12-16T14:00:00Z",
+                "end": "2026-12-16T15:00:00Z",
+            },
+        )
+        cal = FakeSource("googlecalendar", [evt], lookahead_hours=24)
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="cancelled"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            seed_res = kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=True,
+            )
+            self.assertEqual(seed_res.decision, "SEEDED")
+
+            # Event is still present -> SILENT.
+            clock.advance(minutes=10)
+            self.assertEqual(kernel.wake_route("personal").decision, "SILENT")
+
+            # Event disappears from Google Calendar while still in future window -> removed change!
+            clock.advance(minutes=10)
+            cal.items = []
+            r_removed = kernel.wake_route("personal")
+            self.assertEqual(r_removed.decision, "DELIVERED")
+            self.assertEqual(r_removed.changed_events, 1)
+            self.assertEqual(len(flt.calls), 1)
+            removed_item = flt.calls[0][1][0]
+            self.assertEqual(removed_item.item_id, "evt-future-1")
+            self.assertEqual(removed_item.metadata["status"], "removed")
+            self.assertEqual(
+                removed_item.metadata["removed_at"],
+                format_utc_timestamp(clock.now_utc()),
+            )
+            self.assertIn('"status": "removed"', dlv.deliveries[0][1])
+
+            # Subsequent poll with event still absent -> SILENT (not emitted twice).
+            clock.advance(minutes=10)
+            r_after = kernel.wake_route("personal")
+            self.assertEqual(r_after.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 1)
+
+    def test_past_errored_and_truncated_calendar_polls_do_not_emit_false_removals(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        evt_soon = InboxItem(
+            source="googlecalendar",
+            item_id="evt-soon",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-soon", "status": "confirmed"}),
+            metadata={
+                "summary": "Morning Standup",
+                "start": "2026-12-16T09:30:00Z",
+                "end": "2026-12-16T10:00:00Z",
+            },
+        )
+        evt_later = InboxItem(
+            source="googlecalendar",
+            item_id="evt-later",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-later", "status": "confirmed"}),
+            metadata={
+                "summary": "Afternoon Sync",
+                "start": "2026-12-16T16:00:00Z",
+                "end": "2026-12-16T17:00:00Z",
+            },
+        )
+        cal = FakeSource("googlecalendar", [evt_soon, evt_later], lookahead_hours=24)
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="change"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=True,
+            )
+
+            # 1. Errored calendar poll with empty items -> NO false removal.
+            clock.advance(minutes=10)
+            cal.items = []
+            cal.error = "PROVIDER_ERROR: transient"
+            r_err = kernel.wake_route("personal")
+            self.assertEqual(r_err.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 0)
+
+            # 2. Truncated calendar poll missing evt_later -> NO false removal.
+            clock.advance(minutes=10)
+            cal.error = None
+            cal.last_poll_truncated = True
+            cal.items = [evt_soon]
+            r_trunc = kernel.wake_route("personal")
+            self.assertEqual(r_trunc.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 0)
+
+            # 3. Advance clock past evt_soon start (09:30 -> 10:00): evt_soon disappears naturally.
+            clock.advance(minutes=40)
+            cal.last_poll_truncated = False
+            cal.items = [evt_later]
+            r_past = kernel.wake_route("personal")
+            self.assertEqual(r_past.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 0)
+            self.assertEqual(len(dlv.deliveries), 0)
+
+    def test_per_source_state_tracks_seed_and_recovery_independently(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        gmail = FakeSource("gmail", [])
+        cal = FakeSource("googlecalendar", [], error="CONNECTION_REQUIRED", lookahead_hours=24)
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="recovered"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail, cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            seed_res = kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                ),
+                seed=True,
+            )
+            self.assertEqual(seed_res.decision, "SEEDED")
+
+            states_after_seed = store.route_status("personal")["source_states"]
+            self.assertEqual(states_after_seed["gmail"]["seeded_at"], "2026-12-16T09:00:00+00:00")
+            self.assertEqual(states_after_seed["gmail"]["last_ok_at"], "2026-12-16T09:00:00+00:00")
+            self.assertEqual(states_after_seed["gmail"]["last_error"], "")
+            self.assertIsNone(states_after_seed["googlecalendar"]["seeded_at"])
+            self.assertIsNone(states_after_seed["googlecalendar"]["last_ok_at"])
+            self.assertEqual(
+                states_after_seed["googlecalendar"]["last_error"], "CONNECTION_REQUIRED"
+            )
+
+            # Advance 10m: gmail gets an old pre-seed email (absorbed as historical),
+            # while googlecalendar recovers with an item timestamped before route seed (surfaced!).
+            clock.advance(minutes=10)
+            gmail.items = [
+                InboxItem(
+                    source="gmail",
+                    item_id="old-mail",
+                    kind="email_message",
+                    snapshot_hash=compute_snapshot_hash({"id": "old-mail"}),
+                    metadata={"subject": "Old mail", "timestamp": "2026-12-16T08:00:00Z"},
+                )
+            ]
+            cal.error = None
+            cal.items = [
+                InboxItem(
+                    source="googlecalendar",
+                    item_id="cal-rec",
+                    kind="calendar_event",
+                    snapshot_hash=compute_snapshot_hash({"id": "cal-rec"}),
+                    metadata={
+                        "summary": "Recovered Meeting",
+                        "start": "2026-12-16T15:00:00Z",
+                        "timestamp": "2026-12-16T08:30:00Z",
+                    },
+                )
+            ]
+            r_rec = kernel.wake_route("personal")
+            self.assertEqual(r_rec.decision, "DELIVERED")
+            self.assertEqual(r_rec.changed_events, 1)
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual([item.item_id for item in flt.calls[0][1]], ["cal-rec"])
+
+            states_after_rec = store.route_status("personal")["source_states"]
+            self.assertEqual(states_after_rec["gmail"]["seeded_at"], "2026-12-16T09:00:00+00:00")
+            self.assertEqual(states_after_rec["gmail"]["last_ok_at"], "2026-12-16T09:10:00+00:00")
+            self.assertEqual(
+                states_after_rec["googlecalendar"]["seeded_at"], "2026-12-16T09:10:00+00:00"
+            )
+            self.assertEqual(
+                states_after_rec["googlecalendar"]["last_ok_at"], "2026-12-16T09:10:00+00:00"
+            )
+            self.assertEqual(states_after_rec["googlecalendar"]["last_error"], "")
 
 
 if __name__ == "__main__":

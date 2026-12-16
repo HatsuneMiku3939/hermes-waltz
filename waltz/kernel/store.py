@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS triage_results (
     remind_before_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS source_state (
+    route_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    seeded_at TEXT,
+    last_ok_at TEXT,
+    last_error_at TEXT,
+    last_error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (route_id, source)
+);
 """
 
 
@@ -242,6 +252,19 @@ class WaltzStore:
             self._conn.execute("ALTER TABLE outbox ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
         if "updated_at" not in outbox_columns:
             self._conn.execute("ALTER TABLE outbox ADD COLUMN updated_at TEXT")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS source_state (
+                route_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                seeded_at TEXT,
+                last_ok_at TEXT,
+                last_error_at TEXT,
+                last_error TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (route_id, source)
+            )
+            """
+        )
 
     def __enter__(self) -> WaltzStore:
         return self
@@ -345,6 +368,7 @@ class WaltzStore:
             self._conn.execute("DELETE FROM outbox WHERE route_id = ?", (route_id,))
             self._conn.execute("DELETE FROM runs WHERE route_id = ?", (route_id,))
             self._conn.execute("DELETE FROM triage_results WHERE route_id = ?", (route_id,))
+            self._conn.execute("DELETE FROM source_state WHERE route_id = ?", (route_id,))
             cursor = self._conn.execute("DELETE FROM routes WHERE route_id = ?", (route_id,))
         return cursor.rowcount > 0
 
@@ -403,6 +427,138 @@ class WaltzStore:
             )
         return cursor.rowcount > 0
 
+    def record_source_poll_result(
+        self,
+        route_id: str,
+        source: str,
+        *,
+        ok: bool,
+        now_iso: str,
+        error: str = "",
+        mark_seeded: bool = False,
+    ) -> None:
+        """Persist per-source poll health and optional seed timestamp."""
+        with self._lock, self._conn:
+            if ok:
+                seeded_value = now_iso if mark_seeded else None
+                self._conn.execute(
+                    """
+                    INSERT INTO source_state (
+                        route_id,
+                        source,
+                        seeded_at,
+                        last_ok_at,
+                        last_error_at,
+                        last_error
+                    )
+                    VALUES (?, ?, ?, ?, NULL, '')
+                    ON CONFLICT(route_id, source) DO UPDATE SET
+                        seeded_at = COALESCE(source_state.seeded_at, excluded.seeded_at),
+                        last_ok_at = excluded.last_ok_at,
+                        last_error = ''
+                    """,
+                    (route_id, source, seeded_value, now_iso),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO source_state (
+                        route_id,
+                        source,
+                        seeded_at,
+                        last_ok_at,
+                        last_error_at,
+                        last_error
+                    )
+                    VALUES (?, ?, NULL, NULL, ?, ?)
+                    ON CONFLICT(route_id, source) DO UPDATE SET
+                        last_error_at = excluded.last_error_at,
+                        last_error = excluded.last_error
+                    """,
+                    (route_id, source, now_iso, error),
+                )
+
+    def get_source_states(self, route_id: str) -> dict[str, dict[str, Any]]:
+        """Return per-source seed and health state keyed by source name."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT source, seeded_at, last_ok_at, last_error_at, last_error
+                FROM source_state
+                WHERE route_id = ?
+                ORDER BY source ASC
+                """,
+                (route_id,),
+            ).fetchall()
+        return {
+            str(row["source"]): {
+                "seeded_at": row["seeded_at"],
+                "last_ok_at": row["last_ok_at"],
+                "last_error_at": row["last_error_at"],
+                "last_error": str(row["last_error"] or ""),
+            }
+            for row in rows
+        }
+
+    def list_active_future_items(
+        self,
+        route_id: str,
+        source: str,
+        *,
+        kind: str,
+        after_utc: datetime,
+        before_utc: datetime,
+    ) -> list[InboxItem]:
+        """Return non-removed inbox items whose start timestamp lies in (after_utc, before_utc]."""
+        after_dt = (
+            after_utc.replace(tzinfo=UTC) if after_utc.tzinfo is None else after_utc.astimezone(UTC)
+        )
+        before_dt = (
+            before_utc.replace(tzinfo=UTC)
+            if before_utc.tzinfo is None
+            else before_utc.astimezone(UTC)
+        )
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT source, item_id, kind, snapshot_hash, metadata_json, revision
+                FROM inbox_events
+                WHERE route_id = ? AND source = ? AND kind = ?
+                ORDER BY item_id ASC
+                """,
+                (route_id, source, kind),
+            ).fetchall()
+
+        items: list[InboxItem] = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata_json"])
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            if metadata.get("status") == "removed":
+                continue
+            raw_start = metadata.get("start")
+            if not isinstance(raw_start, str) or not raw_start.strip():
+                continue
+            try:
+                start_utc = parse_utc_timestamp(raw_start.strip())
+            except ValueError:
+                continue
+            if after_dt < start_utc <= before_dt:
+                items.append(
+                    InboxItem(
+                        source=str(row["source"]),
+                        item_id=str(row["item_id"]),
+                        kind=str(row["kind"]),
+                        snapshot_hash=str(row["snapshot_hash"]),
+                        metadata=metadata,
+                        revision=int(row["revision"]),
+                    )
+                )
+        return items
+
     def upsert_and_diff_events(
         self,
         route_id: str,
@@ -410,6 +566,7 @@ class WaltzStore:
         now_iso: str,
         *,
         seeded_at: datetime | None = None,
+        seeded_at_by_source: dict[str, datetime | None] | None = None,
         statuses_out: dict[tuple[str, str], str] | None = None,
     ) -> list[InboxItem]:
         """Upsert polled InboxItems and return those with an unprocessed monotonic revision."""
@@ -426,6 +583,16 @@ class WaltzStore:
                 else seeded_at.astimezone(UTC)
             )
         )
+        seeded_at_by_source_utc: dict[str, datetime | None] | None = None
+        if seeded_at_by_source is not None:
+            seeded_at_by_source_utc = {
+                src: (
+                    None
+                    if dt is None
+                    else (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC))
+                )
+                for src, dt in seeded_at_by_source.items()
+            }
 
         changed: list[InboxItem] = []
         with self._lock, self._conn:
@@ -441,15 +608,21 @@ class WaltzStore:
                 ).fetchone()
 
                 if row is None:
+                    effective_seeded_at = (
+                        seeded_at_by_source_utc[item.source]
+                        if seeded_at_by_source_utc is not None
+                        and item.source in seeded_at_by_source_utc
+                        else seeded_at_utc
+                    )
                     is_historical = False
-                    if seeded_at_utc is not None:
+                    if effective_seeded_at is not None:
                         raw_ts = item.metadata.get("timestamp")
                         if isinstance(raw_ts, str) and raw_ts.strip():
                             try:
                                 item_ts = parse_utc_timestamp(raw_ts.strip())
                             except ValueError:
                                 item_ts = None
-                            if item_ts is not None and item_ts < seeded_at_utc:
+                            if item_ts is not None and item_ts < effective_seeded_at:
                                 is_historical = True
 
                     reported_hash = item.snapshot_hash if is_historical else None
@@ -1507,6 +1680,7 @@ class WaltzStore:
             "recent_runs": recent_runs,
             "total_runs": total_runs,
             "source_errors": latest_errors,
+            "source_states": self.get_source_states(route_id),
             "tracked_events_count": int(event_count_row["cnt"]) if event_count_row else 0,
             "pending_outbox_count": int(outbox_count_row["cnt"]) if outbox_count_row else 0,
         }

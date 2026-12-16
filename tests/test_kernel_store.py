@@ -64,6 +64,7 @@ class TestWaltzStore(unittest.TestCase):
                             "outbox",
                             "runs",
                             "triage_results",
+                            "source_state",
                         }.issubset(tables)
                     )
                 finally:
@@ -284,6 +285,13 @@ class TestWaltzStore(unittest.TestCase):
                         ),
                         now,
                     )
+                    store.record_source_poll_result(
+                        route_id,
+                        "gmail",
+                        ok=True,
+                        now_iso=now,
+                        mark_seeded=True,
+                    )
 
                 self.assertTrue(store.delete_route("personal"))
                 self.assertFalse(store.delete_route("personal"))
@@ -300,6 +308,7 @@ class TestWaltzStore(unittest.TestCase):
                     "outbox",
                     "runs",
                     "triage_results",
+                    "source_state",
                 ):
                     personal_cnt = conn.execute(
                         f"SELECT COUNT(*) FROM {table} WHERE route_id = ?",
@@ -784,6 +793,137 @@ class TestWaltzStore(unittest.TestCase):
                 self.assertEqual(rows[0].attempts, 0)
                 self.assertEqual(rows[0].payload_data, {})
                 self.assertEqual(store.route_status("personal")["pending_outbox_count"], 0)
+
+    def test_source_state_lifecycle_and_list_active_future_items(self) -> None:
+        with WaltzStore(":memory:") as store:
+            t0 = "2026-12-16T08:00:00+00:00"
+            t1 = "2026-12-16T08:10:00+00:00"
+            t2 = "2026-12-16T08:20:00+00:00"
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                ),
+                t0,
+            )
+
+            store.record_source_poll_result(
+                "personal", "gmail", ok=True, now_iso=t0, mark_seeded=True
+            )
+            store.record_source_poll_result(
+                "personal",
+                "googlecalendar",
+                ok=False,
+                now_iso=t0,
+                error="CONNECTION_REQUIRED",
+                mark_seeded=False,
+            )
+            # Subsequent error on gmail preserves seeded_at and last_ok_at.
+            store.record_source_poll_result(
+                "personal",
+                "gmail",
+                ok=False,
+                now_iso=t1,
+                error="TIMEOUT",
+            )
+            states = store.get_source_states("personal")
+            self.assertEqual(states["gmail"]["seeded_at"], t0)
+            self.assertEqual(states["gmail"]["last_ok_at"], t0)
+            self.assertEqual(states["gmail"]["last_error_at"], t1)
+            self.assertEqual(states["gmail"]["last_error"], "TIMEOUT")
+            self.assertIsNone(states["googlecalendar"]["seeded_at"])
+            self.assertIsNone(states["googlecalendar"]["last_ok_at"])
+            self.assertEqual(states["googlecalendar"]["last_error_at"], t0)
+            self.assertEqual(states["googlecalendar"]["last_error"], "CONNECTION_REQUIRED")
+
+            # Recovery clears last_error and sets seeded_at when mark_seeded=True.
+            store.record_source_poll_result(
+                "personal", "googlecalendar", ok=True, now_iso=t2, mark_seeded=True
+            )
+            status = store.route_status("personal")
+            self.assertEqual(status["source_states"]["googlecalendar"]["seeded_at"], t2)
+            self.assertEqual(status["source_states"]["googlecalendar"]["last_ok_at"], t2)
+            self.assertEqual(status["source_states"]["googlecalendar"]["last_error"], "")
+
+            # list_active_future_items filters by window, kind, source, and status != removed.
+            store.upsert_and_diff_events(
+                "personal",
+                [
+                    InboxItem(
+                        source="googlecalendar",
+                        item_id="evt-past",
+                        kind="calendar_event",
+                        snapshot_hash=compute_snapshot_hash({"id": "evt-past"}),
+                        metadata={"start": "2026-12-16T08:00:00Z", "summary": "Past"},
+                    ),
+                    InboxItem(
+                        source="googlecalendar",
+                        item_id="evt-active",
+                        kind="calendar_event",
+                        snapshot_hash=compute_snapshot_hash({"id": "evt-active"}),
+                        metadata={"start": "2026-12-16T10:00:00Z", "summary": "Active"},
+                    ),
+                    InboxItem(
+                        source="googlecalendar",
+                        item_id="evt-removed",
+                        kind="calendar_event",
+                        snapshot_hash=compute_snapshot_hash({"id": "evt-removed"}),
+                        metadata={
+                            "start": "2026-12-16T11:00:00Z",
+                            "summary": "Removed",
+                            "status": "removed",
+                        },
+                    ),
+                    InboxItem(
+                        source="googlecalendar",
+                        item_id="evt-far",
+                        kind="calendar_event",
+                        snapshot_hash=compute_snapshot_hash({"id": "evt-far"}),
+                        metadata={"start": "2026-12-18T10:00:00Z", "summary": "Far"},
+                    ),
+                ],
+                t0,
+            )
+            future = store.list_active_future_items(
+                "personal",
+                "googlecalendar",
+                kind="calendar_event",
+                after_utc=datetime(2026, 12, 16, 8, 0, tzinfo=UTC),
+                before_utc=datetime(2026, 12, 17, 8, 0, tzinfo=UTC),
+            )
+            self.assertEqual([item.item_id for item in future], ["evt-active"])
+
+    def test_upsert_and_diff_events_respects_seeded_at_by_source(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-16T09:00:00+00:00"
+            seed_dt = datetime(2026, 12, 16, 8, 0, tzinfo=UTC)
+            gmail_old = InboxItem(
+                source="gmail",
+                item_id="m-old",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": "m-old"}),
+                metadata={"timestamp": "2026-12-16T07:00:00Z"},
+            )
+            cal_recovered = InboxItem(
+                source="googlecalendar",
+                item_id="e-rec",
+                kind="calendar_event",
+                snapshot_hash=compute_snapshot_hash({"id": "e-rec"}),
+                metadata={"timestamp": "2026-12-16T07:00:00Z"},
+            )
+            statuses: dict[tuple[str, str], str] = {}
+            changed = store.upsert_and_diff_events(
+                "personal",
+                [gmail_old, cal_recovered],
+                now,
+                seeded_at=seed_dt,
+                seeded_at_by_source={"gmail": seed_dt, "googlecalendar": None},
+                statuses_out=statuses,
+            )
+            self.assertEqual([item.item_id for item in changed], ["e-rec"])
+            self.assertEqual(statuses[("gmail", "m-old")], "historical_absorbed")
+            self.assertEqual(statuses[("googlecalendar", "e-rec")], "changed")
 
 
 if __name__ == "__main__":

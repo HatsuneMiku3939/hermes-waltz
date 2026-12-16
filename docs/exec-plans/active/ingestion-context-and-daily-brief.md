@@ -15,7 +15,7 @@ A user or contributor can observe all behaviors offline by running `pytest` (or 
 ## Progress
 
 - [x] (2026-12-16 10:30Z) Migrated Batch 2 tracking issues to public GitHub Issues (`#48`, `#49`, `#50`) and authored this ExecPlan with Milestones 1 through 4.
-- [ ] Milestone 1 (`#48`): Bounded pagination in Gmail/Google Calendar sources, vanished future calendar event detection, and per-source SQLite state (`source_state`) tracking.
+- [x] (2026-12-16 07:55Z) Milestone 1 (`#48`): Bounded pagination in Gmail/Google Calendar sources, vanished future calendar event detection, and per-source SQLite state (`source_state`) tracking.
 - [ ] Milestone 2 (`#49`): Source-agnostic optional metadata contract (`start`/`due_at`, `thread_id`, `participants`), built-in and `GenericConnectorSource` metadata enrichment, local SQLite context lookup, and `<reference_context>` prompt separation in Light/Full triage.
 - [ ] Milestone 3 (`#50`): Dedicated `brief_context` section for `daily_brief` / `force_brief` wakes combining live poll snapshot, pending follow-up timers, and per-source health while excluding cancelled/removed items and keeping `auto_actions` excluded.
 - [ ] Milestone 4 (`v0.11.0` release): Bump version to `0.11.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.11.0]` release notes to `CHANGELOG.md`.
@@ -221,6 +221,13 @@ Planned file touch list across Milestones 1-4:
     pyproject.toml
     dashboard/manifest.json
     CHANGELOG.md
+
+Milestone 1 (`#48`) verification notes (2026-12-16):
+
+- Implemented bounded `nextPageToken`/`next_page_token` pagination with deduplication, `max_pages=5`, `max_total_items=50`, and `last_poll_truncated` in `waltz/sources/gmail.py` and `waltz/sources/googlecalendar.py` (plus `lookahead_hours` property on `GoogleCalendarSource`).
+- Added `source_state` table, `record_source_poll_result()`, `get_source_states()`, `list_active_future_items()`, `seeded_at_by_source` support in `upsert_and_diff_events()`, and `source_states` in `route_status()` in `waltz/kernel/store.py`.
+- Added per-source poll outcome tracking (`_poll_sources_with_meta()`), `source_state` recording, per-source historical absorption fallback, and vanished future calendar event detection in `waltz/kernel/engine.py`.
+- Verified with `PYTHONPATH=. python3 -m unittest discover -s tests` (138 tests OK), `py_compile`, kernel isolation AST check, and Ruff lint/format checks.
 
 ## Interfaces and Dependencies
 

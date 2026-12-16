@@ -38,9 +38,11 @@ class StubConnector:
         self,
         response: dict[str, Any] | None = None,
         *,
+        responses: list[dict[str, Any] | Exception] | None = None,
         error: Exception | None = None,
     ) -> None:
         self.response = response or {}
+        self.responses = list(responses) if responses is not None else None
         self.error = error
         self.calls: list[tuple[str, dict[str, Any], str]] = []
 
@@ -51,6 +53,12 @@ class StubConnector:
         call_id: str,
     ) -> dict[str, Any]:
         self.calls.append((tool_name, arguments, call_id))
+        if self.responses is not None:
+            idx = min(len(self.calls) - 1, len(self.responses) - 1)
+            nxt = self.responses[idx]
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
         if self.error is not None:
             raise self.error
         return self.response
@@ -249,6 +257,119 @@ class TestGoogleCalendarSource(unittest.TestCase):
         self.assertIn("RuntimeError", err)
         self.assertIn("network down", err)
 
+    def test_paginates_next_page_token_deduplicates_and_tracks_truncation(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+
+        def _evt(eid: str) -> dict[str, Any]:
+            return {
+                "id": eid,
+                "updated": "2026-12-14T08:00:00Z",
+                "status": "confirmed",
+                "summary": f"Event {eid}",
+                "start": {"dateTime": "2026-12-14T11:00:00Z"},
+                "end": {"dateTime": "2026-12-14T12:00:00Z"},
+            }
+
+        # Complete multi-page collection with duplicate across pages and snake_case token.
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e1"), _evt("e2")], "nextPageToken": "tok-2"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e2"), _evt("e3")], "next_page_token": "tok-3"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e4")]},
+                    }
+                },
+            ]
+        )
+        src = GoogleCalendarSource(
+            conn,
+            clock=clock,
+            lookahead_hours=18,
+            max_results=2,
+            max_pages=5,
+            max_total_items=10,
+        )
+        self.assertEqual(src.lookahead_hours, 18)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertFalse(src.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items], ["e1", "e2", "e3", "e4"])
+        self.assertEqual(len(conn.calls), 3)
+        self.assertNotIn("pageToken", conn.calls[0][1])
+        self.assertEqual(conn.calls[1][1]["pageToken"], "tok-2")
+        self.assertEqual(conn.calls[2][1]["pageToken"], "tok-3")
+
+        # Truncated when max_pages reached while nextPageToken still present.
+        conn_max_pages = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e1")], "nextPageToken": "tok-2"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e2")], "nextPageToken": "tok-3"},
+                    }
+                },
+            ]
+        )
+        src_max_pages = GoogleCalendarSource(
+            conn_max_pages,
+            clock=clock,
+            max_results=1,
+            max_pages=2,
+            max_total_items=10,
+        )
+        items_mp, err_mp = src_max_pages.poll()
+        self.assertIsNone(err_mp)
+        self.assertTrue(src_max_pages.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items_mp], ["e1", "e2"])
+        self.assertEqual(len(conn_max_pages.calls), 2)
+
+        # Truncated when effective item cap reached while nextPageToken remains.
+        conn_cap = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e1"), _evt("e2")], "nextPageToken": "tok-2"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [_evt("e3"), _evt("e4")], "nextPageToken": "tok-3"},
+                    }
+                },
+            ]
+        )
+        src_cap = GoogleCalendarSource(
+            conn_cap,
+            clock=clock,
+            max_results=2,
+            max_pages=5,
+            max_total_items=3,
+        )
+        items_cap, err_cap = src_cap.poll()
+        self.assertIsNone(err_cap)
+        self.assertTrue(src_cap.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items_cap], ["e1", "e2", "e3"])
+
 
 class TestGmailSource(unittest.TestCase):
     def test_stable_hashing_snippet_truncation_and_unread_detection(self) -> None:
@@ -379,6 +500,91 @@ class TestGmailSource(unittest.TestCase):
         self.assertIsNotNone(err2)
         assert err2 is not None
         self.assertIn("TimeoutError", err2)
+
+    def test_paginates_next_page_token_and_tracks_truncation_and_partial_errors(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+
+        def _msg(mid: str) -> dict[str, Any]:
+            return {
+                "messageId": mid,
+                "threadId": f"thr-{mid}",
+                "labelIds": ["INBOX", "UNREAD"],
+                "messageTimestamp": "2026-12-14T08:45:00Z",
+                "subject": f"Subject {mid}",
+                "sender": "sender@example.com",
+                "snippet": f"Snippet {mid}",
+            }
+
+        # Complete multi-page collection with deduplication and repeated-token protection.
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [_msg("m1"), _msg("m2")], "nextPageToken": "p2"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [_msg("m2"), _msg("m3")], "nextPageToken": "p2"},
+                    }
+                },
+            ]
+        )
+        src = GmailSource(conn, clock=clock, max_results=2, max_pages=5, max_total_items=10)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertFalse(src.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items], ["m1", "m2", "m3"])
+        self.assertEqual(len(conn.calls), 2)
+        self.assertNotIn("page_token", conn.calls[0][1])
+        self.assertEqual(conn.calls[1][1]["page_token"], "p2")
+
+        # Truncated when max_pages hit with token remaining.
+        conn_trunc = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [_msg("m1")], "nextPageToken": "p2"},
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [_msg("m2")], "nextPageToken": "p3"},
+                    }
+                },
+            ]
+        )
+        src_trunc = GmailSource(
+            conn_trunc, clock=clock, max_results=1, max_pages=2, max_total_items=10
+        )
+        items_t, err_t = src_trunc.poll()
+        self.assertIsNone(err_t)
+        self.assertTrue(src_trunc.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items_t], ["m1", "m2"])
+
+        # Subsequent page error marks last_poll_truncated=True and returns partial items + error.
+        conn_err = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [_msg("m1")], "nextPageToken": "p2"},
+                    }
+                },
+                {"error": {"code": "RATE_LIMIT", "message": "too many requests"}},
+            ]
+        )
+        src_err = GmailSource(conn_err, clock=clock, max_results=1, max_pages=3, max_total_items=10)
+        items_e, err_e = src_err.poll()
+        self.assertIsNotNone(err_e)
+        assert err_e is not None
+        self.assertIn("RATE_LIMIT", err_e)
+        self.assertTrue(src_err.last_poll_truncated)
+        self.assertEqual([item.item_id for item in items_e], ["m1"])
 
 
 class TestOpenMeteoWeatherSource(unittest.TestCase):
