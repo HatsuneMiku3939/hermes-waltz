@@ -88,19 +88,45 @@ class HermesDeviceAdapter:
         call_id: str,
     ) -> Any:
         if self._owner_home is None:
-            return dispatch_fn(tool_name, arguments, call_id)
+            return self._dispatch_in_scope(dispatch_fn, tool_name, arguments, call_id)
 
         target_home = str(self._owner_home)
         with self._env_lock:
             prior_home = os.environ.get("HERMES_HOME")
             os.environ["HERMES_HOME"] = target_home
             try:
-                return dispatch_fn(tool_name, arguments, call_id)
+                return self._dispatch_in_scope(dispatch_fn, tool_name, arguments, call_id)
             finally:
                 if prior_home is None:
                     os.environ.pop("HERMES_HOME", None)
                 else:
                     os.environ["HERMES_HOME"] = prior_home
+
+    def _dispatch_in_scope(
+        self,
+        dispatch_fn: DispatchFn,
+        tool_name: str,
+        arguments: dict[str, Any],
+        call_id: str,
+    ) -> Any:
+        # Background ticks have no per-turn secret scope; mirror the gateway
+        # dispatcher's profile scope so get_secret does not fail closed.
+        try:
+            from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
+            from hermes_constants import get_hermes_home
+            from tui_gateway.launch_profile_policy import launch_body, owner_secret_scope
+        except ImportError:
+            return dispatch_fn(tool_name, arguments, call_id)
+
+        home = Path(self._owner_home if self._owner_home is not None else get_hermes_home())
+        if not is_multiplex_active():
+            with launch_body():
+                return dispatch_fn(tool_name, arguments, call_id)
+        token = set_secret_scope(owner_secret_scope(home), profile_home=str(home))
+        try:
+            return dispatch_fn(tool_name, arguments, call_id)
+        finally:
+            reset_secret_scope(token)
 
     def _resolve_dispatch_fn(self) -> DispatchFn | None:
         if self._dispatch_fn is not None:

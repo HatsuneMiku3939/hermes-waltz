@@ -471,6 +471,75 @@ class TestHermesDeviceAdapter(unittest.TestCase):
                 self.assertEqual(res_fail["status"], "failed")
                 self.assertNotIn("HERMES_HOME", os.environ)
 
+    def test_dispatch_wraps_dispatch_in_profile_secret_scope(self) -> None:
+        import contextlib
+
+        def run(multiplex: bool, dispatch_raises: bool) -> tuple[dict[str, Any], list[str]]:
+            events: list[str] = []
+            agent_mod = types.ModuleType("agent")
+            secret_scope = types.ModuleType("agent.secret_scope")
+            hermes_constants = types.ModuleType("hermes_constants")
+            tui_gateway = types.ModuleType("tui_gateway")
+            policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+            def set_secret_scope(scope: Any, *, profile_home: str) -> str:
+                events.append(f"set:{scope}:{profile_home}")
+                return "tok"
+
+            def reset_secret_scope(token: str) -> None:
+                events.append(f"reset:{token}")
+
+            @contextlib.contextmanager
+            def launch_body():
+                events.append("enter")
+                try:
+                    yield
+                finally:
+                    events.append("exit")
+
+            secret_scope.is_multiplex_active = lambda: multiplex
+            secret_scope.set_secret_scope = set_secret_scope
+            secret_scope.reset_secret_scope = reset_secret_scope
+            agent_mod.secret_scope = secret_scope
+            hermes_constants.get_hermes_home = lambda: "/hermes/home"
+            policy.launch_body = launch_body
+            policy.owner_secret_scope = lambda home: f"owner:{home}"
+            tui_gateway.launch_profile_policy = policy
+            fakes = {
+                "agent": agent_mod,
+                "agent.secret_scope": secret_scope,
+                "hermes_constants": hermes_constants,
+                "tui_gateway": tui_gateway,
+                "tui_gateway.launch_profile_policy": policy,
+            }
+
+            def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+                del name, args, call_id
+                events.append("dispatch")
+                if dispatch_raises:
+                    raise RuntimeError("boom")
+                return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+            with mock.patch.dict(sys.modules, fakes):
+                adapter = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+                result = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+            return result, events
+
+        res, events = run(multiplex=True, dispatch_raises=False)
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(events, ["set:owner:/owner/home:/owner/home", "dispatch", "reset:tok"])
+
+        failed, failed_events = run(multiplex=True, dispatch_raises=True)
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("RuntimeError: boom", failed["error"])
+        self.assertEqual(
+            failed_events, ["set:owner:/owner/home:/owner/home", "dispatch", "reset:tok"]
+        )
+
+        res_plain, plain_events = run(multiplex=False, dispatch_raises=False)
+        self.assertEqual(res_plain["status"], "succeeded")
+        self.assertEqual(plain_events, ["enter", "dispatch", "exit"])
+
     def test_plugin_runtime_accepts_fake_device_for_phone_sources(self) -> None:
         class FakeDevice:
             def __init__(self) -> None:
