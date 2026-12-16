@@ -692,6 +692,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                         "id": "custom-1",
                         "title": "Draft urgent reply",
                         "enabled": False,
+                        "sources": [" Gmail ", "gmail", "GoogleCalendar"],
                         "instruction": "Create a Gmail draft for VIP requests.",
                     },
                 ]
@@ -703,6 +704,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         self.assertTrue(saved_actions[0]["id"])
         self.assertEqual(saved_actions[0]["title"], "Auto-RSVP standup")
         self.assertTrue(saved_actions[0]["enabled"])
+        self.assertEqual(saved_actions[0]["sources"], [])
         self.assertEqual(
             saved_actions[0]["instruction"],
             "Accept recurring standup invites if calendar is free.",
@@ -713,6 +715,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 "id": "custom-1",
                 "title": "Draft urgent reply",
                 "enabled": False,
+                "sources": ["gmail", "googlecalendar"],
                 "instruction": "Create a Gmail draft for VIP requests.",
             },
         )
@@ -725,7 +728,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         )
 
         # Invalid payloads -> 400
-        too_many = [{"title": f"Rule {idx}", "instruction": "Do thing."} for idx in range(21)]
+        too_many = [{"title": f"Rule {idx}", "instruction": "Do thing."} for idx in range(101)]
         bad_payloads = [
             {"auto_actions": "not-a-list"},
             {"auto_actions": ["not-a-dict"]},
@@ -735,6 +738,9 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"auto_actions": [{"title": "Valid", "instruction": "x" * 3001}]},
             {"auto_actions": [{"title": "Valid", "instruction": "Ok", "enabled": "yes"}]},
             {"auto_actions": [{"id": 123, "title": "Valid", "instruction": "Ok"}]},
+            {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": "gmail"}]},
+            {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": ["  "]}]},
+            {"auto_actions": [{"title": "Valid", "instruction": "Ok", "sources": [123]}]},
             {"auto_actions": too_many},
         ]
         for payload in bad_payloads:

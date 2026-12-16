@@ -264,11 +264,30 @@ def validate_auto_actions(raw: Any) -> list[dict[str, Any]]:
         else:
             raise ValueError(f"'auto_actions[{idx}].id' must be a string.")
 
+        raw_sources = entry.get("sources")
+        action_sources: list[str] = []
+        if raw_sources is not None:
+            if not isinstance(raw_sources, list):
+                raise ValueError(
+                    f"'auto_actions[{idx}].sources' must be a list of non-empty source names."
+                )
+            seen_sources: set[str] = set()
+            for src_idx, src in enumerate(raw_sources):
+                if not isinstance(src, str) or not src.strip():
+                    raise ValueError(
+                        f"'auto_actions[{idx}].sources[{src_idx}]' must be a non-empty string."
+                    )
+                src_norm = src.strip().lower()
+                if src_norm not in seen_sources:
+                    seen_sources.add(src_norm)
+                    action_sources.append(src_norm)
+
         validated.append(
             {
                 "id": action_id,
                 "title": title,
                 "enabled": enabled,
+                "sources": action_sources,
                 "instruction": instruction,
             }
         )

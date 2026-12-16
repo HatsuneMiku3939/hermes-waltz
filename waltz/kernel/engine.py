@@ -798,16 +798,30 @@ class WaltzKernel:
             if triage_instructions:
                 lines.append(f"Triage instructions: {triage_instructions}")
             raw_auto_actions = route.settings.get("auto_actions", [])
-            enabled_auto_actions = [
-                entry
-                for entry in (raw_auto_actions if isinstance(raw_auto_actions, list) else [])
-                if isinstance(entry, dict)
-                and entry.get("enabled", True) is True
-                and isinstance(entry.get("title"), str)
-                and entry["title"].strip()
-                and isinstance(entry.get("instruction"), str)
-                and entry["instruction"].strip()
-            ]
+            present_sources = {item.source.lower() for item in changed_items if item.source}
+            enabled_auto_actions: list[dict[str, Any]] = []
+            for entry in raw_auto_actions if isinstance(raw_auto_actions, list) else []:
+                if not (
+                    isinstance(entry, dict)
+                    and entry.get("enabled", True) is True
+                    and isinstance(entry.get("title"), str)
+                    and entry["title"].strip()
+                    and isinstance(entry.get("instruction"), str)
+                    and entry["instruction"].strip()
+                ):
+                    continue
+                raw_action_sources = entry.get("sources")
+                action_sources = (
+                    [
+                        src.strip().lower()
+                        for src in raw_action_sources
+                        if isinstance(src, str) and src.strip()
+                    ]
+                    if isinstance(raw_action_sources, list)
+                    else []
+                )
+                if not action_sources or bool(present_sources.intersection(action_sources)):
+                    enabled_auto_actions.append(entry)
             if enabled_auto_actions:
                 lines.append(
                     "Pre-authorized Auto-Actions (you may execute matching actions directly "

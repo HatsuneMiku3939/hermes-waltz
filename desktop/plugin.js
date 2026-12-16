@@ -25,7 +25,7 @@ const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_INSTRUCTIONS = 10000
 const MAX_WORKSPACE_DIR = 1024
-const MAX_AUTO_ACTIONS = 20
+const MAX_AUTO_ACTIONS = 100
 const MAX_AUTO_ACTION_TITLE = 120
 const MAX_AUTO_ACTION_INSTRUCTION = 3000
 const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
@@ -384,6 +384,21 @@ const CSS = `
   color: var(--ui-text-primary);
   cursor: pointer;
   user-select: none;
+}
+
+.hw-source-chip-sm {
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.hw-field-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .hw-subpanel {
@@ -1120,6 +1135,7 @@ function normalizeAutoActionDrafts(rawList) {
       id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `aa-${idx + 1}`,
       title: typeof entry.title === 'string' ? entry.title : '',
       enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+      sources: normalizeSourceList(Array.isArray(entry.sources) ? entry.sources : []),
       instruction: typeof entry.instruction === 'string' ? entry.instruction : '',
     }))
 }
@@ -1130,6 +1146,7 @@ function createEmptyAutoActionDraft() {
     id: `aa-${Date.now().toString(36)}-${rand}`,
     title: '',
     enabled: true,
+    sources: [],
     instruction: '',
   }
 }
@@ -1901,6 +1918,23 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     })
   }
 
+  const toggleAutoActionSource = (index, sourceName, checked) => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      const nextList = prev.autoActions.map((item, idx) => {
+        if (idx !== index) {
+          return item
+        }
+        const current = Array.isArray(item.sources) ? item.sources : []
+        const nextSources = checked
+          ? normalizeSourceList([...current, sourceName])
+          : current.filter((src) => src !== sourceName)
+        return Object.assign({}, item, { sources: nextSources })
+      })
+      return Object.assign({}, prev, { autoActions: nextList })
+    })
+  }
+
   const removeAutoAction = (index) => {
     setSaveFeedback(null)
     setDraft((prev) =>
@@ -2189,6 +2223,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       const cleanedAction = {
         title,
         enabled: Boolean(entry.enabled),
+        sources: normalizeSourceList(Array.isArray(entry.sources) ? entry.sources : []),
         instruction,
       }
       const trimmedId = (entry.id || '').trim()
@@ -2995,6 +3030,61 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                                     }),
                                   ],
                                 }),
+                                (() => {
+                                  const selectedSources = Array.isArray(action.sources)
+                                    ? action.sources
+                                    : []
+                                  const sourceFilterOptions = normalizeSourceList([
+                                    ...allSourceOptions,
+                                    ...draft.customSources.map((entry) => entry.name),
+                                    ...selectedSources,
+                                  ])
+                                  return jsxs('div', {
+                                    className: 'hw-field',
+                                    children: [
+                                      jsxs('div', {
+                                        className: 'hw-field-label-row',
+                                        children: [
+                                          jsx('span', { className: 'hw-label', children: 'Sources' }),
+                                          selectedSources.length === 0
+                                            ? jsx('span', {
+                                                className: 'hw-hint',
+                                                children: 'All sources',
+                                              })
+                                            : null,
+                                        ],
+                                      }),
+                                      jsx('div', {
+                                        className: 'hw-source-list',
+                                        children: sourceFilterOptions.map((sourceName) => {
+                                          const checked = selectedSources.includes(sourceName)
+                                          return jsxs(
+                                            'label',
+                                            {
+                                              className: 'hw-source-chip hw-source-chip-sm',
+                                              children: [
+                                                jsx(Checkbox, {
+                                                  checked,
+                                                  onCheckedChange: (val) =>
+                                                    toggleAutoActionSource(
+                                                      idx,
+                                                      sourceName,
+                                                      Boolean(val)
+                                                    ),
+                                                  'aria-label': `Filter Auto-Action ${
+                                                    action.title || idx + 1
+                                                  } to source ${sourceName} for ${routeId}`,
+                                                }),
+                                                jsx('span', { children: sourceName }),
+                                              ],
+                                            },
+                                            `aa-${action.id || idx}-src-${sourceName}`
+                                          )
+                                        }),
+                                      }),
+                                    ],
+                                  })
+                                })(),
                                 jsxs('label', {
                                   className: 'hw-field',
                                   children: [

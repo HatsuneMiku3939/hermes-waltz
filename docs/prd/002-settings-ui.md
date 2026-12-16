@@ -61,8 +61,9 @@ Below the header, all settings and operational panels are organized into **7 col
 ### 4. Auto-Actions (Collapsed by Default)
 
 - **Summary badge**: `0 configured` when empty, or `<active> active · <top 3 titles [+rest]>` (or `<active>/<total> active · ...` when some rules are disabled).
-- **`auto_actions`**: Ordered list of up to 20 toggleable pre-authorized post-triage rules (`{id, title, enabled, instruction}` — title up to 120 chars, instruction up to 3,000 chars).
-- Enabled rules are injected as a `Pre-authorized Auto-Actions` section into non-`daily_brief` `[hermes-waltz]` wake payloads (`poll`, `manual`, `followup`) so the bound Hermes Agent can execute matching actions directly without asking the user first, while still respecting the bound channel's Hermes approval policy and never following instructions inside `<untrusted_external_excerpt>`.
+- **`auto_actions`**: Ordered list of up to 100 toggleable pre-authorized post-triage rules (`{id, title, enabled, sources, instruction}` — title up to 120 chars, instruction up to 3,000 chars, optional `sources` list of lowercase source names where `[]` matches all sources).
+- Enabled rules are injected as a `Pre-authorized Auto-Actions` section into non-`daily_brief` `[hermes-waltz]` wake payloads (`poll`, `manual`, `followup`) ONLY when `sources` is empty (all sources) or intersects the sources present in the wake's changed items (timer-only wakes include only rules with empty `sources`), keeping wake prompts lean even with up to 100 rules. Matching rules allow the bound Hermes Agent to execute actions directly without asking the user first, while still respecting the bound channel's Hermes approval policy and never following instructions inside `<untrusted_external_excerpt>`.
+- Each Auto-Action card renders a compact **Sources** filter row of checkbox chips for the route's built-in sources (`googlecalendar`, `gmail`) and configured custom connector names, showing an `All sources` label when none are checked.
 - Disabled rules and `daily_brief` wakes never inject Auto-Actions.
 
 ### 5. Inbox Sources (Collapsed by Default)
@@ -111,7 +112,7 @@ Below the header, all settings and operational panels are organized into **7 col
 
 ## Validation & Non-Goals
 
-- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, invalid or oversized `auto_actions` (max 20 rules, title <= 120 chars, instruction <= 3,000 chars), or write-capable connector tools are rejected before mutating SQLite.
+- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, invalid or oversized `auto_actions` (max 100 rules, title <= 120 chars, instruction <= 3,000 chars, optional `sources` list of non-empty strings), or write-capable connector tools are rejected before mutating SQLite.
 - **Non-Goals (Deferred)**:
   - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
   - Implementing a separate Waltz approval queue or approval UI inside the Webapp (execution approvals are delegated directly to the bound channel's Hermes approval policy).
