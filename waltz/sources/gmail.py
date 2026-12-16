@@ -148,6 +148,7 @@ class GmailSource:
                 sender = str(raw.get("sender") or "")
                 snippet = _extract_snippet(raw)
                 unread = "UNREAD" in labels
+                participants = [sender.strip()] if sender.strip() else []
 
                 stable_fields = {
                     "id": message_id,
@@ -167,6 +168,8 @@ class GmailSource:
                             "labels": labels,
                             "subject": subject,
                             "sender": sender,
+                            "thread_id": thread_id,
+                            "participants": participants,
                             "timestamp": timestamp,
                             "snippet": snippet,
                         },

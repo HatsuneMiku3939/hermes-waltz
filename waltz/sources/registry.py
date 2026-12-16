@@ -93,6 +93,9 @@ def _build_connector(
         title_field=str(config.get("title_field", "title") or "title"),
         timestamp_field=str(config.get("timestamp_field", "") or ""),
         snippet_field=str(config.get("snippet_field", "") or ""),
+        thread_field=str(config.get("thread_field", "") or ""),
+        participants_field=str(config.get("participants_field", "") or ""),
+        due_field=str(config.get("due_field", "") or ""),
         clock=clock,
     )
 

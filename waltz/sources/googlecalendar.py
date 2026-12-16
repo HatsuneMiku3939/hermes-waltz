@@ -15,6 +15,7 @@ from waltz.sources.connector_port import (
 )
 
 GOOGLECALENDAR_EVENTS_LIST_TOOL = normalize_connector_tool_name("googlecalendar", "EVENTS_LIST")
+MAX_ATTENDEES = 15
 
 
 def _extract_event_time(value: Any) -> str:
@@ -24,6 +25,46 @@ def _extract_event_time(value: Any) -> str:
     if isinstance(value, str):
         return value
     return ""
+
+
+def _extract_person_label(value: Any) -> str:
+    """Extract an email or displayName string from a Google Calendar person object."""
+    if isinstance(value, dict):
+        raw = value.get("email") or value.get("displayName") or ""
+        return str(raw).strip() if raw is not None else ""
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def _extract_attendees(raw_attendees: Any) -> list[str]:
+    """Extract up to MAX_ATTENDEES normalized attendee labels."""
+    if not isinstance(raw_attendees, list):
+        return []
+    attendees: list[str] = []
+    for entry in raw_attendees:
+        if len(attendees) >= MAX_ATTENDEES:
+            break
+        label = _extract_person_label(entry)
+        if label:
+            attendees.append(label)
+    return attendees
+
+
+def _dedupe_participants(organizer: str, attendees: list[str]) -> list[str]:
+    """Combine organizer and attendees preserving order with case-insensitive dedup."""
+    participants: list[str] = []
+    seen: set[str] = set()
+    for candidate in [organizer, *attendees]:
+        cleaned = candidate.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        participants.append(cleaned)
+    return participants
 
 
 class GoogleCalendarSource:
@@ -147,6 +188,9 @@ class GoogleCalendarSource:
                 has_location = bool(location.strip())
                 start = _extract_event_time(raw.get("start"))
                 end = _extract_event_time(raw.get("end"))
+                organizer = _extract_person_label(raw.get("organizer"))
+                attendees = _extract_attendees(raw.get("attendees"))
+                participants = _dedupe_participants(organizer, attendees)
 
                 stable_fields = {
                     "id": event_id,
@@ -170,6 +214,9 @@ class GoogleCalendarSource:
                             "end": end,
                             "location": location,
                             "has_location": has_location,
+                            "organizer": organizer,
+                            "attendees": attendees,
+                            "participants": participants,
                         },
                     )
                 )

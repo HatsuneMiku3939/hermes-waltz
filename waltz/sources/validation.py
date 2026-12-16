@@ -531,6 +531,9 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
                 "title_field": _opt_str(entry, idx, "title_field", "title"),
                 "timestamp_field": _opt_str(entry, idx, "timestamp_field", ""),
                 "snippet_field": _opt_str(entry, idx, "snippet_field", ""),
+                "thread_field": _opt_str(entry, idx, "thread_field", ""),
+                "participants_field": _opt_str(entry, idx, "participants_field", ""),
+                "due_field": _opt_str(entry, idx, "due_field", ""),
             }
         )
 
