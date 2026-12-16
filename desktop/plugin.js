@@ -25,6 +25,9 @@ const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_INSTRUCTIONS = 10000
 const MAX_WORKSPACE_DIR = 1024
+const MAX_AUTO_ACTIONS = 20
+const MAX_AUTO_ACTION_TITLE = 120
+const MAX_AUTO_ACTION_INSTRUCTION = 3000
 const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
 const MIN_TRIAGE_TIMEOUT_SEC = 10
 const MAX_TRIAGE_TIMEOUT_SEC = 1800
@@ -1106,6 +1109,31 @@ function normalizeCustomSourceDrafts(rawList) {
     }))
 }
 
+function normalizeAutoActionDrafts(rawList) {
+  if (!Array.isArray(rawList)) {
+    return []
+  }
+  return rawList
+    .filter((entry) => entry && typeof entry === 'object')
+    .slice(0, MAX_AUTO_ACTIONS)
+    .map((entry, idx) => ({
+      id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `aa-${idx + 1}`,
+      title: typeof entry.title === 'string' ? entry.title : '',
+      enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+      instruction: typeof entry.instruction === 'string' ? entry.instruction : '',
+    }))
+}
+
+function createEmptyAutoActionDraft() {
+  const rand = Math.random().toString(36).slice(2, 6)
+  return {
+    id: `aa-${Date.now().toString(36)}-${rand}`,
+    title: '',
+    enabled: true,
+    instruction: '',
+  }
+}
+
 function initialDraft(route) {
   const settings = route && typeof route.settings === 'object' && route.settings ? route.settings : {}
   const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
@@ -1167,6 +1195,7 @@ function initialDraft(route) {
       typeof settings.triage_instructions === 'string'
         ? settings.triage_instructions
         : DEFAULT_TRIAGE_INSTRUCTIONS,
+    autoActions: normalizeAutoActionDrafts(settings.auto_actions),
   }
 }
 
@@ -1689,6 +1718,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     schedule: false,
     dailyBrief: false,
     triage: false,
+    autoActions: false,
     inboxSources: false,
     customConnectors: false,
     timers: activeTimers.length > 0,
@@ -1703,6 +1733,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     'schedule',
     'dailyBrief',
     'triage',
+    'autoActions',
     'inboxSources',
     'customConnectors',
     'timers',
@@ -1715,6 +1746,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       schedule: nextOpen,
       dailyBrief: nextOpen,
       triage: nextOpen,
+      autoActions: nextOpen,
       inboxSources: nextOpen,
       customConnectors: nextOpen,
       timers: nextOpen,
@@ -1843,6 +1875,37 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     setDraft((prev) =>
       Object.assign({}, prev, {
         customSources: prev.customSources.filter((_, idx) => idx !== index),
+      })
+    )
+  }
+
+  const addAutoAction = () => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      if (prev.autoActions.length >= MAX_AUTO_ACTIONS) {
+        return prev
+      }
+      return Object.assign({}, prev, {
+        autoActions: [...prev.autoActions, createEmptyAutoActionDraft()],
+      })
+    })
+  }
+
+  const updateAutoAction = (index, patch) => {
+    setSaveFeedback(null)
+    setDraft((prev) => {
+      const nextList = prev.autoActions.map((item, idx) =>
+        idx === index ? Object.assign({}, item, patch) : item
+      )
+      return Object.assign({}, prev, { autoActions: nextList })
+    })
+  }
+
+  const removeAutoAction = (index) => {
+    setSaveFeedback(null)
+    setDraft((prev) =>
+      Object.assign({}, prev, {
+        autoActions: prev.autoActions.filter((_, idx) => idx !== index),
       })
     )
   }
@@ -2082,6 +2145,59 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       return
     }
 
+    if (draft.autoActions.length > MAX_AUTO_ACTIONS) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Auto-Actions must contain at most ${MAX_AUTO_ACTIONS} rules.`,
+      })
+      return
+    }
+
+    const validatedAutoActions = []
+    for (let idx = 0; idx < draft.autoActions.length; idx += 1) {
+      const entry = draft.autoActions[idx]
+      const title = (entry.title || '').trim()
+      if (!title) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Auto-Action ${idx + 1} requires a non-empty title.`,
+        })
+        return
+      }
+      if (title.length > MAX_AUTO_ACTION_TITLE) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Auto-Action "${title.slice(0, 32)}" title must be at most ${MAX_AUTO_ACTION_TITLE} characters.`,
+        })
+        return
+      }
+      const instruction = (entry.instruction || '').trim()
+      if (!instruction) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Auto-Action "${title}" requires a non-empty instruction.`,
+        })
+        return
+      }
+      if (instruction.length > MAX_AUTO_ACTION_INSTRUCTION) {
+        setSaveFeedback({
+          kind: 'error',
+          text: `Auto-Action "${title}" instruction must be at most ${MAX_AUTO_ACTION_INSTRUCTION} characters.`,
+        })
+        return
+      }
+      const cleanedAction = {
+        title,
+        enabled: Boolean(entry.enabled),
+        instruction,
+      }
+      const trimmedId = (entry.id || '').trim()
+      if (trimmedId) {
+        cleanedAction.id = trimmedId
+      }
+      validatedAutoActions.push(cleanedAction)
+    }
+
     const trimmedWorkspace = draft.workspaceDir.trim()
     if (trimmedWorkspace.length > MAX_WORKSPACE_DIR) {
       setSaveFeedback({
@@ -2124,6 +2240,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       triage_timeout_sec: parsedTriageTimeout,
       workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
+      auto_actions: validatedAutoActions,
     }
 
     setSaving(true)
@@ -2242,6 +2359,25 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
         String(draft.triageTimeoutSec || '').trim() || DEFAULT_TRIAGE_TIMEOUT_SEC
       }s`
     : 'OFF'
+
+  const totalAutoActions = draft.autoActions.length
+  const activeAutoActions = draft.autoActions.filter((action) => action.enabled !== false)
+  const activeAutoCount = activeAutoActions.length
+  let autoActionsSummary = '0 configured'
+  if (totalAutoActions > 0) {
+    const actionPool = activeAutoCount > 0 ? activeAutoActions : draft.autoActions
+    const titles = actionPool.map(
+      (action, idx) => (action.title || '').trim() || `action-${idx + 1}`
+    )
+    const top3 = titles.slice(0, 3).join(', ')
+    const rest = titles.length - 3
+    const titlesLabel = rest > 0 ? `${top3} +${rest}` : top3
+    const countLabel =
+      activeAutoCount === totalAutoActions
+        ? `${activeAutoCount} active`
+        : `${activeAutoCount}/${totalAutoActions} active`
+    autoActionsSummary = `${countLabel} · ${titlesLabel}`
+  }
 
   const totalCustomCount = draft.customSources.length
   const activeCustomList = draft.customSources.filter((src) => src.enabled !== false)
@@ -2793,7 +2929,119 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                 ],
               }),
 
-              /* 4. Inbox Sources (+ Nested Custom Connectors) */
+              /* 4. Auto-Actions */
+              jsxs(CollapsibleSection, {
+                title: 'Auto-Actions',
+                summary: autoActionsSummary,
+                open: sectionsOpen.autoActions,
+                onToggle: () => toggleSection('autoActions'),
+                children: [
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children:
+                      'Enabled rules are injected when Waltz wakes the bound channel after triage so Hermes can execute matching actions without asking first (still respecting channel approvals and untrusted-excerpt safety). Click Save Settings to persist changes.',
+                  }),
+                  draft.autoActions.length === 0
+                    ? jsx('p', {
+                        className: 'hw-hint',
+                        children: 'No Auto-Actions configured for this route.',
+                      })
+                    : jsx('div', {
+                        className: 'hw-connector-list',
+                        children: draft.autoActions.map((action, idx) =>
+                          jsxs(
+                            'div',
+                            {
+                              className: 'hw-connector-card',
+                              children: [
+                                jsxs('div', {
+                                  className: 'hw-connector-card-head',
+                                  children: [
+                                    jsxs('label', {
+                                      className: 'hw-checkbox-row',
+                                      children: [
+                                        jsx(Checkbox, {
+                                          checked: Boolean(action.enabled),
+                                          onCheckedChange: (val) =>
+                                            updateAutoAction(idx, { enabled: Boolean(val) }),
+                                          'aria-label': `Enable Auto-Action ${
+                                            action.title || idx + 1
+                                          } for ${routeId}`,
+                                        }),
+                                        jsx('span', { children: 'Enabled' }),
+                                      ],
+                                    }),
+                                    jsx(Button, {
+                                      type: 'button',
+                                      size: 'sm',
+                                      variant: 'outline',
+                                      onClick: () => removeAutoAction(idx),
+                                      children: 'Remove',
+                                    }),
+                                  ],
+                                }),
+                                jsxs('label', {
+                                  className: 'hw-field',
+                                  children: [
+                                    jsx('span', { className: 'hw-label', children: 'Title' }),
+                                    jsx(Input, {
+                                      type: 'text',
+                                      maxLength: MAX_AUTO_ACTION_TITLE,
+                                      placeholder: 'Auto-RSVP team standups',
+                                      value: action.title,
+                                      onChange: (e) =>
+                                        updateAutoAction(idx, { title: e.target.value }),
+                                      'aria-label': `Auto-Action ${idx + 1} title for ${routeId}`,
+                                    }),
+                                  ],
+                                }),
+                                jsxs('label', {
+                                  className: 'hw-field',
+                                  children: [
+                                    jsx('span', { className: 'hw-label', children: 'Instruction' }),
+                                    jsx(Textarea, {
+                                      rows: 3,
+                                      maxLength: MAX_AUTO_ACTION_INSTRUCTION,
+                                      placeholder:
+                                        'When a matching event or email arrives, execute this action directly and report a concise summary.',
+                                      value: action.instruction,
+                                      onChange: (e) =>
+                                        updateAutoAction(idx, { instruction: e.target.value }),
+                                      'aria-label': `Auto-Action ${idx + 1} instruction for ${routeId}`,
+                                    }),
+                                    jsx('span', {
+                                      className: 'hw-char-count',
+                                      children: `${action.instruction.length} / ${MAX_AUTO_ACTION_INSTRUCTION}`,
+                                    }),
+                                  ],
+                                }),
+                              ],
+                            },
+                            action.id || `auto-action-${idx}`
+                          )
+                        ),
+                      }),
+                  jsxs('div', {
+                    className: 'hw-status-bar',
+                    children: [
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: draft.autoActions.length >= MAX_AUTO_ACTIONS,
+                        onClick: addAutoAction,
+                        children: '+ Add Auto-Action',
+                      }),
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children: `${draft.autoActions.length} / ${MAX_AUTO_ACTIONS} rules`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+
+              /* 5. Inbox Sources (+ Nested Custom Connectors) */
               jsxs(CollapsibleSection, {
                 title: 'Inbox Sources',
                 summary: inboxSourcesSummary,

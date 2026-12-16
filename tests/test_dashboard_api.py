@@ -149,6 +149,7 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "triage_mode": "light",
                 "triage_timeout_sec": 300,
                 "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
+                "auto_actions": [],
                 "workspace_dir": "",
             },
         )
@@ -677,6 +678,71 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         # Unknown route -> 404
         missing = self.client.get("/api/plugins/hermes-waltz/routes/unknown/runs?limit=2&offset=0")
         self.assertEqual(missing.status_code, 404)
+
+    def test_fastapi_auto_actions_persist_and_validation(self) -> None:
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "auto_actions": [
+                    {
+                        "title": "Auto-RSVP standup",
+                        "instruction": "Accept recurring standup invites if calendar is free.",
+                    },
+                    {
+                        "id": "custom-1",
+                        "title": "Draft urgent reply",
+                        "enabled": False,
+                        "instruction": "Create a Gmail draft for VIP requests.",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        saved_actions = resp.json()["route"]["settings"]["auto_actions"]
+        self.assertEqual(len(saved_actions), 2)
+        self.assertTrue(saved_actions[0]["id"])
+        self.assertEqual(saved_actions[0]["title"], "Auto-RSVP standup")
+        self.assertTrue(saved_actions[0]["enabled"])
+        self.assertEqual(
+            saved_actions[0]["instruction"],
+            "Accept recurring standup invites if calendar is free.",
+        )
+        self.assertEqual(
+            saved_actions[1],
+            {
+                "id": "custom-1",
+                "title": "Draft urgent reply",
+                "enabled": False,
+                "instruction": "Create a Gmail draft for VIP requests.",
+            },
+        )
+
+        # Verify persisted via GET /overview
+        overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
+        self.assertEqual(
+            overview["routes"][0]["route"]["settings"]["auto_actions"],
+            saved_actions,
+        )
+
+        # Invalid payloads -> 400
+        too_many = [{"title": f"Rule {idx}", "instruction": "Do thing."} for idx in range(21)]
+        bad_payloads = [
+            {"auto_actions": "not-a-list"},
+            {"auto_actions": ["not-a-dict"]},
+            {"auto_actions": [{"title": "   ", "instruction": "Do something"}]},
+            {"auto_actions": [{"title": "Missing instruction", "instruction": ""}]},
+            {"auto_actions": [{"title": "x" * 121, "instruction": "Valid"}]},
+            {"auto_actions": [{"title": "Valid", "instruction": "x" * 3001}]},
+            {"auto_actions": [{"title": "Valid", "instruction": "Ok", "enabled": "yes"}]},
+            {"auto_actions": [{"id": 123, "title": "Valid", "instruction": "Ok"}]},
+            {"auto_actions": too_many},
+        ]
+        for payload in bad_payloads:
+            bad = self.client.put(
+                "/api/plugins/hermes-waltz/routes/personal",
+                json=payload,
+            )
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for {payload!r}")
 
 
 if __name__ == "__main__":

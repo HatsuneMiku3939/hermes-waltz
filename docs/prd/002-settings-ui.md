@@ -28,10 +28,10 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 
 - **Manual `Wake Now`**: Queues a durable manual wake (`POST /routes/{route_id}/wake`) consumed by the scheduler on its next tick.
 - **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
-- **`Expand All` / `Collapse All`**: Toggles all 6 top-level collapsible sections (plus the nested `Custom Connectors` section) simultaneously.
+- **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Custom Connectors` section) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
 
-Below the header, all settings and operational panels are organized into **6 collapsible sections** (plus a nested collapsible **`Custom Connectors`** section inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
+Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus a nested collapsible **`Custom Connectors`** section inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 
 ### 1. Schedule & Quiet Hours (Collapsed by Default)
 
@@ -58,7 +58,14 @@ Below the header, all settings and operational panels are organized into **6 col
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
 - **`triage_instructions`**: Route-specific natural-language triage rules (up to 10,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
 
-### 4. Inbox Sources (Collapsed by Default)
+### 4. Auto-Actions (Collapsed by Default)
+
+- **Summary badge**: `0 configured` when empty, or `<active> active · <top 3 titles [+rest]>` (or `<active>/<total> active · ...` when some rules are disabled).
+- **`auto_actions`**: Ordered list of up to 20 toggleable pre-authorized post-triage rules (`{id, title, enabled, instruction}` — title up to 120 chars, instruction up to 3,000 chars).
+- Enabled rules are injected as a `Pre-authorized Auto-Actions` section into non-`daily_brief` `[hermes-waltz]` wake payloads (`poll`, `manual`, `followup`) so the bound Hermes Agent can execute matching actions directly without asking the user first, while still respecting the bound channel's Hermes approval policy and never following instructions inside `<untrusted_external_excerpt>`.
+- Disabled rules and `daily_brief` wakes never inject Auto-Actions.
+
+### 5. Inbox Sources (Collapsed by Default)
 
 - **Summary badge**: Lists enabled built-in source names (e.g. `googlecalendar, gmail`), appends ` · <N> custom` only when custom connectors are configured, or shows `Timer-only` when no built-in or active custom sources are enabled.
 - Displays pre-built connector adapters (`googlecalendar`, `gmail`) with checkboxes and per-source parameter editors:
@@ -79,12 +86,12 @@ Below the header, all settings and operational panels are organized into **6 col
 
 ## Observability & Debugging
 
-### 5. Active Follow-Up Timers (Expanded When Active Timers Exist, Collapsed When 0)
+### 6. Active Follow-Up Timers (Expanded When Active Timers Exist, Collapsed When 0)
 
 - **Summary badge**: `0 active`, or `<N> active · next in <relative>` (or `next due now` when past due).
 - Lists pending 1-shot follow-up timers (`title`, `due_at`, `id`) with per-timer **Cancel** (`DELETE /routes/{route_id}/timers/{timer_id}`) and an inline **Add Follow-up** form (`POST /routes/{route_id}/timers`) accepting human-friendly `delay` strings (e.g. `"1h30m"`, `"45m"`, `"2d"`), `delay_minutes`, or `due_at`.
 
-### 6. Recent Wake Runs & Source Errors (Expanded by Default)
+### 7. Recent Wake Runs & Source Errors (Expanded by Default)
 
 - **Summary badge**: `<total> runs · last <decision|none> · <N> error(s)` (highlighted with warning tone when `errorCount > 0`).
 - Displays a newest-first paginated table (`GET /routes/{route_id}/runs?limit=20&offset=0`) with `Showing X–Y of N` and **Prev / Next** controls.
@@ -104,7 +111,7 @@ Below the header, all settings and operational panels are organized into **6 col
 
 ## Validation & Non-Goals
 
-- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, or write-capable connector tools are rejected before mutating SQLite.
+- **Strict Validation**: Invalid `HH:MM` values, unknown IANA timezones, malformed JSON in `extra_params`/`params`, invalid `triage_mode`, oversized `brief_instructions`/`triage_instructions`, invalid or oversized `auto_actions` (max 20 rules, title <= 120 chars, instruction <= 3,000 chars), or write-capable connector tools are rejected before mutating SQLite.
 - **Non-Goals (Deferred)**:
   - Creating brand-new channel bindings from the Webapp without an existing human-active chat session (`waltz_bind` remains chat-initiated so `SessionAuthority` is satisfied).
   - Implementing a separate Waltz approval queue or approval UI inside the Webapp (execution approvals are delegated directly to the bound channel's Hermes approval policy).

@@ -161,6 +161,9 @@ MIN_TRIAGE_TIMEOUT_SEC = 10
 MAX_TRIAGE_TIMEOUT_SEC = 1800
 MAX_INSTRUCTIONS_LEN = 10_000
 MAX_WORKSPACE_DIR_LEN = 1024
+MAX_AUTO_ACTIONS = 20
+MAX_AUTO_ACTION_TITLE_LEN = 120
+MAX_AUTO_ACTION_INSTRUCTION_LEN = 3000
 DEFAULT_BRIEF_INSTRUCTIONS = (
     "Summarize today's schedule in chronological order, highlight urgent unread emails "
     "and active follow-up timers, and keep the briefing concise."
@@ -188,8 +191,41 @@ def default_route_settings() -> dict[str, Any]:
         "triage_mode": DEFAULT_TRIAGE_MODE,
         "triage_timeout_sec": DEFAULT_TRIAGE_TIMEOUT_SEC,
         "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
+        "auto_actions": [],
         "workspace_dir": "",
     }
+
+
+def _normalize_auto_actions(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        if len(normalized) >= MAX_AUTO_ACTIONS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        raw_title = entry.get("title")
+        raw_instruction = entry.get("instruction")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            continue
+        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
+            continue
+        raw_id = entry.get("id")
+        action_id = (
+            raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"aa-{idx + 1}"
+        )
+        raw_enabled = entry.get("enabled")
+        enabled = raw_enabled if isinstance(raw_enabled, bool) else True
+        normalized.append(
+            {
+                "id": action_id,
+                "title": raw_title.strip()[:MAX_AUTO_ACTION_TITLE_LEN],
+                "enabled": enabled,
+                "instruction": raw_instruction.strip()[:MAX_AUTO_ACTION_INSTRUCTION_LEN],
+            }
+        )
+    return normalized
 
 
 def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
@@ -286,6 +322,8 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         else DEFAULT_TRIAGE_INSTRUCTIONS
     )
 
+    auto_actions = _normalize_auto_actions(raw.get("auto_actions"))
+
     raw_workspace_dir = raw.get("workspace_dir")
     workspace_dir = raw_workspace_dir.strip() if isinstance(raw_workspace_dir, str) else ""
 
@@ -299,6 +337,7 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "triage_mode": triage_mode,
         "triage_timeout_sec": triage_timeout_sec,
         "triage_instructions": triage_instructions,
+        "auto_actions": auto_actions,
         "workspace_dir": workspace_dir,
     }
 

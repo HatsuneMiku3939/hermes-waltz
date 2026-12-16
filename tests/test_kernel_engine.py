@@ -1302,6 +1302,94 @@ class TestWaltzKernel(unittest.TestCase):
                 ([30], [30]),
             )
 
+    def test_auto_actions_injected_on_post_triage_wake_and_excluded_on_daily_brief(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="team invite"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail",),
+                daily_brief_time="08:00",
+                timezone="UTC",
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "rsvp-1",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "instruction": "Accept standup invites with no conflicts.",
+                        },
+                        {
+                            "id": "disabled-1",
+                            "title": "Archive receipts",
+                            "enabled": False,
+                            "instruction": "Archive payment receipts automatically.",
+                        },
+                        "malformed-entry",
+                    ]
+                },
+            )
+            self.assertEqual(len(cfg.settings["auto_actions"]), 2)
+            kernel.bind_route(cfg, seed=True)
+
+            # 1. Post-triage poll wake includes enabled Auto-Action and excludes disabled one.
+            src.items = [_make_item("gmail", "m-invite", "v1", "Team Standup Invite")]
+            res_poll = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_poll.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 1)
+            poll_payload = dlv.deliveries[0][1]
+            self.assertIn("Pre-authorized Auto-Actions", poll_payload)
+            self.assertIn(
+                "- [Auto-RSVP standups]: Accept standup invites with no conflicts.",
+                poll_payload,
+            )
+            self.assertNotIn("Archive receipts", poll_payload)
+            self.assertNotIn("Archive payment receipts automatically.", poll_payload)
+
+            # 2. daily_brief wake excludes Auto-Actions altogether.
+            res_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res_brief.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 2)
+            brief_payload = dlv.deliveries[1][1]
+            self.assertNotIn("Pre-authorized Auto-Actions", brief_payload)
+            self.assertNotIn("Auto-RSVP standups", brief_payload)
+
+            # 3. Route with only disabled Auto-Actions omits the section on post-triage wake.
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "auto_actions": [
+                            {
+                                "id": "disabled-only",
+                                "title": "Paused rule",
+                                "enabled": False,
+                                "instruction": "Do not run.",
+                            }
+                        ]
+                    },
+                ),
+                "2026-12-14T09:10:00+00:00",
+            )
+            src.items.append(_make_item("gmail", "m-second", "v1", "Another alert"))
+            res_poll2 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_poll2.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 3)
+            self.assertNotIn("Pre-authorized Auto-Actions", dlv.deliveries[2][1])
+
 
 if __name__ == "__main__":
     unittest.main()
