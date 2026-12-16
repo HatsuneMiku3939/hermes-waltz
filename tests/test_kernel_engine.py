@@ -3442,6 +3442,318 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertNotIn("E" * 220, payload)
             self.assertNotIn("T" * 180, payload)
 
+    def test_triage_context_includes_only_matching_enabled_auto_actions_and_bounds_output(
+        self,
+    ) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(TriageDecision(should_notify=False, urgency="low", reason="quiet"))
+        dlv = FakeDelivery(accept=True)
+
+        long_instruction = "Draft a polite VIP reply and tag it. " + ("X" * 300)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src, gcal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail", "googlecalendar"),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "aa-gmail",
+                            "title": "Draft VIP reply",
+                            "enabled": True,
+                            "sources": ["gmail"],
+                            "instruction": long_instruction,
+                        },
+                        {
+                            "id": "aa-gcal",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "sources": ["googlecalendar"],
+                            "instruction": "Accept standup invites.",
+                        },
+                        {
+                            "id": "aa-all",
+                            "title": "Log urgent items",
+                            "enabled": True,
+                            "sources": [],
+                            "instruction": "Append urgent items to daily notes.",
+                        },
+                        {
+                            "id": "aa-disabled",
+                            "title": "Disabled Auto-Action",
+                            "enabled": False,
+                            "sources": ["gmail"],
+                            "instruction": "Never surface disabled auto-actions.",
+                        },
+                    ]
+                },
+            )
+            kernel.bind_route(cfg, seed=True)
+
+            # 1. Gmail-only change: triage context gets gmail + unscoped rules, not gcal/disabled.
+            gmail_src.items = [_make_item("gmail", "msg-1", "v1", "VIP Email")]
+            res1 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res1.decision, "TRIAGED_SILENT")
+            self.assertEqual(len(flt.calls), 1)
+            ctx1 = flt.calls[0][2]
+            self.assertIn("Enabled Pre-authorized Auto-Actions", ctx1)
+            self.assertIn("id=aa-gmail", ctx1)
+            self.assertIn("sources=gmail", ctx1)
+            self.assertIn("Draft VIP reply", ctx1)
+            self.assertIn("id=aa-all", ctx1)
+            self.assertIn("sources=all sources", ctx1)
+            self.assertNotIn("aa-gcal", ctx1)
+            self.assertNotIn("Auto-RSVP standups", ctx1)
+            self.assertNotIn("aa-disabled", ctx1)
+            self.assertNotIn("Disabled Auto-Action", ctx1)
+            # Instruction preview is bounded at 200 chars.
+            self.assertNotIn("X" * 210, ctx1)
+
+            # 2. Unchanged poll remains 0-call Quiet Gate.
+            res2 = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res2.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 1)
+
+            # 3. Daily brief still excludes auto_actions and does not call triage.
+            res_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res_brief.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 1)
+            brief_payload = dlv.deliveries[-1][1]
+            self.assertNotIn("Pre-authorized Auto-Actions", brief_payload)
+            self.assertNotIn("Draft VIP reply", brief_payload)
+
+    def test_selected_item_ids_scopes_changed_events_and_auto_actions(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(
+            TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="only msg-1 needs action",
+                selected_item_ids=("msg-1",),
+            )
+        )
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src, gcal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail", "googlecalendar"),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "aa-gmail",
+                            "title": "Draft VIP reply",
+                            "enabled": True,
+                            "sources": ["gmail"],
+                            "instruction": "Draft a reply to VIP emails.",
+                        },
+                        {
+                            "id": "aa-gcal",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "sources": ["googlecalendar"],
+                            "instruction": "Accept standup invites.",
+                        },
+                        {
+                            "id": "aa-all",
+                            "title": "Log urgent items",
+                            "enabled": True,
+                            "sources": [],
+                            "instruction": "Log urgent items.",
+                        },
+                    ]
+                },
+            )
+            kernel.bind_route(cfg, seed=True)
+
+            gmail_src.items = [_make_item("gmail", "msg-1", "v1", "Urgent VIP Email")]
+            gcal_src.items = [_make_item("googlecalendar", "evt-2", "v1", "Optional FYI Sync")]
+            res = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 1)
+            payload = dlv.deliveries[0][1]
+
+            # changed_events contains ONLY msg-1, not evt-2.
+            self.assertIn("changed_events:", payload)
+            self.assertIn('"item_id": "msg-1"', payload)
+            self.assertNotIn('"item_id": "evt-2"', payload)
+            self.assertNotIn("Optional FYI Sync", payload)
+
+            # Auto-Actions scoped to selected item's source (gmail + unscoped only; no gcal).
+            self.assertIn("Draft VIP reply", payload)
+            self.assertIn("Log urgent items", payload)
+            self.assertNotIn("Auto-RSVP standups", payload)
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            injected_ids = [
+                entry["id"] for entry in detail["trace"]["delivery"]["injected_auto_actions"]
+            ]
+            self.assertEqual(injected_ids, ["aa-gmail", "aa-all"])
+            self.assertEqual(detail["trace"]["delivery"]["selected_event_count"], 1)
+            self.assertEqual(detail["trace"]["delivery"]["unselected_event_count"], 1)
+
+    def test_selected_item_ids_unknown_or_empty_falls_back_to_all_changed_items(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 11, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        dlv = FakeDelivery(accept=True)
+
+        for idx, selected_ids in enumerate((("nonexistent",), ())):
+            flt = FakeFilter(
+                TriageDecision(
+                    should_notify=True,
+                    urgency="normal",
+                    reason="fallback test",
+                    selected_item_ids=selected_ids,
+                )
+            )
+            with WaltzStore(":memory:") as store:
+                kernel = WaltzKernel(
+                    store,
+                    sources_by_route={"personal": [gmail_src, gcal_src]},
+                    filter_port=flt,
+                    delivery_adapter=dlv,
+                    clock=clock,
+                )
+                cfg = RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                    settings={
+                        "auto_actions": [
+                            {
+                                "id": "aa-gmail",
+                                "title": "Draft VIP reply",
+                                "enabled": True,
+                                "sources": ["gmail"],
+                                "instruction": "Draft a reply.",
+                            },
+                            {
+                                "id": "aa-gcal",
+                                "title": "Auto-RSVP standups",
+                                "enabled": True,
+                                "sources": ["googlecalendar"],
+                                "instruction": "Accept standup invites.",
+                            },
+                        ]
+                    },
+                )
+                gmail_src.items = []
+                gcal_src.items = []
+                kernel.bind_route(cfg, seed=True)
+
+                gmail_src.items = [_make_item("gmail", f"msg-{idx}", "v1", "Email Alert")]
+                gcal_src.items = [
+                    _make_item("googlecalendar", f"evt-{idx}", "v1", "Calendar Alert")
+                ]
+                res = kernel.wake_route("personal", trigger="poll")
+                self.assertEqual(res.decision, "DELIVERED")
+                payload = dlv.deliveries[-1][1]
+                self.assertIn(f'"item_id": "msg-{idx}"', payload)
+                self.assertIn(f'"item_id": "evt-{idx}"', payload)
+                self.assertIn("Draft VIP reply", payload)
+                self.assertIn("Auto-RSVP standups", payload)
+
+    def test_outbox_retry_preserves_selected_item_ids_scoping(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        gcal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(
+            TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="retry only msg-1",
+                selected_item_ids=("msg-1",),
+            )
+        )
+        dlv = FakeDelivery(accept=False)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src, gcal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            cfg = RouteConfig(
+                route_id="personal",
+                session_key="discord:1",
+                sources=("gmail", "googlecalendar"),
+                settings={
+                    "auto_actions": [
+                        {
+                            "id": "aa-gmail",
+                            "title": "Draft VIP reply",
+                            "enabled": True,
+                            "sources": ["gmail"],
+                            "instruction": "Draft a reply.",
+                        },
+                        {
+                            "id": "aa-gcal",
+                            "title": "Auto-RSVP standups",
+                            "enabled": True,
+                            "sources": ["googlecalendar"],
+                            "instruction": "Accept standup invites.",
+                        },
+                    ]
+                },
+            )
+            kernel.bind_route(cfg, seed=True)
+
+            gmail_src.items = [_make_item("gmail", "msg-1", "v1", "Urgent VIP Email")]
+            gcal_src.items = [_make_item("googlecalendar", "evt-2", "v1", "Unselected Event")]
+            first = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(first.decision, "DELIVERY_FAILED")
+            self.assertEqual(len(dlv.deliveries), 1)
+
+            # Retry after backoff succeeds with identical selected_item_ids scoping.
+            dlv.accept = True
+            clock.advance(minutes=2)
+            retried = kernel.drain_pending_outbox("personal")
+            self.assertEqual(len(retried), 1)
+            self.assertEqual(retried[0].decision, "DELIVERED")
+            self.assertEqual(len(dlv.deliveries), 2)
+
+            retry_payload = dlv.deliveries[1][1]
+            self.assertIn('"item_id": "msg-1"', retry_payload)
+            self.assertNotIn('"item_id": "evt-2"', retry_payload)
+            self.assertNotIn("Unselected Event", retry_payload)
+            self.assertIn("Draft VIP reply", retry_payload)
+            self.assertNotIn("Auto-RSVP standups", retry_payload)
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(
+                [entry["id"] for entry in detail["trace"]["delivery"]["injected_auto_actions"]],
+                ["aa-gmail"],
+            )
+            self.assertEqual(detail["trace"]["delivery"]["selected_event_count"], 1)
+            self.assertEqual(detail["trace"]["delivery"]["unselected_event_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

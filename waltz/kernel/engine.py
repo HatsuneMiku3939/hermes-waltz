@@ -43,6 +43,8 @@ _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
 _REFERENCE_OPEN = "<reference_context>"
 _REFERENCE_CLOSE = "</reference_context>"
 _MAX_REFERENCE_CONTEXT_CHARS = 2000
+_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS = 200
+_MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS = 2000
 _MAX_TRACE_ITEMS = 50
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
 _REMIND_BEFORE_GRACE_MINUTES = -5.0
@@ -470,15 +472,97 @@ def _filter_source_scoped_rules(
     return matched
 
 
+def _format_triage_auto_actions_section(
+    matched_actions: list[dict[str, Any]],
+    *,
+    max_chars: int = _MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS,
+) -> str:
+    """Format matched enabled auto_actions as a compact, bounded triage context section."""
+    if not matched_actions:
+        return ""
+    header = (
+        "Enabled Pre-authorized Auto-Actions (wake-coupled — if a changed item matches "
+        "one of these rules and requires bound-session execution, set notify=true and "
+        "include its item_id in selected_item_ids):"
+    )
+    lines = [header]
+    total_len = len(header)
+    omitted = 0
+    for idx, action in enumerate(matched_actions):
+        rule_id = _sanitize_single_line(action.get("id"), max_chars=64)
+        title = _sanitize_single_line(action.get("title"), max_chars=120)
+        raw_sources = action.get("sources")
+        sources = (
+            [src.strip().lower() for src in raw_sources if isinstance(src, str) and src.strip()]
+            if isinstance(raw_sources, list)
+            else []
+        )
+        sources_label = ", ".join(sources) if sources else "all sources"
+        preview = _sanitize_single_line(
+            action.get("instruction"),
+            max_chars=_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS,
+        )
+        id_part = f"id={rule_id}, " if rule_id else ""
+        line = f"- [{title}] ({id_part}sources={sources_label}): {preview}"
+        remaining = len(matched_actions) - idx - 1
+        footer_reserve = 48 if remaining > 0 else 0
+        if total_len + 1 + len(line) + footer_reserve > max_chars:
+            omitted = len(matched_actions) - idx
+            break
+        lines.append(line)
+        total_len += 1 + len(line)
+    if omitted > 0:
+        footer = f"- ... (+{omitted} more enabled auto-actions omitted)"
+        if total_len + 1 + len(footer) <= max_chars:
+            lines.append(footer)
+    return "\n".join(lines)
+
+
+def _partition_changed_items_for_payload(
+    changed_items: list[InboxItem],
+    triage_decision: TriageDecision | None,
+    *,
+    is_brief: bool,
+) -> tuple[list[InboxItem], list[InboxItem]]:
+    """Partition changed_items into primary selected targets and unselected items.
+
+    When triage_decision provides non-empty selected_item_ids on a non-brief wake,
+    only matching items (preserving order) are treated as primary actionable targets.
+    If none of the selected_item_ids match changed_items (e.g. malformed/unknown IDs),
+    safely fall back to treating all changed_items as selected.
+    """
+    if is_brief or triage_decision is None or not changed_items:
+        return list(changed_items), []
+    raw_selected = getattr(triage_decision, "selected_item_ids", None)
+    if not raw_selected:
+        return list(changed_items), []
+    selected_id_set = {
+        item_id.strip() for item_id in raw_selected if isinstance(item_id, str) and item_id.strip()
+    }
+    if not selected_id_set:
+        return list(changed_items), []
+    selected_items = [item for item in changed_items if item.item_id in selected_id_set]
+    if not selected_items:
+        return list(changed_items), []
+    unselected_items = [item for item in changed_items if item.item_id not in selected_id_set]
+    return selected_items, unselected_items
+
+
 def _compose_triage_context(
     route_settings: dict[str, Any],
     changed_items: list[InboxItem],
 ) -> str:
-    """Compose common triage_instructions plus source-matched enabled triage_rules."""
+    """Compose triage_instructions, source-matched triage_rules, and enabled auto_actions."""
     triage_instructions = str(route_settings.get("triage_instructions", "") or "").strip()
-    present_sources = {item.source.lower() for item in changed_items if item.source}
+    present_sources = {
+        item.source.strip().lower() for item in changed_items if item.source and item.source.strip()
+    }
     matched_rules = _filter_source_scoped_rules(
         route_settings.get("triage_rules", []),
+        present_sources,
+    )
+    matched_auto_actions = _filter_source_scoped_rules(
+        route_settings.get("auto_actions", []),
         present_sources,
     )
     sections: list[str] = []
@@ -489,6 +573,9 @@ def _compose_triage_context(
         for rule in matched_rules:
             rule_lines.append(f"- [{rule['title'].strip()}]: {rule['instruction'].strip()}")
         sections.append("\n".join(rule_lines))
+    auto_actions_section = _format_triage_auto_actions_section(matched_auto_actions)
+    if auto_actions_section:
+        sections.append(auto_actions_section)
     return "\n".join(sections)
 
 
@@ -948,6 +1035,7 @@ class WaltzKernel:
                 _unpack_outbox_payload_data(data)
             )
             injected_auto_actions: list[dict[str, str]] = []
+            selection_counts: dict[str, int] = {}
             payload, _summary = self._synthesize_payload(
                 route=route,
                 trigger=orig_trigger,
@@ -958,6 +1046,7 @@ class WaltzKernel:
                 triage_decision=triage_decision,
                 digest_hash=record.digest_hash,
                 injected_auto_actions_out=injected_auto_actions,
+                selection_counts_out=selection_counts,
                 is_brief=orig_is_brief,
                 brief_context=orig_brief_context,
                 is_retry=True,
@@ -1001,6 +1090,10 @@ class WaltzKernel:
                         "digest_hash": record.digest_hash,
                         "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
                         "injected_auto_actions": injected_auto_actions,
+                        "selected_event_count": selection_counts.get(
+                            "selected_event_count", len(changed_items)
+                        ),
+                        "unselected_event_count": selection_counts.get("unselected_event_count", 0),
                         "outbox_id": record.id,
                         "outbox_status": "sent",
                         "attempts": record.attempts + 1,
@@ -1701,6 +1794,7 @@ class WaltzKernel:
                 else None
             )
             injected_auto_actions: list[dict[str, str]] = []
+            selection_counts: dict[str, int] = {}
             payload, summary = self._synthesize_payload(
                 route=route,
                 trigger=trigger,
@@ -1711,6 +1805,7 @@ class WaltzKernel:
                 triage_decision=triage_decision,
                 digest_hash=digest_hash,
                 injected_auto_actions_out=injected_auto_actions,
+                selection_counts_out=selection_counts,
                 is_brief=is_brief,
                 brief_context=brief_context,
             )
@@ -1777,6 +1872,10 @@ class WaltzKernel:
                 "digest_hash": digest_hash,
                 "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
                 "injected_auto_actions": injected_auto_actions,
+                "selected_event_count": selection_counts.get(
+                    "selected_event_count", len(changed_items)
+                ),
+                "unselected_event_count": selection_counts.get("unselected_event_count", 0),
                 "outbox_id": outbox_record.id,
             }
             if brief_context is not None:
@@ -2264,11 +2363,20 @@ class WaltzKernel:
         triage_decision: TriageDecision | None,
         digest_hash: str,
         injected_auto_actions_out: list[dict[str, str]] | None = None,
+        selection_counts_out: dict[str, int] | None = None,
         is_brief: bool | None = None,
         brief_context: dict[str, Any] | None = None,
         is_retry: bool = False,
     ) -> tuple[str, str]:
         effective_is_brief = (trigger == "daily_brief") if is_brief is None else bool(is_brief)
+        selected_items, unselected_items = _partition_changed_items_for_payload(
+            changed_items,
+            triage_decision,
+            is_brief=effective_is_brief,
+        )
+        if selection_counts_out is not None:
+            selection_counts_out["selected_event_count"] = len(selected_items)
+            selection_counts_out["unselected_event_count"] = len(unselected_items)
         lines: list[str] = [
             f"[hermes-waltz] route={route.route_id} trigger={trigger} "
             f"at={started_iso} digest={digest_hash}",
@@ -2288,7 +2396,11 @@ class WaltzKernel:
             if triage_instructions:
                 lines.append(f"Triage instructions: {triage_instructions}")
             raw_auto_actions = route.settings.get("auto_actions", [])
-            present_sources = {item.source.lower() for item in changed_items if item.source}
+            present_sources = {
+                item.source.strip().lower()
+                for item in selected_items
+                if item.source and item.source.strip()
+            }
             enabled_auto_actions = _filter_source_scoped_rules(raw_auto_actions, present_sources)
             if enabled_auto_actions:
                 lines.append(
@@ -2401,9 +2513,9 @@ class WaltzKernel:
                 )
                 lines.append(f"- {timer_meta}")
 
-        if changed_items:
+        if selected_items:
             lines.append("changed_events:")
-            for item in changed_items:
+            for item in selected_items:
                 triggered = (item.metadata or {}).get("remind_before_triggered")
                 if triggered:
                     mins_rem = (item.metadata or {}).get("minutes_until_start")
@@ -2431,7 +2543,7 @@ class WaltzKernel:
 
         payload = "\n".join(lines)
         summary = (
-            f"trigger={trigger} changed_events={len(changed_items)} "
+            f"trigger={trigger} changed_events={len(selected_items)} "
             f"due_timers={len(due_timers)} source_errors={len(source_errors)}"
         )
         return payload, summary
