@@ -26,6 +26,7 @@ from unittest import mock
 from waltz.hermes_adapter import (
     HermesConnectorAdapter,
     HermesDeliveryAdapter,
+    HermesDeviceAdapter,
     HermesTriageFilter,
     WaltzPluginRuntime,
     pointer_file_path,
@@ -316,6 +317,197 @@ class TestHermesConnectorAdapter(unittest.TestCase):
         adapter = HermesConnectorAdapter(dispatch_fn=lambda *_args: "not-json")
         result = adapter.call_readonly("connectors__gmail__FETCH_EMAILS", {}, "call-4")
         self.assertEqual(result["error"]["code"], "INVALID_RESPONSE")
+
+
+class TestHermesDeviceAdapter(unittest.TestCase):
+    def test_blocks_non_allowlisted_tools_before_dispatch(self) -> None:
+        dispatched: list[tuple[str, dict[str, Any], str]] = []
+
+        def fake_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
+            dispatched.append((name, arguments, call_id))
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        adapter = HermesDeviceAdapter(dispatch_fn=fake_dispatch)
+        for blocked in (
+            "mobile_reminder_create",
+            "mobile_reminder_update",
+            "mobile_reminder_complete",
+            "mobile_calendar_create",
+            "mobile_alarm_list",
+        ):
+            res = adapter.call_readonly(blocked, {"title": "x"}, "call-bad")
+            self.assertEqual(res["error"]["code"], "POLICY_DENIED")
+        self.assertEqual(dispatched, [])
+
+        ok = adapter.call_readonly("mobile_reminders_list", {"status": "incomplete"}, "call-1")
+        self.assertEqual(ok["status"], "succeeded")
+        self.assertEqual(len(dispatched), 1)
+
+    def test_normalizes_json_string_and_nested_result_envelope(self) -> None:
+        envelope = {
+            "status": "succeeded",
+            "result": {"status": "succeeded", "reminders": [{"id": "r1", "title": "Pay rent"}]},
+        }
+        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: json.dumps(envelope))
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["reminders"][0]["id"], "r1")
+
+        calendar_envelope = {
+            "status": "succeeded",
+            "result": {"status": "succeeded", "events": [{"id": "e1", "summary": "Standup"}]},
+        }
+        adapter2 = HermesDeviceAdapter(dispatch_fn=lambda *_a: calendar_envelope)
+        res2 = adapter2.call_readonly("mobile_calendar_events", {}, "call-2")
+        self.assertEqual(res2["events"][0]["id"], "e1")
+
+    def test_normalizes_real_result_data_envelope(self) -> None:
+        reminders_envelope = {
+            "status": "succeeded",
+            "result": {
+                "status": "succeeded",
+                "data": {"reminders": [{"id": "r1", "title": "Pay rent"}]},
+            },
+        }
+        res = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(reminders_envelope)
+        ).call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["reminders"][0]["id"], "r1")
+
+        calendar_envelope = {
+            "status": "succeeded",
+            "result": {
+                "status": "succeeded",
+                "data": {"events": [{"id": "e1", "summary": "Standup"}]},
+            },
+        }
+        res2 = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(calendar_envelope)
+        ).call_readonly("mobile_calendar_events", {}, "call-2")
+        self.assertEqual(res2["status"], "succeeded")
+        self.assertEqual(res2["events"][0]["id"], "e1")
+
+    def test_normalizes_pending_and_failed_outer_status(self) -> None:
+        adapter = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps({"status": "pending", "result": None})
+        )
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "pending")
+
+        adapter_failed = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(
+                {"status": "failed", "error": "device locked", "result": None}
+            )
+        )
+        res_failed = adapter_failed.call_readonly("mobile_reminders_list", {}, "call-2")
+        self.assertEqual(res_failed["status"], "failed")
+        self.assertEqual(res_failed["error"], "device locked")
+
+        adapter_inner_err = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(
+                {"status": "unavailable", "result": {"error": "offline"}}
+            )
+        )
+        res_inner = adapter_inner_err.call_readonly("mobile_reminders_list", {}, "call-3")
+        self.assertEqual(res_inner["status"], "unavailable")
+        self.assertEqual(res_inner["error"], "offline")
+
+    def test_non_json_exception_and_missing_ctx_return_failed_dict(self) -> None:
+        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: "not-json")
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("INVALID_RESPONSE", res["error"])
+
+        def boom(*_a: Any) -> Any:
+            raise RuntimeError("dispatch exploded")
+
+        res2 = HermesDeviceAdapter(dispatch_fn=boom).call_readonly(
+            "mobile_calendar_events", {}, "call-2"
+        )
+        self.assertEqual(res2["status"], "failed")
+        self.assertIn("RuntimeError: dispatch exploded", res2["error"])
+
+        res3 = HermesDeviceAdapter().call_readonly("mobile_reminders_list", {}, "call-3")
+        self.assertEqual(res3["status"], "failed")
+        self.assertIn("dispatch unavailable", res3["error"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            res4 = HermesDeviceAdapter(ctx=ctx).call_readonly("mobile_reminders_list", {}, "call-4")
+            self.assertEqual(res4["status"], "failed")
+
+    def test_uses_ctx_dispatch_tool_and_restores_hermes_home(self) -> None:
+        observed: list[tuple[str, dict[str, Any], str | None]] = []
+
+        class CtxWithDispatch:
+            def dispatch_tool(self, tool_name: str, args: dict[str, Any]) -> str:
+                observed.append((tool_name, args, os.environ.get("HERMES_HOME")))
+                return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            owner_home = Path(tmpdir) / "owner-home"
+            prior_home = "/tmp/prior-hermes-home"
+            with mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False):
+                adapter = HermesDeviceAdapter(ctx=CtxWithDispatch(), owner_home=owner_home)
+                res = adapter.call_readonly("mobile_reminders_list", {"limit": 5}, "call-1")
+                self.assertEqual(res["status"], "succeeded")
+                self.assertEqual(
+                    observed, [("mobile_reminders_list", {"limit": 5}, str(owner_home))]
+                )
+                self.assertEqual(os.environ.get("HERMES_HOME"), prior_home)
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("HERMES_HOME", None)
+
+                def failing_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
+                    del name, arguments, call_id
+                    raise RuntimeError("boom")
+
+                adapter_fail = HermesDeviceAdapter(
+                    owner_home=owner_home, dispatch_fn=failing_dispatch
+                )
+                res_fail = adapter_fail.call_readonly("mobile_calendar_events", {}, "call-2")
+                self.assertEqual(res_fail["status"], "failed")
+                self.assertNotIn("HERMES_HOME", os.environ)
+
+    def test_plugin_runtime_accepts_fake_device_for_phone_sources(self) -> None:
+        class FakeDevice:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict[str, Any], str]] = []
+
+            def call_readonly(
+                self, tool_name: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                self.calls.append((tool_name, arguments, call_id))
+                return {
+                    "status": "succeeded",
+                    "reminders": [{"id": "r1", "title": "Pay rent", "list": "Home"}],
+                }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 9, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            device = FakeDevice()
+            runtime = WaltzPluginRuntime(ctx, clock=clock, device=device)
+            runtime.register_tools()
+            try:
+                resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:7",
+                            "sources": ["phone_reminders"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(resp["ok"])
+                self.assertEqual(resp["sources"], ["phone_reminders"])
+                self.assertEqual(resp["wake"]["source_errors"], [])
+                self.assertEqual(device.calls[0][0], "mobile_reminders_list")
+            finally:
+                runtime.close()
 
 
 class TestHermesTriageFilter(unittest.TestCase):

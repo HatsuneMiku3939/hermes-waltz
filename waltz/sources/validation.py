@@ -29,6 +29,7 @@ from waltz.kernel.models import (
     normalize_route_settings,
 )
 from waltz.sources.connector_port import enforce_generic_readonly
+from waltz.sources.device_port import PHONE_LOOKAHEAD_HOURS_MAX
 
 _HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
 _MAX_RESULTS_MIN = 1
@@ -467,6 +468,60 @@ def validate_source_configs(
                     "source_configs.googlecalendar.max_refetch_per_poll",
                     minimum=1,
                     maximum=MAX_REFETCH_PER_POLL_CAP,
+                )
+        elif source_name == "phone_reminders":
+            if "max_results" in cleaned:
+                cleaned["max_results"] = _validate_int_bounds(
+                    cleaned["max_results"],
+                    "source_configs.phone_reminders.max_results",
+                    minimum=_MAX_RESULTS_MIN,
+                    maximum=_MAX_RESULTS_MAX,
+                )
+            if "wait_seconds" in cleaned:
+                cleaned["wait_seconds"] = _validate_int_bounds(
+                    cleaned["wait_seconds"],
+                    "source_configs.phone_reminders.wait_seconds",
+                    minimum=0,
+                    maximum=20,
+                )
+            if "include_undated" in cleaned and not isinstance(
+                cleaned["include_undated"], bool
+            ):
+                raise ValueError(
+                    "'source_configs.phone_reminders.include_undated' must be a boolean."
+                )
+            if "status" in cleaned:
+                raw_status = cleaned["status"]
+                if not isinstance(raw_status, str) or raw_status not in {
+                    "incomplete",
+                    "completed",
+                    "all",
+                }:
+                    raise ValueError(
+                        "'source_configs.phone_reminders.status' must be one of: "
+                        "incomplete, completed, all."
+                    )
+        elif source_name == "phone_calendar":
+            if "lookahead_hours" in cleaned:
+                cleaned["lookahead_hours"] = _validate_int_bounds(
+                    cleaned["lookahead_hours"],
+                    "source_configs.phone_calendar.lookahead_hours",
+                    minimum=_LOOKAHEAD_HOURS_MIN,
+                    maximum=PHONE_LOOKAHEAD_HOURS_MAX,
+                )
+            if "max_results" in cleaned:
+                cleaned["max_results"] = _validate_int_bounds(
+                    cleaned["max_results"],
+                    "source_configs.phone_calendar.max_results",
+                    minimum=_MAX_RESULTS_MIN,
+                    maximum=_MAX_RESULTS_MAX,
+                )
+            if "wait_seconds" in cleaned:
+                cleaned["wait_seconds"] = _validate_int_bounds(
+                    cleaned["wait_seconds"],
+                    "source_configs.phone_calendar.wait_seconds",
+                    minimum=0,
+                    maximum=20,
                 )
         elif source_name == "weather":
             if "latitude" in cleaned:

@@ -8,12 +8,14 @@ from typing import Any
 from waltz.kernel.models import DEFAULT_MAX_REFETCH_PER_POLL
 from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
+from waltz.sources.device_port import DevicePort
 from waltz.sources.generic_connector import GenericConnectorSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
+from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.weather import OpenMeteoWeatherSource
 
-SourceFactory = Callable[[dict[str, Any], ConnectorPort | None, Clock | None], SourceAdapter]
+SourceFactory = Callable[..., SourceAdapter]
 
 
 def _build_googlecalendar(
@@ -126,23 +128,75 @@ def _build_weather(
     )
 
 
+def _build_phone_reminders(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+    device: DevicePort | None,
+) -> SourceAdapter:
+    del connector
+    if device is None:
+        raise ValueError("Source 'phone_reminders' requires a DevicePort instance.")
+    return PhoneRemindersSource(
+        device=device,
+        clock=clock,
+        include_undated=bool(config.get("include_undated", True)),
+        max_results=int(config.get("max_results", 20)),
+        wait_seconds=int(config.get("wait_seconds", 10)),
+        status=str(config.get("status", "incomplete")),
+        name=str(config.get("name", "phone_reminders")),
+    )
+
+
+def _build_phone_calendar(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+    device: DevicePort | None,
+) -> SourceAdapter:
+    del connector
+    if device is None:
+        raise ValueError("Source 'phone_calendar' requires a DevicePort instance.")
+    return PhoneCalendarSource(
+        device=device,
+        clock=clock,
+        lookahead_hours=int(config.get("lookahead_hours", 24)),
+        max_results=int(config.get("max_results", 20)),
+        wait_seconds=int(config.get("wait_seconds", 10)),
+        name=str(config.get("name", "phone_calendar")),
+    )
+
+
 class SourceRegistry:
     """Maps source type names to factories without mandating any specific source."""
 
     def __init__(self, *, register_builtins: bool = True) -> None:
         self._factories: dict[str, SourceFactory] = {}
+        self._needs_device: set[str] = set()
         if register_builtins:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
             self.register("weather", _build_weather)
             self.register("connector", _build_connector)
+            self.register("phone_reminders", _build_phone_reminders, needs_device=True)
+            self.register("phone_calendar", _build_phone_calendar, needs_device=True)
 
-    def register(self, source_type: str, factory: SourceFactory) -> None:
+    def register(
+        self,
+        source_type: str,
+        factory: SourceFactory,
+        *,
+        needs_device: bool = False,
+    ) -> None:
         """Register or override a source factory under a normalized type name."""
         key = source_type.strip().lower()
         if not key:
             raise ValueError("source_type must be a non-empty string")
         self._factories[key] = factory
+        if needs_device:
+            self._needs_device.add(key)
+        else:
+            self._needs_device.discard(key)
 
     def available_types(self) -> tuple[str, ...]:
         """Return all registered source type names in sorted order."""
@@ -154,6 +208,7 @@ class SourceRegistry:
         *,
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
+        device: DevicePort | None = None,
     ) -> SourceAdapter:
         """Instantiate one SourceAdapter from a string name or config dict."""
         if isinstance(spec, str):
@@ -173,6 +228,10 @@ class SourceRegistry:
             available = ", ".join(self.available_types())
             raise ValueError(f"Unknown source type: {source_type!r}. Available: {available}")
 
+        if source_type in self._needs_device:
+            if device is None:
+                raise ValueError(f"Source '{source_type}' requires a DevicePort instance.")
+            return factory(config, connector, clock, device)
         return factory(config, connector, clock)
 
     def build_many(
@@ -181,6 +240,9 @@ class SourceRegistry:
         *,
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
+        device: DevicePort | None = None,
     ) -> list[SourceAdapter]:
         """Instantiate an ordered list of SourceAdapters (empty list is valid)."""
-        return [self.build(spec, connector=connector, clock=clock) for spec in specs]
+        return [
+            self.build(spec, connector=connector, clock=clock, device=device) for spec in specs
+        ]
