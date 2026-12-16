@@ -15,6 +15,8 @@ from waltz.kernel.models import (
     MAX_AUTO_ACTION_TITLE_LEN,
     MAX_AUTO_ACTIONS,
     MAX_INSTRUCTIONS_LEN,
+    MAX_TRIAGE_MODEL_LEN,
+    MAX_TRIAGE_PROVIDER_LEN,
     MAX_TRIAGE_RULE_INSTRUCTION_LEN,
     MAX_TRIAGE_RULE_TITLE_LEN,
     MAX_TRIAGE_RULES,
@@ -193,6 +195,31 @@ def validate_triage_timeout_sec(raw_timeout: Any) -> int:
         minimum=MIN_TRIAGE_TIMEOUT_SEC,
         maximum=MAX_TRIAGE_TIMEOUT_SEC,
     )
+
+
+def _validate_triage_cli_value(raw: Any, field_name: str, *, max_len: int) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError(f"'{field_name}' must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"'{field_name}' must not contain control characters or newlines.")
+    trimmed = raw.strip()
+    if len(trimmed) > max_len:
+        raise ValueError(f"'{field_name}' must be at most {max_len} characters.")
+    if trimmed.startswith("-"):
+        raise ValueError(f"'{field_name}' must not start with '-'.")
+    return trimmed
+
+
+def validate_triage_model(raw: Any) -> str:
+    """Validate optional triage_model string (trimmed, bounded, CLI-safe)."""
+    return _validate_triage_cli_value(raw, "triage_model", max_len=MAX_TRIAGE_MODEL_LEN)
+
+
+def validate_triage_provider(raw: Any) -> str:
+    """Validate optional triage_provider string (trimmed, bounded, CLI-safe)."""
+    return _validate_triage_cli_value(raw, "triage_provider", max_len=MAX_TRIAGE_PROVIDER_LEN)
 
 
 def validate_triage_instructions(raw_instructions: Any) -> str:
@@ -585,6 +612,8 @@ def apply_route_update(
         "triage_enabled",
         "triage_mode",
         "triage_timeout_sec",
+        "triage_model",
+        "triage_provider",
         "triage_instructions",
         "triage_rules",
         "auto_actions",
@@ -636,6 +665,16 @@ def apply_route_update(
         if "triage_timeout_sec" in merged_input
         else existing_settings["triage_timeout_sec"]
     )
+    triage_model = (
+        validate_triage_model(merged_input["triage_model"])
+        if "triage_model" in merged_input
+        else existing_settings["triage_model"]
+    )
+    triage_provider = (
+        validate_triage_provider(merged_input["triage_provider"])
+        if "triage_provider" in merged_input
+        else existing_settings["triage_provider"]
+    )
     triage_instructions = (
         validate_triage_instructions(merged_input["triage_instructions"])
         if "triage_instructions" in merged_input
@@ -673,6 +712,8 @@ def apply_route_update(
             "triage_enabled": triage_enabled,
             "triage_mode": triage_mode,
             "triage_timeout_sec": triage_timeout_sec,
+            "triage_model": triage_model,
+            "triage_provider": triage_provider,
             "triage_instructions": triage_instructions,
             "triage_rules": triage_rules,
             "auto_actions": auto_actions,

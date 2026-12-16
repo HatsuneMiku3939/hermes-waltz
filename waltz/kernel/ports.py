@@ -41,6 +41,8 @@ class FilterPort(Protocol):
         triage_mode: str = "light",
         workspace_dir: str = "",
         triage_timeout_sec: int = DEFAULT_TRIAGE_TIMEOUT_SEC,
+        model: str = "",
+        provider: str = "",
     ) -> TriageDecision: ...
 
 

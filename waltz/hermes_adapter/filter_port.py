@@ -283,6 +283,8 @@ class HermesTriageFilter:
         triage_mode: str = DEFAULT_TRIAGE_MODE,
         workspace_dir: str = "",
         triage_timeout_sec: int | float | None = None,
+        model: str = "",
+        provider: str = "",
     ) -> TriageDecision:
         """Classify changed Inbox items; raise RuntimeError on LLM, subprocess, or schema errors."""
         if not items:
@@ -296,6 +298,8 @@ class HermesTriageFilter:
 
         mode = (triage_mode or DEFAULT_TRIAGE_MODE).strip().lower()
         triage_token = f"{route_id}:{uuid.uuid4().hex[:16]}"
+        trimmed_model = (model or "").strip()
+        trimmed_provider = (provider or "").strip()
         if mode == "full":
             decision = self._triage_full(
                 route_id,
@@ -305,6 +309,8 @@ class HermesTriageFilter:
                 triage_instructions=triage_instructions,
                 workspace_dir=workspace_dir,
                 triage_timeout_sec=triage_timeout_sec,
+                model=trimmed_model,
+                provider=trimmed_provider,
             )
         else:
             decision = self._triage_light(
@@ -314,6 +320,8 @@ class HermesTriageFilter:
                 triage_token=triage_token,
                 triage_instructions=triage_instructions,
                 triage_timeout_sec=triage_timeout_sec,
+                model=trimmed_model,
+                provider=trimmed_provider,
             )
 
         if self._store is not None:
@@ -334,6 +342,8 @@ class HermesTriageFilter:
         triage_token: str,
         triage_instructions: str = "",
         triage_timeout_sec: int | float | None = None,
+        model: str = "",
+        provider: str = "",
     ) -> TriageDecision:
         if self._llm is None:
             logger.warning("HermesTriageFilter light mode has no LLM client for route %s", route_id)
@@ -347,18 +357,25 @@ class HermesTriageFilter:
             triage_instructions=triage_instructions,
             memory_context=memory_context,
         )
+        llm_kwargs: dict[str, Any] = {
+            "instructions": _TRIAGE_INSTRUCTIONS,
+            "input": [{"type": "text", "text": user_content}],
+            "json_schema": TRIAGE_JSON_SCHEMA,
+            "schema_name": "waltz_triage",
+            "max_tokens": self._max_tokens,
+            "timeout": (
+                float(triage_timeout_sec) if triage_timeout_sec is not None else self._timeout
+            ),
+            "purpose": "waltz_triage",
+        }
+        trimmed_model = (model or "").strip()
+        trimmed_provider = (provider or "").strip()
+        if trimmed_model:
+            llm_kwargs["model"] = trimmed_model
+        if trimmed_provider:
+            llm_kwargs["provider"] = trimmed_provider
         try:
-            response = self._llm.complete_structured(
-                instructions=_TRIAGE_INSTRUCTIONS,
-                input=[{"type": "text", "text": user_content}],
-                json_schema=TRIAGE_JSON_SCHEMA,
-                schema_name="waltz_triage",
-                max_tokens=self._max_tokens,
-                timeout=(
-                    float(triage_timeout_sec) if triage_timeout_sec is not None else self._timeout
-                ),
-                purpose="waltz_triage",
-            )
+            response = self._llm.complete_structured(**llm_kwargs)
         except Exception as exc:
             detail = _sanitize_error_detail(f"LLM call failed ({type(exc).__name__}): {exc}")
             logger.warning("HermesTriageFilter LLM call failed for route %s: %s", route_id, detail)
@@ -398,6 +415,8 @@ class HermesTriageFilter:
         triage_instructions: str = "",
         workspace_dir: str = "",
         triage_timeout_sec: int | float | None = None,
+        model: str = "",
+        provider: str = "",
     ) -> TriageDecision:
         effective_timeout = (
             float(triage_timeout_sec) if triage_timeout_sec is not None else self._full_timeout_sec
@@ -410,9 +429,15 @@ class HermesTriageFilter:
             triage_instructions=triage_instructions,
         )
         trimmed_workspace = (workspace_dir or "").strip()
+        trimmed_model = (model or "").strip()
+        trimmed_provider = (provider or "").strip()
         cmd = [self._hermes_bin, "chat", "--oneshot", "-Q"]
         if trimmed_workspace:
             cmd.extend(["--in", trimmed_workspace])
+        if trimmed_model:
+            cmd.extend(["--model", trimmed_model])
+        if trimmed_provider:
+            cmd.extend(["--provider", trimmed_provider])
         cmd.extend(["-q", prompt])
         cwd = trimmed_workspace if trimmed_workspace and Path(trimmed_workspace).is_dir() else None
         try:
