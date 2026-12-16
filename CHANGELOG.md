@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to **Hermes Waltz** are documented in this file.
+
+## [0.9.0] — 2026-12-15
+
+### Added
+- **Source-Scoped `Triage Rules` (`triage_rules`):** Up to 100 toggleable per-route rules (up to 3,000 chars each, optional `sources` filter) alongside the common `triage_instructions`, injected only when matching sources are present in `changed_items`.
+- Nested collapsible **Triage Rules** section inside **Triage** in `desktop/plugin.js` with `Sources` checkbox chips, `All sources` indicator, and collapsed summary counts.
+
+## [0.8.1] — 2026-12-15
+
+### Changed
+- Raised `MAX_AUTO_ACTIONS` from `20` to `100` across kernel, validation, `waltz_configure`, Webapp UI, docs, and tests.
+- Added optional per-rule `sources` filter to **Auto-Actions** (`[]` = all sources) with compact `Sources` checkbox chips in `desktop/plugin.js`.
+
+## [0.8.0] — 2026-12-15
+
+### Added
+- **Per-Route `Auto-Actions` (`auto_actions`):** Multiple toggleable rules (`title`, `enabled`, `instruction` up to 3,000 chars) injected as `Pre-authorized Auto-Actions` on non-`daily_brief` wakes while strictly respecting `<untrusted_external_excerpt>` safety and bound-session Hermes approvals.
+- Collapsible **Auto-Actions** section in `desktop/plugin.js` and `auto_actions` support in `waltz_configure`.
+
+## [0.7.1] — 2026-12-15
+
+### Changed
+- Refactored `desktop/plugin.js` route cards into 6 collapsible toggle sections (+ nested **Custom Connectors** inside **Inbox Sources**) with live collapsed status summary badges and always-visible header actions (**Wake Now**, **Save Settings** with unsaved indicator, **Expand All / Collapse All**, two-step **Delete**).
+
+## [0.7.0] — 2026-12-15
+
+### Added
+- **Triage-Driven Per-Item `remind_before`:** Source-agnostic lead-time reminders (e.g., `["1h", "30m"]`, `["15m"]`) set during `light` or `full` triage, deterministically promoted as `remind_due` (`remind_before_triggered`) on future polls with at-most-once firing, retry on failure, and automatic reset when event timestamps change.
+- **Human-Friendly Follow-Up `delay`:** `waltz_followup`, Dashboard API, and Webapp Active Follow-Up Timers form now accept `"1h30m"`, `"45m"`, `"2d"`, etc. alongside `delay_minutes` and `due_at`.
+- Run Trace Inspector display for `Remind Before` and `remind_due` badges.
+
+## [0.6.4] — 2026-12-15
+
+### Changed
+- Expanded `plugin.yaml` `config_schema` with global defaults (`default_daily_brief_enabled`, `default_daily_brief_time`, `default_triage_mode`, `default_triage_timeout_sec`, `hermes_bin`), wired into `WaltzPluginRuntime` and `HermesTriageFilter`.
+- Added public catalog metadata (`author`, `license`, `homepage`) and root MIT `LICENSE`; transitioned repository to public.
+
+## [0.6.3] — 2026-12-15
+
+### Added
+- Configurable per-route `triage_timeout_sec` (`10`–`1800` seconds, default `300`) across kernel, validation, `HermesTriageFilter`, `waltz_configure`, and Webapp UI.
+
+## [0.6.2] — 2026-12-15
+
+### Changed
+- Raised `MAX_INSTRUCTIONS_LEN` for `brief_instructions` and `triage_instructions` from `2,000` to `10,000` characters.
+
+## [0.6.1] — 2026-12-15
+
+### Added
+- Independent `daily_brief_enabled` toggle and `brief_instructions` (with pre-populated default).
+- Replaced `custom_instructions` with pre-populated `triage_instructions` and split Webapp UI into separate **Daily Brief** and **Triage** sections.
+
+## [0.6.0] — 2026-12-15
+
+### Added
+- Unified SQLite `triage_results` ledger for both `light` and `full` triage modes, backed by the schema-enforced `waltz_record_triage` tool (6th registered tool).
+
+## [0.5.0] – [0.5.3] — 2026-12-14 – 2026-12-15
+
+### Added
+- Two-mode triage (`light` via `ctx.llm` + compact Hermes memory; `full` via workspace-scoped `hermes chat --oneshot -Q --in <workspace_dir>`), capturing `workspace_dir` on `waltz_bind`.
+- Delegated execution approval model to the bound channel's Hermes approval state and consolidated bundled documentation into a single `skills/hermes-waltz/SKILL.md`.
+- Fail-closed `TRIAGE_ERROR` handling with automatic retry on transient triage failures.
+
+## [0.4.0] – [0.4.1] — 2026-12-14
+
+### Added
+- `GoogleCalendarSource` default `singleEvents: true` / `orderBy: "startTime"`, per-source `extra_params` JSON overrides, generic read-only **Custom Connectors**, `waltz_configure` chat tool, and `Fetched` column in Recent Wake Runs.
+
+## [0.3.0] – [0.3.1] — 2026-12-14
+
+### Added
+- Native zero-build Hermes Webapp / Desktop sidebar plugin (`desktop/plugin.js`), rich per-route `settings_json` migration, paginated wake runs (`GET /routes/{route_id}/runs`), and clickable inline **Run Trace Inspector** (`runs.trace_json`).
+
+## [0.2.0] — 2026-12-14
+
+### Added
+- Dashboard Settings backend (`dashboard/plugin_api.py`), classic dashboard UI (`dashboard/dist/index.js`), `config_schema` in `plugin.yaml`, and `WaltzStore.delete_route` / `cancel_timer`.
+
+## [0.1.0] – [0.1.1] — 2026-12-14
+
+### Added
+- Initial pure-Python + SQLite WAL `WaltzKernel`, `GoogleCalendarSource`, `GmailSource` (`in:inbox is:unread` default + `seeded_at` sliding-window guard), `HermesDeliveryAdapter` (`ctx.inject_message`), `waltz-scheduler` daemon thread fallback, and core tools (`waltz_bind`, `waltz_status`, `waltz_followup`, `waltz_wake_now`).
