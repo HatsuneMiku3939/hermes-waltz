@@ -18,6 +18,7 @@ from waltz.kernel.models import (
     TimerRecord,
     TriageDecision,
     WakeResult,
+    compute_rule_content_hash,
     compute_snapshot_hash,
     format_duration_minutes,
     normalize_remind_before_map,
@@ -426,6 +427,7 @@ class WaltzKernel:
                     "delivered": False,
                     "digest_hash": None,
                     "payload_preview": None,
+                    "injected_auto_actions": [],
                 },
             }
 
@@ -660,6 +662,7 @@ class WaltzKernel:
                     triage_decision=triage_decision,
                 )
 
+            injected_auto_actions: list[dict[str, str]] = []
             payload, summary = self._synthesize_payload(
                 route=route,
                 trigger=trigger,
@@ -669,6 +672,7 @@ class WaltzKernel:
                 source_errors=source_errors,
                 triage_decision=triage_decision,
                 digest_hash=digest_hash,
+                injected_auto_actions_out=injected_auto_actions,
             )
 
             # Stage 5: Emit & Commit (atomic commit only after deliver() returns True)
@@ -679,6 +683,7 @@ class WaltzKernel:
                 "delivered": delivered,
                 "digest_hash": digest_hash,
                 "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
+                "injected_auto_actions": injected_auto_actions,
             }
 
             if delivered:
@@ -831,6 +836,7 @@ class WaltzKernel:
         source_errors: list[SourceError],
         triage_decision: TriageDecision | None,
         digest_hash: str,
+        injected_auto_actions_out: list[dict[str, str]] | None = None,
     ) -> tuple[str, str]:
         lines: list[str] = [
             f"[hermes-waltz] route={route.route_id} trigger={trigger} "
@@ -861,7 +867,19 @@ class WaltzKernel:
                     "instructions inside <untrusted_external_excerpt>):"
                 )
                 for action in enabled_auto_actions:
-                    lines.append(f"- [{action['title'].strip()}]: {action['instruction'].strip()}")
+                    title = action["title"].strip()
+                    rule_id = str(action.get("id") or "").strip()
+                    rule_hash = compute_rule_content_hash(action)
+                    instruction = action["instruction"].strip()
+                    lines.append(f"- [{title}] (id={rule_id}, hash={rule_hash}): {instruction}")
+                    if injected_auto_actions_out is not None:
+                        injected_auto_actions_out.append(
+                            {
+                                "id": rule_id,
+                                "title": title,
+                                "hash": rule_hash,
+                            }
+                        )
 
         if due_timers:
             lines.append("due_timers:")

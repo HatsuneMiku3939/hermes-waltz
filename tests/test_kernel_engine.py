@@ -11,6 +11,7 @@ from waltz.kernel.models import (
     InboxItem,
     RouteConfig,
     TriageDecision,
+    compute_rule_content_hash,
     compute_snapshot_hash,
 )
 from waltz.kernel.scheduler import WaltzScheduler
@@ -1343,7 +1344,8 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(len(cfg.settings["auto_actions"]), 2)
             kernel.bind_route(cfg, seed=True)
 
-            # 1. Post-triage poll wake includes enabled Auto-Action and excludes disabled one.
+            # 1. Post-triage poll wake includes enabled Auto-Action (with id & hash) and excludes disabled one.
+            rsvp_hash = compute_rule_content_hash(cfg.settings["auto_actions"][0])
             src.items = [_make_item("gmail", "m-invite", "v1", "Team Standup Invite")]
             res_poll = kernel.wake_route("personal", trigger="poll")
             self.assertEqual(res_poll.decision, "DELIVERED")
@@ -1351,11 +1353,25 @@ class TestWaltzKernel(unittest.TestCase):
             poll_payload = dlv.deliveries[0][1]
             self.assertIn("Pre-authorized Auto-Actions", poll_payload)
             self.assertIn(
-                "- [Auto-RSVP standups]: Accept standup invites with no conflicts.",
+                f"- [Auto-RSVP standups] (id=rsvp-1, hash={rsvp_hash}): "
+                "Accept standup invites with no conflicts.",
                 poll_payload,
             )
             self.assertNotIn("Archive receipts", poll_payload)
             self.assertNotIn("Archive payment receipts automatically.", poll_payload)
+            poll_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            poll_detail = store.get_run_detail("personal", poll_run_id)
+            assert poll_detail is not None
+            self.assertEqual(
+                poll_detail["trace"]["delivery"]["injected_auto_actions"],
+                [
+                    {
+                        "id": "rsvp-1",
+                        "title": "Auto-RSVP standups",
+                        "hash": rsvp_hash,
+                    }
+                ],
+            )
 
             # 2. daily_brief wake excludes Auto-Actions altogether.
             res_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
@@ -1364,6 +1380,10 @@ class TestWaltzKernel(unittest.TestCase):
             brief_payload = dlv.deliveries[1][1]
             self.assertNotIn("Pre-authorized Auto-Actions", brief_payload)
             self.assertNotIn("Auto-RSVP standups", brief_payload)
+            brief_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            brief_detail = store.get_run_detail("personal", brief_run_id)
+            assert brief_detail is not None
+            self.assertEqual(brief_detail["trace"]["delivery"]["injected_auto_actions"], [])
 
             # 3. Route with only disabled Auto-Actions omits the section on post-triage wake.
             store.upsert_route(
@@ -1389,6 +1409,10 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(res_poll2.decision, "DELIVERED")
             self.assertEqual(len(dlv.deliveries), 3)
             self.assertNotIn("Pre-authorized Auto-Actions", dlv.deliveries[2][1])
+            poll2_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            poll2_detail = store.get_run_detail("personal", poll2_run_id)
+            assert poll2_detail is not None
+            self.assertEqual(poll2_detail["trace"]["delivery"]["injected_auto_actions"], [])
 
     def test_auto_actions_sources_filter(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
@@ -1440,22 +1464,53 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(cfg.settings["auto_actions"][2]["sources"], [])
             kernel.bind_route(cfg, seed=True)
 
+            gmail_hash = compute_rule_content_hash(cfg.settings["auto_actions"][0])
+            gcal_hash = compute_rule_content_hash(cfg.settings["auto_actions"][1])
+            all_hash = compute_rule_content_hash(cfg.settings["auto_actions"][2])
+
             # 1. Gmail-only wake: injects gmail-scoped + unscoped, excludes googlecalendar-scoped.
             gmail_src.items = [_make_item("gmail", "m-vip", "v1", "VIP Request")]
             res1 = kernel.wake_route("personal", trigger="poll")
             self.assertEqual(res1.decision, "DELIVERED")
             payload1 = dlv.deliveries[0][1]
-            self.assertIn("- [Draft VIP reply]: Draft a reply to VIP emails.", payload1)
-            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload1)
+            self.assertIn(
+                f"- [Draft VIP reply] (id=gmail-only, hash={gmail_hash}): "
+                "Draft a reply to VIP emails.",
+                payload1,
+            )
+            self.assertIn(
+                f"- [Log urgent items] (id=all-src, hash={all_hash}): "
+                "Record urgent alerts in daily notes.",
+                payload1,
+            )
             self.assertNotIn("Auto-RSVP standups", payload1)
+            run1_detail = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert run1_detail is not None
+            self.assertEqual(
+                run1_detail["trace"]["delivery"]["injected_auto_actions"],
+                [
+                    {"id": "gmail-only", "title": "Draft VIP reply", "hash": gmail_hash},
+                    {"id": "all-src", "title": "Log urgent items", "hash": all_hash},
+                ],
+            )
 
             # 2. Google Calendar-only wake: injects gcal-scoped + unscoped, excludes gmail-scoped.
             gcal_src.items = [_make_item("googlecalendar", "ev-1", "v1", "Team Standup")]
             res2 = kernel.wake_route("personal", trigger="poll")
             self.assertEqual(res2.decision, "DELIVERED")
             payload2 = dlv.deliveries[1][1]
-            self.assertIn("- [Auto-RSVP standups]: Accept recurring standup invites.", payload2)
-            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload2)
+            self.assertIn(
+                f"- [Auto-RSVP standups] (id=gcal-only, hash={gcal_hash}): "
+                "Accept recurring standup invites.",
+                payload2,
+            )
+            self.assertIn(
+                f"- [Log urgent items] (id=all-src, hash={all_hash}): "
+                "Record urgent alerts in daily notes.",
+                payload2,
+            )
             self.assertNotIn("Draft VIP reply", payload2)
 
             # 3. Due-timer-only wake (no changed items): injects only unscoped (sources: []) rules.
@@ -1464,7 +1519,11 @@ class TestWaltzKernel(unittest.TestCase):
             res3 = kernel.wake_route("personal", trigger="followup")
             self.assertEqual(res3.decision, "DELIVERED")
             payload3 = dlv.deliveries[2][1]
-            self.assertIn("- [Log urgent items]: Record urgent alerts in daily notes.", payload3)
+            self.assertIn(
+                f"- [Log urgent items] (id=all-src, hash={all_hash}): "
+                "Record urgent alerts in daily notes.",
+                payload3,
+            )
             self.assertNotIn("Draft VIP reply", payload3)
             self.assertNotIn("Auto-RSVP standups", payload3)
 
@@ -1561,6 +1620,69 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertNotIn("Source-Scoped Triage Rules:", brief_payload)
             self.assertNotIn("Gmail VIP Rule", brief_payload)
             self.assertNotIn("Unscoped Urgency Rule", brief_payload)
+
+    def test_compute_rule_content_hash_and_legacy_duplicate_id_disambiguation(self) -> None:
+        base_rule = {
+            "id": "rule-1",
+            "title": "Draft VIP reply",
+            "enabled": True,
+            "sources": ["googlecalendar", "gmail"],
+            "instruction": "Draft a reply to VIP emails.",
+        }
+        h1 = compute_rule_content_hash(base_rule)
+        self.assertEqual(len(h1), 16)
+        self.assertEqual(h1, h1.lower())
+        self.assertTrue(all(ch in "0123456789abcdef" for ch in h1))
+
+        # Deterministic across source order, casing, whitespace, id, and enabled changes.
+        same_content = {
+            "id": "rule-renamed",
+            "title": "  Draft VIP reply  ",
+            "enabled": False,
+            "sources": [" Gmail ", "GOOGLECALENDAR", "gmail"],
+            "instruction": "  Draft a reply to VIP emails.  ",
+        }
+        self.assertEqual(compute_rule_content_hash(same_content), h1)
+
+        # Changes when title, instruction, or sources change.
+        self.assertNotEqual(
+            compute_rule_content_hash({**base_rule, "title": "Different title"}),
+            h1,
+        )
+        self.assertNotEqual(
+            compute_rule_content_hash({**base_rule, "instruction": "Different instruction."}),
+            h1,
+        )
+        self.assertNotEqual(
+            compute_rule_content_hash({**base_rule, "sources": ["gmail"]}),
+            h1,
+        )
+
+        # Legacy duplicate IDs in stored route settings are deterministically disambiguated on read.
+        cfg = RouteConfig(
+            route_id="legacy",
+            session_key="discord:1",
+            settings={
+                "auto_actions": [
+                    {"id": "dup", "title": "First", "instruction": "Do first."},
+                    {"id": "dup", "title": "Second", "instruction": "Do second."},
+                    {"id": "dup-2", "title": "Third", "instruction": "Do third."},
+                    {"id": "dup", "title": "Fourth", "instruction": "Do fourth."},
+                ],
+                "triage_rules": [
+                    {"id": "tr-dup", "title": "T1", "instruction": "Check 1."},
+                    {"id": "tr-dup", "title": "T2", "instruction": "Check 2."},
+                ],
+            },
+        )
+        self.assertEqual(
+            [r["id"] for r in cfg.settings["auto_actions"]],
+            ["dup", "dup-2", "dup-2-2", "dup-3"],
+        )
+        self.assertEqual(
+            [r["id"] for r in cfg.settings["triage_rules"]],
+            ["tr-dup", "tr-dup-2"],
+        )
 
 
 if __name__ == "__main__":

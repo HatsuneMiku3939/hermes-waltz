@@ -141,6 +141,27 @@ def compute_snapshot_hash(stable_fields: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def compute_rule_content_hash(rule: dict[str, Any]) -> str:
+    """Return a deterministic 16-char SHA-256 hex digest over a rule's content fields."""
+    raw_title = rule.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    raw_instruction = rule.get("instruction")
+    instruction = raw_instruction.strip() if isinstance(raw_instruction, str) else ""
+    raw_sources = rule.get("sources")
+    sources: list[str] = []
+    if isinstance(raw_sources, (list, tuple, set)):
+        sources = sorted(
+            {src.strip().lower() for src in raw_sources if isinstance(src, str) and src.strip()}
+        )
+    return compute_snapshot_hash(
+        {
+            "title": title,
+            "instruction": instruction,
+            "sources": sources,
+        }
+    )
+
+
 @dataclass(frozen=True)
 class InboxItem:
     """Normalized observation emitted by a read-only Inbox source."""
@@ -211,6 +232,7 @@ def _normalize_source_scoped_rules(
     if not isinstance(raw, list):
         return []
     normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, entry in enumerate(raw):
         if len(normalized) >= max_items:
             break
@@ -223,11 +245,17 @@ def _normalize_source_scoped_rules(
         if not isinstance(raw_instruction, str) or not raw_instruction.strip():
             continue
         raw_id = entry.get("id")
-        rule_id = (
+        base_id = (
             raw_id.strip()
             if isinstance(raw_id, str) and raw_id.strip()
             else f"{default_id_prefix}-{idx + 1}"
         )
+        rule_id = base_id
+        suffix = 2
+        while rule_id in seen_ids:
+            rule_id = f"{base_id}-{suffix}"
+            suffix += 1
+        seen_ids.add(rule_id)
         raw_enabled = entry.get("enabled")
         enabled = raw_enabled if isinstance(raw_enabled, bool) else True
         raw_sources = entry.get("sources")
