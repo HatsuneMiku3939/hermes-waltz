@@ -180,17 +180,15 @@ No Inbox source is mandatory. You can run with pre-built connectors (`googlecale
 
 Hermes Waltz ships a zero-build native **Hermes Gateway Webapp / Desktop** sidebar plugin (`desktop/plugin.js`) alongside a classic Dashboard tab (`dashboard/dist/index.js`), both backed by `/api/plugins/hermes-waltz/*` (`dashboard/plugin_api.py`).
 
-Open **`Waltz`** in the left sidebar (or press `⌘K` → `Open Hermes Waltz`) to manage everything live without redeploying or restarting:
+Open **`Waltz`** in the left sidebar (or press `⌘K` → `Open Hermes Waltz`) to manage everything live without redeploying or restarting. Each route card features always-visible header actions (**Wake Now**, **Save Settings** with an unsaved indicator, **Expand All / Collapse All**, and two-step **Delete**) above collapsible sections with live collapsed status summaries:
 
-- **Schedule & Lifecycle:** `poll_interval_sec`, `timezone`, **Wake Now** button (durably queued for the next tick), and two-step route deletion.
-- **Inbox Sources & Source Config:** Toggle pre-built `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON) and `gmail` (`query`, `max_results`, `extra_params` JSON).
-- **Custom Connectors:** Attach any read-only Hermes connector tool (`connectors__<app>__<ACTION>`) with JSON `params` and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
-- **Quiet Hours:** Local-timezone `start` / `end` (`HH:MM`, supporting overnight ranges such as `23:00`–`07:00`).
+- **Schedule & Quiet Hours:** `poll_interval_sec`, `timezone`, and local-timezone quiet hours (`start` / `end` `HH:MM`, supporting overnight ranges such as `23:00`–`07:00`).
 - **Daily Brief:** Independent `daily_brief_enabled` toggle, `daily_brief_time` (`HH:MM`), and `brief_instructions` (pre-populated default, up to 10,000 chars).
-- **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `triage_timeout_sec` (`10`–`1800`s, default `300s`), `workspace_dir` (auto-captured on `waltz_bind`), and `triage_instructions` (pre-populated default, up to 10,000 chars).
-- **Auto-Actions:** Per-route list of up to 100 toggleable pre-authorized rules (`{id, title, enabled, sources, instruction}`) with optional per-rule `sources` filtering (`[]` = all sources; e.g. `["gmail"]` = injected only when the wake includes an item from `gmail`) injected into post-triage wake payloads so Hermes can execute matching actions directly without asking first while keeping wake prompts lean (still respecting channel approvals and `<untrusted_external_excerpt>` safety; omitted on `daily_brief` wakes).
-- **Active Follow-Up Timers:** View, add, or cancel one-shot timers.
-- **Paginated Recent Wake Runs & Clickable Run Trace Inspector:** Browse wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `remind_due` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, `reason`, and any `remind_before` lead times (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
+- **Triage:** `triage_enabled` toggle, `triage_mode` (`light` / `full`), `triage_timeout_sec` (`10`–`1800`s, default `300s`), `workspace_dir` (auto-captured on `waltz_bind`), common `triage_instructions` (pre-populated default, up to 10,000 chars), plus a nested collapsible **Triage Rules** list (up to 100 toggleable source-scoped rules, up to 3,000 chars each, with `Sources` chips and `All sources` default).
+- **Auto-Actions:** Per-route list of up to 100 toggleable pre-authorized rules (`{id, title, enabled, sources, instruction}`, up to 3,000 chars each) with optional per-rule `sources` filtering (`[]` = all sources; e.g. `["gmail"]` = injected only when the wake includes an item from `gmail`) injected into post-triage wake payloads so Hermes can execute matching actions directly without asking first while keeping wake prompts lean (still respecting channel approvals and `<untrusted_external_excerpt>` safety; omitted on `daily_brief` wakes).
+- **Inbox Sources:** Toggle pre-built `googlecalendar` (`calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` JSON) and `gmail` (`query`, `max_results`, `extra_params` JSON), plus a nested collapsible **Custom Connectors** section to attach any read-only Hermes connector tool (`connectors__<app>__<ACTION>`) with JSON `params` and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
+- **Active Follow-Up Timers:** View, cancel, or add one-shot timers with human-friendly `delay` durations (`1h30m`, `45m`, `2d`).
+- **Recent Wake Runs & Source Errors (expanded by default):** Paginated wake history with **`Fetched`** and `Changed` counts; click any run row to inspect every fetched Inbox item (`seeded` / `changed` / `remind_due` / `historical_absorbed` / `unchanged`), the exact triage `mode`, `urgency`, `reason`, and any `remind_before` lead times (or `TRIAGE_ERROR` detail), due timers, source errors, and delivery preview.
 - **Operator Skill Viewer:** Inspect the bundled [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md) directly inside the Webapp.
 
 Every edit writes to `waltz.db` and is picked up automatically by `waltz-scheduler` on its next tick.
@@ -287,7 +285,7 @@ hermes plugins doctor hermes-waltz
 hermes gateway restart
 ```
 
-You can also inspect or edit plugin-level defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`) with:
+You can also inspect or edit plugin-level defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`, `default_daily_brief_enabled`, `default_daily_brief_time`, `default_triage_mode`, `default_triage_timeout_sec`, `hermes_bin`) with:
 
 ```bash
 hermes plugins config hermes-waltz
@@ -331,7 +329,7 @@ hermes-waltz/
 ├── desktop/             # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop
 ├── skills/hermes-waltz/ # Single lean SKILL.md operator guide
 ├── docs/                # Product requirements (prd/), design docs (design/), exec-plans/
-└── tests/               # 102 offline unit & FastAPI TestClient tests
+└── tests/               # 118 offline unit & FastAPI TestClient tests
 ```
 
 `waltz/kernel/` has an AST-enforced boundary in CI guaranteeing zero imports from `hermes_cli`, `gateway`, or `fastapi`.
@@ -365,7 +363,7 @@ hermes-waltz/
 
 ## Development & Verification
 
-Run the offline test suite (102 tests):
+Run the offline test suite (118 tests):
 
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests -p "test_*.py" -v
