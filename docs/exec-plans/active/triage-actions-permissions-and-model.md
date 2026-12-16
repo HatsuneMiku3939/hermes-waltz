@@ -18,7 +18,7 @@ A user or contributor can verify every behavior offline via `pytest` (or `python
 - [x] (2026-12-16 09:00Z) Milestone 1 (`#57`): Passed compact, bounded source-scoped enabled Auto-Actions summaries into triage context (`_compose_triage_context`), updated Light/Full triage prompts (`filter_port.py`), enforced `triage_decision.selected_item_ids` partitioning and Auto-Actions source scoping in `_synthesize_payload()` (including safe fallback and Durable Outbox retries), and added regression tests in `tests/test_kernel_engine.py`.
 - [x] (2026-12-16 09:05Z) Milestone 2 (`#58`): Audited and aligned Full Triage vs. Auto-Actions permission, approval, and safety boundaries across `plugin.py`, `filter_port.py`, `skills/hermes-waltz/SKILL.md`, `docs/prd/003-sources-triage-automation.md`, and `docs/design/001-architecture.md`; hardened `_FULL_TRIAGE_PREAMBLE` and untrusted tag escaping against untrusted rule self-modification and timeout side effects, and added regression tests in `tests/test_hermes_adapter.py`.
 - [x] (2026-12-16 09:10Z) Milestone 3 (`#59`): Added optional per-route `triage_model` and `triage_provider` settings across `models.py`, `ports.py`, `validation.py`, `filter_port.py` (Light + Full), `engine.py` (Run Trace `trace["triage"]`), `plugin.py` (`waltz_configure`), Dashboard API, and `desktop/plugin.js`, with unit tests across `test_dashboard_api.py`, `test_hermes_adapter.py`, and `test_kernel_engine.py`.
-- [ ] Milestone 4 (`v0.12.0` release): Bump version to `0.12.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.12.0]` release notes to `CHANGELOG.md`.
+- [x] (2026-12-16 09:15Z) Milestone 4 (`v0.12.0` release): Bumped version to `0.12.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and added `[0.12.0]` release notes to `CHANGELOG.md` covering `#57`, `#58`, and `#59`.
 
 ## Surprises & Discoveries
 
@@ -49,7 +49,7 @@ A user or contributor can verify every behavior offline via `pytest` (or `python
 
 ## Outcomes & Retrospective
 
-Not yet implemented. This section will be populated as Milestones 1 through 4 are completed and verified.
+All four Batch 3 milestones have been implemented and verified offline: `#57` (PR `#61`), `#58` (PR `#62`), `#59` (PR `#63`), and the `v0.12.0` version/changelog release (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`). Full test suite passes 164 tests with Ruff lint/format and `node --check desktop/plugin.js` clean. GitHub tags/releases and runtime deployment are tracked separately outside this PR.
 
 ## Context and Orientation
 
