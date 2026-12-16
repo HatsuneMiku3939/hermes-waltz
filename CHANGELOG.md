@@ -2,6 +2,13 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.11.0] — 2026-12-16
+
+### Added
+- **Ingestion Completeness & Per-Source State (`#48`):** Added bounded `nextPageToken`/`next_page_token` pagination (`max_pages=5`, `max_total_items=50`) with duplicate-token guards and `last_poll_truncated` tracking in `GmailSource` and `GoogleCalendarSource`, vanished future `calendar_event` detection without `showDeleted=True`, and per-`(route_id, source)` SQLite `source_state` health/seed tracking exposed in `route_status()`. *Limitations:* responses exceeding the pagination cap are truncated (`last_poll_truncated=True`), and vanished-event detection is skipped when a poll errors or is truncated and applies only to future `calendar_event` items within `lookahead_hours`.
+- **Source-Agnostic Cross-Source Context Enrichment (`#49`):** Populated normalized `thread_id`, `participants`, `organizer`, and bounded `attendees` (up to 15) metadata without altering `stable_fields` or `snapshot_hash`; added optional `thread_field`, `participants_field`, and `due_field` mappings to `GenericConnectorSource` and custom source validation; and added zero-API-call SQLite `build_reference_context()` to inject bounded, tag-escaped `<reference_context>` into post-Quiet-Gate Light/Full triage. *Limitations:* correlation relies on locally persisted SQLite items and configured metadata fields, and `<reference_context>` is capped at 2,000 characters and omitted when `changed_items` is empty.
+- **Dedicated Daily Brief Context (`#50`):** Added `_build_daily_brief_context()` and unified brief-mode handling across `daily_brief` and `force_brief=True` to include upcoming events (48h window, including `YYYY-MM-DD` all-day events and excluding `removed`/`cancelled`), active inbox items (up to 15), pending follow-up timers, coverage notes, and per-source health (`not_polled`, degraded/error, stale fallback) as bounded JSON inside `<untrusted_external_excerpt>` markers, persisted in Durable Outbox payloads while keeping `auto_actions` excluded. *Limitations:* cached SQLite fallback is used only for failed/degraded sources (marked stale) rather than issuing extra external calls, and `auto_actions` remain excluded on `daily_brief`.
+
 ## [0.10.0] — 2026-12-16
 
 ### Added
