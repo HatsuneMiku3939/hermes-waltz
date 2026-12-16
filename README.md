@@ -379,6 +379,8 @@ node --check dashboard/dist/index.js
 hermes plugins validate .
 ```
 
+See [tested Hermes Agent versions](docs/hermes-compatibility-matrix.md) for recorded results or the [compatibility runbook](docs/runbooks/hermes-compatibility.md) to test a release with a real local model.
+
 ### Known Upstream Hermes Dependencies
 
 Hermes Waltz currently relies on two private Hermes internals isolated inside `waltz/hermes_adapter/`. We plan to file upstream feature proposals on `NousResearch/hermes-agent` and migrate to official `PluginContext` APIs once available:
