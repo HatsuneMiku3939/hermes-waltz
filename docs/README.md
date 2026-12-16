@@ -9,5 +9,6 @@ This repository separates product requirements, technical design, and execution 
 | [exec-plans/](exec-plans/README.md) | Active and completed execution plans (`active/`, `completed/`) |
 | [Hermes compatibility runbook](runbooks/hermes-compatibility.md) | Release-by-release integration tests with isolated Ollama inference |
 | [Tested Hermes Agent versions](hermes-compatibility-matrix.md) | Recorded test results and coverage by release |
+| [Upstream issue candidates](upstream-issue-candidates.md) | Proposed upstream improvements for `NousResearch/hermes-agent` |
 
 Additional sections (`operations/`, `prototypes/`) will be added when concrete documents exist for them.
