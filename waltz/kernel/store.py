@@ -126,6 +126,9 @@ CREATE TABLE IF NOT EXISTS source_state (
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
 _INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled"})
+_SILENT_DECISIONS = frozenset({"SILENT", "TRIAGED_SILENT", "SILENT_DUPLICATE_DIGEST"})
+_ERROR_DECISIONS = frozenset({"DELIVERY_FAILED", "TRIAGE_ERROR", "OUTBOX_EXPIRED"})
+_PRUNE_DELETE_BATCH_SIZE = 500
 
 
 def _is_inactive_item_status(metadata: dict[str, Any]) -> bool:
@@ -1909,7 +1912,190 @@ class WaltzStore:
             "source_states": self.get_source_states(route_id),
             "tracked_events_count": int(event_count_row["cnt"]) if event_count_row else 0,
             "pending_outbox_count": int(outbox_count_row["cnt"]) if outbox_count_row else 0,
+            "summary_stats": self.route_summary_stats(route_id),
         }
+
+    def prune_history(
+        self,
+        *,
+        retention_days: int,
+        now_utc: datetime | None = None,
+    ) -> dict[str, int]:
+        """Delete aged runs, triage_results, and terminal outbox rows older than retention_days.
+
+        Preserves routes, inbox_events, source_state, timers, and pending outbox rows.
+        When retention_days <= 0, returns zero counts without modifying any rows.
+        """
+        if isinstance(retention_days, bool) or retention_days <= 0:
+            return {"runs": 0, "triage_results": 0, "outbox": 0}
+
+        now_dt = (
+            datetime.now(UTC)
+            if now_utc is None
+            else (
+                now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+            )
+        )
+        cutoff = now_dt - timedelta(days=int(retention_days))
+
+        def _is_before_cutoff(raw_ts: Any) -> bool:
+            if not isinstance(raw_ts, str) or not raw_ts.strip():
+                return False
+            try:
+                return parse_utc_timestamp(raw_ts.strip()) < cutoff
+            except ValueError:
+                return False
+
+        deleted_runs = 0
+        deleted_triage = 0
+        deleted_outbox = 0
+
+        with self._lock, self._conn:
+            run_ids = [
+                int(row["id"])
+                for row in self._conn.execute("SELECT id, started_at FROM runs").fetchall()
+                if _is_before_cutoff(row["started_at"])
+            ]
+            for i in range(0, len(run_ids), _PRUNE_DELETE_BATCH_SIZE):
+                chunk = run_ids[i : i + _PRUNE_DELETE_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                cursor = self._conn.execute(
+                    f"DELETE FROM runs WHERE id IN ({placeholders})",
+                    chunk,
+                )
+                deleted_runs += cursor.rowcount
+
+            triage_tokens = [
+                str(row["token"])
+                for row in self._conn.execute(
+                    "SELECT token, created_at FROM triage_results"
+                ).fetchall()
+                if _is_before_cutoff(row["created_at"])
+            ]
+            for i in range(0, len(triage_tokens), _PRUNE_DELETE_BATCH_SIZE):
+                chunk = triage_tokens[i : i + _PRUNE_DELETE_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                cursor = self._conn.execute(
+                    f"DELETE FROM triage_results WHERE token IN ({placeholders})",
+                    chunk,
+                )
+                deleted_triage += cursor.rowcount
+
+            outbox_ids = [
+                int(row["id"])
+                for row in self._conn.execute(
+                    """
+                    SELECT id, updated_at, created_at
+                    FROM outbox
+                    WHERE status IN ('sent', 'expired')
+                    """
+                ).fetchall()
+                if _is_before_cutoff(row["updated_at"] or row["created_at"])
+            ]
+            for i in range(0, len(outbox_ids), _PRUNE_DELETE_BATCH_SIZE):
+                chunk = outbox_ids[i : i + _PRUNE_DELETE_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                cursor = self._conn.execute(
+                    f"""
+                    DELETE FROM outbox
+                    WHERE status IN ('sent', 'expired') AND id IN ({placeholders})
+                    """,
+                    chunk,
+                )
+                deleted_outbox += cursor.rowcount
+
+        return {
+            "runs": deleted_runs,
+            "triage_results": deleted_triage,
+            "outbox": deleted_outbox,
+        }
+
+    def route_summary_stats(
+        self,
+        route_id: str,
+        *,
+        now_utc: datetime | None = None,
+    ) -> dict[str, dict[str, int]]:
+        """Compute 24h and 7d run summary statistics and current pending outbox count for route_id."""
+        now_dt = (
+            datetime.now(UTC)
+            if now_utc is None
+            else (
+                now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+            )
+        )
+        cutoff_24h = now_dt - timedelta(hours=24)
+        cutoff_7d = now_dt - timedelta(days=7)
+
+        with self._lock:
+            run_rows = self._conn.execute(
+                """
+                SELECT started_at, decision, source_errors_json
+                FROM runs
+                WHERE route_id = ?
+                """,
+                (route_id,),
+            ).fetchall()
+            outbox_count_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM outbox WHERE route_id = ? AND status = 'pending'",
+                (route_id,),
+            ).fetchone()
+
+        pending_outbox = int(outbox_count_row["cnt"]) if outbox_count_row else 0
+
+        def _empty_bucket() -> dict[str, int]:
+            return {
+                "total_runs": 0,
+                "delivered": 0,
+                "silent": 0,
+                "errors": 0,
+                "source_error_runs": 0,
+                "pending_outbox": pending_outbox,
+            }
+
+        stats_24h = _empty_bucket()
+        stats_7d = _empty_bucket()
+
+        for row in run_rows:
+            raw_started = row["started_at"]
+            if not isinstance(raw_started, str) or not raw_started.strip():
+                continue
+            try:
+                started_dt = parse_utc_timestamp(raw_started.strip())
+            except ValueError:
+                continue
+            if started_dt < cutoff_7d:
+                continue
+
+            decision = str(row["decision"] or "")
+            is_delivered = decision == "DELIVERED"
+            is_silent = decision in _SILENT_DECISIONS
+            is_error = decision in _ERROR_DECISIONS
+            has_source_errors = False
+            raw_errors = row["source_errors_json"]
+            if isinstance(raw_errors, str) and raw_errors.strip():
+                try:
+                    parsed_errors = json.loads(raw_errors)
+                except (ValueError, TypeError):
+                    parsed_errors = None
+                if isinstance(parsed_errors, list) and len(parsed_errors) > 0:
+                    has_source_errors = True
+
+            buckets = [stats_7d]
+            if started_dt >= cutoff_24h:
+                buckets.append(stats_24h)
+            for bucket in buckets:
+                bucket["total_runs"] += 1
+                if is_delivered:
+                    bucket["delivered"] += 1
+                if is_silent:
+                    bucket["silent"] += 1
+                if is_error:
+                    bucket["errors"] += 1
+                if has_source_errors:
+                    bucket["source_error_runs"] += 1
+
+        return {"24h": stats_24h, "7d": stats_7d}
 
     @staticmethod
     def _row_to_run_summary(row: sqlite3.Row) -> dict[str, Any]:
