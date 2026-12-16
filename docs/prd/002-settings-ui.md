@@ -24,49 +24,32 @@ An always-on personal assistant cannot require code edits, plugin redeployment, 
 
 ## Per-Route Configuration Model
 
-Each bound route (`personal`, `work`, etc.) is displayed as an independent card showing its bound `session_key` (read-only), `seeded_at`, `last_daily_brief_date`, and `tracked_events_count`, with the following editable sections:
+Each bound route (`personal`, `work`, etc.) is displayed as an independent card with an always-visible header showing its route ID, tracked events / active timers badges, bound `session_key` (read-only), `seeded_at`, `last_daily_brief_date`, and header actions:
 
-### 1. Core Schedule & Lifecycle Actions
-
-- **`poll_interval_sec`**: Periodic inbox polling cadence in seconds (`>= 0`; `0` disables periodic polling while keeping daily briefs and timers active).
-- **`timezone`**: Valid IANA timezone name (for example, `Asia/Tokyo`, `UTC`).
 - **Manual `Wake Now`**: Queues a durable manual wake (`POST /routes/{route_id}/wake`) consumed by the scheduler on its next tick.
+- **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
+- **`Expand All` / `Collapse All`**: Toggles all 6 top-level collapsible sections (plus the nested `Custom Connectors` section) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
 
-### 2. Inbox Sources & Source Config (Pre-Built Connectors)
+Below the header, all settings and operational panels are organized into **6 collapsible sections** (plus a nested collapsible **`Custom Connectors`** section inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 
-Displays only pre-built connector adapters (`googlecalendar`, `gmail`) with checkboxes and per-source parameter editors:
+### 1. Schedule & Quiet Hours (Collapsed by Default)
 
-- **`googlecalendar`**:
-  - `calendar_id` (default `"primary"`), `lookahead_hours` (default `24`), `max_results` (default `10`).
-  - `single_events` (default `true` — expands recurring series into concrete upcoming instances).
-  - `order_by` (default `"startTime"` — prevents `maxResults` truncation from dropping imminent events).
-  - `extra_params` (JSON object merged onto connector arguments at poll time without code changes).
-- **`gmail`**:
-  - `query` (default `"in:inbox is:unread"` — scopes polling to prevent archived/read messages from sliding back into top-N windows; explicit `""` opts out).
-  - `max_results` (default `10`).
-  - `extra_params` (JSON object merged onto connector arguments at poll time).
+- **Summary badge**: `Every <interval> · <timezone> · Quiet <start>–<end>` (or `Polling off` / `Quiet off`).
+- **`poll_interval_sec`**: Periodic inbox polling cadence in seconds (`>= 0`; `0` disables periodic polling while keeping daily briefs and timers active).
+- **`timezone`**: Valid IANA timezone name (for example, `Asia/Tokyo`, `UTC`).
+- **Quiet Hours**: `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows). Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
 
-### 3. Custom Connectors
+### 2. Daily Brief (Collapsed by Default)
 
-Allows attaching any additional read-only Hermes connector tool (for example, Notion, Linear, GitHub) without writing Python code:
-
-- Fields per entry: unique `name`, connector `tool` (`connectors__<app>__<ACTION>`), `params` (JSON object), optional `items_path` (dotted path or auto-discovered), `id_field`, `title_field`, `timestamp_field`, and `snippet_field`.
-- **Read-Only Guard**: Tools containing write/mutation/delete/send verbs are rejected with HTTP 400 on save and blocked before dispatch at poll time.
-
-### 4. Quiet Hours
-
-- `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows).
-- Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
-
-### 5. Daily Brief
-
+- **Summary badge**: `ON · <HH:MM>` (or `ON · no time set`) when enabled; `OFF` when disabled.
 - **`daily_brief_enabled`**: Boolean toggle (default `true`) controlling whether scheduled daily briefs fire when `daily_brief_time` is due.
 - **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
 - **`brief_instructions`**: Route-specific natural-language briefing rules (up to 10,000 chars, pre-populated with a sensible default) injected into delivered `daily_brief` `[hermes-waltz]` payloads.
 
-### 6. Triage
+### 3. Triage (Collapsed by Default)
 
+- **Summary badge**: `ON · <mode> · <timeout>s` when enabled; `OFF` when disabled.
 - **`triage_enabled`**: Toggles the 2-stage LLM triage filter (when disabled, changed items bypass triage and notify directly).
 - **`triage_mode`**:
   - `light` (default): `ctx.llm.complete_structured` enriched with a compact excerpt of `$HERMES_HOME/memories/{USER.md, MEMORY.md}`.
@@ -75,14 +58,35 @@ Allows attaching any additional read-only Hermes connector tool (for example, No
 - **`workspace_dir`**: Bound session workspace directory (auto-captured from `ctx.session_cwd()` on `waltz_bind`, editable in UI and `waltz_configure`) used to scope `full` triage runs.
 - **`triage_instructions`**: Route-specific natural-language triage rules (up to 10,000 chars, pre-populated with a sensible default) injected into triage evaluation and non-brief `[hermes-waltz]` payloads.
 
+### 4. Inbox Sources (Collapsed by Default)
+
+- **Summary badge**: Lists enabled built-in source names (e.g. `googlecalendar, gmail`), appends ` · <N> custom` only when custom connectors are configured, or shows `Timer-only` when no built-in or active custom sources are enabled.
+- Displays pre-built connector adapters (`googlecalendar`, `gmail`) with checkboxes and per-source parameter editors:
+  - **`googlecalendar`**:
+    - `calendar_id` (default `"primary"`), `lookahead_hours` (default `24`), `max_results` (default `10`).
+    - `single_events` (default `true` — expands recurring series into concrete upcoming instances).
+    - `order_by` (default `"startTime"` — prevents `maxResults` truncation from dropping imminent events).
+    - `extra_params` (JSON object merged onto connector arguments at poll time without code changes).
+  - **`gmail`**:
+    - `query` (default `"in:inbox is:unread"` — scopes polling to prevent archived/read messages from sliding back into top-N windows; explicit `""` opts out).
+    - `max_results` (default `10`).
+    - `extra_params` (JSON object merged onto connector arguments at poll time).
+- **Nested Collapsible Section: Custom Connectors (Collapsed by Default)**:
+  - **Summary badge**: `0 configured`, or `<active> active · <top 3 names [+rest]>` (or `<active>/<total> active · ...` when some are disabled).
+  - Allows attaching any additional read-only Hermes connector tool (for example, Notion, Linear, GitHub) without writing Python code.
+  - Fields per entry: unique `name`, connector `tool` (`connectors__<app>__<ACTION>`), `params` (JSON object), optional `items_path` (dotted path or auto-discovered), `id_field`, `title_field`, `timestamp_field`, and `snippet_field`.
+  - **Read-Only Guard**: Tools containing write/mutation/delete/send verbs are rejected with HTTP 400 on save and blocked before dispatch at poll time.
+
 ## Observability & Debugging
 
-### 1. Active Follow-Up Timers
+### 5. Active Follow-Up Timers (Expanded When Active Timers Exist, Collapsed When 0)
 
+- **Summary badge**: `0 active`, or `<N> active · next in <relative>` (or `next due now` when past due).
 - Lists pending 1-shot follow-up timers (`title`, `due_at`, `id`) with per-timer **Cancel** (`DELETE /routes/{route_id}/timers/{timer_id}`) and an inline **Add Follow-up** form (`POST /routes/{route_id}/timers`) accepting human-friendly `delay` strings (e.g. `"1h30m"`, `"45m"`, `"2d"`), `delay_minutes`, or `due_at`.
 
-### 2. Paginated Recent Wake Runs & Source Errors
+### 6. Recent Wake Runs & Source Errors (Expanded by Default)
 
+- **Summary badge**: `<total> runs · last <decision|none> · <N> error(s)` (highlighted with warning tone when `errorCount > 0`).
 - Displays a newest-first paginated table (`GET /routes/{route_id}/runs?limit=20&offset=0`) with `Showing X–Y of N` and **Prev / Next** controls.
 - Columns: `Trigger`, `Decision`, **`Fetched`** (total Inbox items fetched in that run), `Changed`, `Timers`, `Finished`, and `Errors`.
 

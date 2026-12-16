@@ -1,6 +1,6 @@
 [project]
 name = "hermes-waltz"
-version = "0.7.0"
+version = "0.7.1"
 description = "Open-source proactive always-on personal assistant plugin for Hermes Agent"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
