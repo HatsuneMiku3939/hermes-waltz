@@ -115,19 +115,27 @@ class TestWaltzStore(unittest.TestCase):
                 snapshot_hash=compute_snapshot_hash({"id": "msg-1", "v": 1}),
                 metadata={"subject": "Hello"},
             )
-            # First time seen -> changed.
+            # First time seen -> changed with revision 1.
             changed = store.upsert_and_diff_events("personal", [item_v1], now)
-            self.assertEqual(changed, [item_v1])
+            expected_v1 = InboxItem(
+                source=item_v1.source,
+                item_id=item_v1.item_id,
+                kind=item_v1.kind,
+                snapshot_hash=item_v1.snapshot_hash,
+                metadata=item_v1.metadata,
+                revision=1,
+            )
+            self.assertEqual(changed, [expected_v1])
 
-            # Still uncommitted -> remains changed on next diff.
+            # Still uncommitted -> remains changed at revision 1 on next diff.
             changed_again = store.upsert_and_diff_events("personal", [item_v1], now)
-            self.assertEqual(changed_again, [item_v1])
+            self.assertEqual(changed_again, [expected_v1])
 
-            # Marked triaged silent -> suppressed for same hash.
-            store.mark_events_triaged_silent("personal", [item_v1])
+            # Marked triaged silent -> suppressed for same hash/revision.
+            store.mark_events_triaged_silent("personal", changed_again)
             self.assertEqual(store.upsert_and_diff_events("personal", [item_v1], now), [])
 
-            # Snapshot hash changes -> detected as changed again.
+            # Snapshot hash changes -> detected as changed again at revision 2.
             item_v2 = InboxItem(
                 source="gmail",
                 item_id="msg-1",
@@ -135,10 +143,19 @@ class TestWaltzStore(unittest.TestCase):
                 snapshot_hash=compute_snapshot_hash({"id": "msg-1", "v": 2}),
                 metadata={"subject": "Hello (updated)"},
             )
-            self.assertEqual(store.upsert_and_diff_events("personal", [item_v2], now), [item_v2])
+            changed_v2 = store.upsert_and_diff_events("personal", [item_v2], now)
+            expected_v2 = InboxItem(
+                source=item_v2.source,
+                item_id=item_v2.item_id,
+                kind=item_v2.kind,
+                snapshot_hash=item_v2.snapshot_hash,
+                metadata=item_v2.metadata,
+                revision=2,
+            )
+            self.assertEqual(changed_v2, [expected_v2])
 
-            # Marked reported -> suppressed for same hash.
-            store.mark_events_reported("personal", [item_v2])
+            # Marked reported -> suppressed for same hash/revision.
+            store.mark_events_reported("personal", changed_v2)
             self.assertEqual(store.upsert_and_diff_events("personal", [item_v2], now), [])
 
     def test_timers_due_filtering_and_completion(self) -> None:

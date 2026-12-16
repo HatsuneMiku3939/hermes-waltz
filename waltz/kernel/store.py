@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS inbox_events (
     triaged_silent_hash TEXT,
     remind_before_json TEXT NOT NULL DEFAULT '[]',
     reminded_offsets_json TEXT NOT NULL DEFAULT '[]',
+    revision INTEGER NOT NULL DEFAULT 1,
+    processed_revision INTEGER NOT NULL DEFAULT 0,
+    notified_revision INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (route_id, source, item_id)
 );
 
@@ -163,6 +166,42 @@ class WaltzStore:
         if "reminded_offsets_json" not in inbox_columns:
             self._conn.execute(
                 "ALTER TABLE inbox_events ADD COLUMN reminded_offsets_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        added_revision_tracking = False
+        if "revision" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
+            )
+            added_revision_tracking = True
+        if "processed_revision" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN processed_revision INTEGER NOT NULL DEFAULT 0"
+            )
+            added_revision_tracking = True
+        if "notified_revision" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN notified_revision INTEGER NOT NULL DEFAULT 0"
+            )
+            added_revision_tracking = True
+        if added_revision_tracking:
+            self._conn.execute(
+                """
+                UPDATE inbox_events
+                SET processed_revision = MAX(processed_revision, revision),
+                    notified_revision = MAX(notified_revision, revision)
+                WHERE reported_hash IS NOT NULL
+                  AND reported_hash = snapshot_hash
+                  AND notified_revision = 0
+                """
+            )
+            self._conn.execute(
+                """
+                UPDATE inbox_events
+                SET processed_revision = MAX(processed_revision, revision)
+                WHERE triaged_silent_hash IS NOT NULL
+                  AND triaged_silent_hash = snapshot_hash
+                  AND processed_revision = 0
+                """
             )
         triage_columns = {
             row["name"]
@@ -346,7 +385,7 @@ class WaltzStore:
         seeded_at: datetime | None = None,
         statuses_out: dict[tuple[str, str], str] | None = None,
     ) -> list[InboxItem]:
-        """Upsert polled InboxItems and return those whose snapshot_hash is unseen."""
+        """Upsert polled InboxItems and return those with an unprocessed monotonic revision."""
         deduped: dict[tuple[str, str], InboxItem] = {}
         for item in items:
             deduped[(item.source, item.item_id)] = item
@@ -367,7 +406,7 @@ class WaltzStore:
                 metadata_json = json.dumps(item.metadata, sort_keys=True, default=str)
                 row = self._conn.execute(
                     """
-                    SELECT snapshot_hash, reported_hash, triaged_silent_hash
+                    SELECT snapshot_hash, revision, processed_revision, notified_revision
                     FROM inbox_events
                     WHERE route_id = ? AND source = ? AND item_id = ?
                     """,
@@ -387,6 +426,8 @@ class WaltzStore:
                                 is_historical = True
 
                     reported_hash = item.snapshot_hash if is_historical else None
+                    processed_rev = 1 if is_historical else 0
+                    notified_rev = 1 if is_historical else 0
                     self._conn.execute(
                         """
                         INSERT INTO inbox_events (
@@ -398,9 +439,12 @@ class WaltzStore:
                             metadata_json,
                             first_seen_at,
                             last_seen_at,
-                            reported_hash
+                            reported_hash,
+                            revision,
+                            processed_revision,
+                            notified_revision
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                         """,
                         (
                             route_id,
@@ -412,22 +456,37 @@ class WaltzStore:
                             now_iso,
                             now_iso,
                             reported_hash,
+                            processed_rev,
+                            notified_rev,
                         ),
                     )
                     if is_historical:
                         if statuses_out is not None:
                             statuses_out[(item.source, item.item_id)] = "historical_absorbed"
                     else:
-                        changed.append(item)
+                        changed.append(
+                            InboxItem(
+                                source=item.source,
+                                item_id=item.item_id,
+                                kind=item.kind,
+                                snapshot_hash=item.snapshot_hash,
+                                metadata=item.metadata,
+                                revision=1,
+                            )
+                        )
                         if statuses_out is not None:
                             statuses_out[(item.source, item.item_id)] = "changed"
                 else:
+                    current_revision = int(row["revision"])
+                    processed_revision = int(row["processed_revision"])
                     hash_changed = item.snapshot_hash != row["snapshot_hash"]
                     if hash_changed:
+                        new_revision = current_revision + 1
                         self._conn.execute(
                             """
                             UPDATE inbox_events
                             SET snapshot_hash = ?,
+                                revision = ?,
                                 kind = ?,
                                 metadata_json = ?,
                                 last_seen_at = ?,
@@ -436,6 +495,7 @@ class WaltzStore:
                             """,
                             (
                                 item.snapshot_hash,
+                                new_revision,
                                 item.kind,
                                 metadata_json,
                                 now_iso,
@@ -445,17 +505,16 @@ class WaltzStore:
                             ),
                         )
                     else:
+                        new_revision = current_revision
                         self._conn.execute(
                             """
                             UPDATE inbox_events
-                            SET snapshot_hash = ?,
-                                kind = ?,
+                            SET kind = ?,
                                 metadata_json = ?,
                                 last_seen_at = ?
                             WHERE route_id = ? AND source = ? AND item_id = ?
                             """,
                             (
-                                item.snapshot_hash,
                                 item.kind,
                                 metadata_json,
                                 now_iso,
@@ -464,11 +523,17 @@ class WaltzStore:
                                 item.item_id,
                             ),
                         )
-                    if (
-                        item.snapshot_hash != row["reported_hash"]
-                        and item.snapshot_hash != row["triaged_silent_hash"]
-                    ):
-                        changed.append(item)
+                    if new_revision > processed_revision:
+                        changed.append(
+                            InboxItem(
+                                source=item.source,
+                                item_id=item.item_id,
+                                kind=item.kind,
+                                snapshot_hash=item.snapshot_hash,
+                                metadata=item.metadata,
+                                revision=new_revision,
+                            )
+                        )
                         if statuses_out is not None:
                             statuses_out[(item.source, item.item_id)] = "changed"
                     elif statuses_out is not None:
@@ -476,32 +541,82 @@ class WaltzStore:
 
         return changed
 
+    def get_item_revision(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+    ) -> int | None:
+        """Return the current monotonic revision for an inbox item, or None if absent."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT revision
+                FROM inbox_events
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                (route_id, source, item_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return int(row["revision"])
+
     def mark_events_reported(self, route_id: str, items: list[InboxItem]) -> None:
-        """Mark each item's current snapshot_hash as reported."""
+        """Mark each item's current snapshot_hash and revision as reported."""
         if not items:
             return
         with self._lock, self._conn:
             self._conn.executemany(
                 """
                 UPDATE inbox_events
-                SET reported_hash = ?
+                SET reported_hash = ?,
+                    processed_revision = MAX(processed_revision, COALESCE(?, revision)),
+                    notified_revision = MAX(notified_revision, COALESCE(?, revision))
                 WHERE route_id = ? AND source = ? AND item_id = ?
                 """,
-                [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+                [
+                    (
+                        item.snapshot_hash,
+                        item.revision,
+                        item.revision,
+                        route_id,
+                        item.source,
+                        item.item_id,
+                    )
+                    for item in items
+                ],
             )
 
     def mark_events_triaged_silent(self, route_id: str, items: list[InboxItem]) -> None:
-        """Mark each item's current snapshot_hash as triaged silent."""
+        """Mark each item's current snapshot_hash and revision as triaged silent."""
         if not items:
             return
         with self._lock, self._conn:
             self._conn.executemany(
                 """
                 UPDATE inbox_events
-                SET triaged_silent_hash = ?
+                SET triaged_silent_hash = ?,
+                    processed_revision = MAX(processed_revision, COALESCE(?, revision))
                 WHERE route_id = ? AND source = ? AND item_id = ?
                 """,
-                [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+                [
+                    (item.snapshot_hash, item.revision, route_id, item.source, item.item_id)
+                    for item in items
+                ],
+            )
+
+    def mark_events_processed(self, route_id: str, items: list[InboxItem]) -> None:
+        """Advance processed_revision for items without altering reported/silent hashes."""
+        if not items:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """
+                UPDATE inbox_events
+                SET processed_revision = MAX(processed_revision, COALESCE(?, revision))
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                [(item.revision, route_id, item.source, item.item_id) for item in items],
             )
 
     def set_item_remind_before(
@@ -753,10 +868,22 @@ class WaltzStore:
                 self._conn.executemany(
                     """
                     UPDATE inbox_events
-                    SET reported_hash = ?
+                    SET reported_hash = ?,
+                        processed_revision = MAX(processed_revision, COALESCE(?, revision)),
+                        notified_revision = MAX(notified_revision, COALESCE(?, revision))
                     WHERE route_id = ? AND source = ? AND item_id = ?
                     """,
-                    [(item.snapshot_hash, route_id, item.source, item.item_id) for item in items],
+                    [
+                        (
+                            item.snapshot_hash,
+                            item.revision,
+                            item.revision,
+                            route_id,
+                            item.source,
+                            item.item_id,
+                        )
+                        for item in items
+                    ],
                 )
             if timer_ids:
                 self._conn.executemany(
