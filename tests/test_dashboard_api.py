@@ -910,6 +910,27 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             )
             self.assertEqual(bad.status_code, 400, f"Expected 400 for {payload!r}")
 
+    def test_fastapi_overview_exposes_summary_stats_24h_and_7d(self) -> None:
+        resp = self.client.get("/api/plugins/hermes-waltz/overview")
+        self.assertEqual(resp.status_code, 200)
+        routes = resp.json()["routes"]
+        self.assertEqual(len(routes), 1)
+        summary_stats = routes[0].get("summary_stats")
+        self.assertIsInstance(summary_stats, dict)
+        for window in ("24h", "7d"):
+            self.assertIn(window, summary_stats)
+            bucket = summary_stats[window]
+            for key in (
+                "total_runs",
+                "delivered",
+                "silent",
+                "errors",
+                "source_error_runs",
+                "pending_outbox",
+            ):
+                self.assertIn(key, bucket)
+                self.assertIsInstance(bucket[key], int)
+
 
 if __name__ == "__main__":
     unittest.main()

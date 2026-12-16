@@ -54,3 +54,7 @@ config_schema:
     type: int
     default: 4
     description: "Maximum number of routes executed concurrently per scheduler tick (1-16)."
+  retention_days:
+    type: int
+    default: 30
+    description: "Days to retain historical runs, triage results, and terminal outbox rows (0 disables pruning)."

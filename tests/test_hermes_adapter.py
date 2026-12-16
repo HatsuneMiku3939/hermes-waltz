@@ -2671,6 +2671,101 @@ class TestDbPathHelper(unittest.TestCase):
                 finally:
                     runtime.close()
 
+    def test_retention_days_config_parsing_and_plugin_yaml_wiring(self) -> None:
+        plugin_yaml_text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("retention_days:", plugin_yaml_text)
+        self.assertRegex(
+            plugin_yaml_text,
+            r"retention_days:\s*\n\s*type:\s*int\s*\n\s*default:\s*30",
+        )
+
+        cases: list[tuple[dict[str, Any], int | None, int]] = [
+            ({}, None, 30),
+            ({"retention_days": 14}, None, 14),
+            ({"retention_days": 0}, None, 0),
+            ({"retention_days": -7}, None, 0),
+            ({"retention_days": "invalid"}, None, 30),
+            ({"retention_days": True}, None, 30),
+            ({"retention_days": 14}, 7, 7),
+            ({"retention_days": 14}, 0, 0),
+            ({"retention_days": 14}, -3, 0),
+        ]
+        for cfg, explicit, expected in cases:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                ctx = StubPluginContext(Path(tmpdir), config=cfg)
+                runtime = WaltzPluginRuntime(ctx, retention_days=explicit)
+                try:
+                    self.assertEqual(
+                        runtime._retention_days,
+                        expected,
+                        msg=f"cfg={cfg!r}, explicit={explicit!r}",
+                    )
+                finally:
+                    runtime.close()
+
+    def test_scheduler_tick_prunes_history_throttled_and_isolates_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 12, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), config={"retention_days": 30})
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                mono_values = iter([1000.0, 2000.0, 4601.0])
+                with (
+                    mock.patch(
+                        "waltz.hermes_adapter.plugin.time.monotonic", side_effect=mono_values
+                    ),
+                    mock.patch.object(
+                        runtime.store,
+                        "prune_history",
+                        return_value={"runs": 1, "triage_results": 0, "outbox": 0},
+                    ) as prune_mock,
+                ):
+                    # First tick invokes prune_history.
+                    runtime.run_scheduler_tick_sync()
+                    self.assertEqual(prune_mock.call_count, 1)
+                    # Second tick within 3600s is throttled.
+                    runtime.run_scheduler_tick_sync()
+                    self.assertEqual(prune_mock.call_count, 1)
+                    # Third tick after >= 3600s invokes prune_history again.
+                    runtime.run_scheduler_tick_sync()
+                    self.assertEqual(prune_mock.call_count, 2)
+
+                # Pruning error does not interrupt wakes.
+                runtime._last_prune_monotonic = None
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:1",
+                        poll_interval_sec=60,
+                    ),
+                    seed=True,
+                )
+                clock.advance(seconds=61)
+                with mock.patch.object(
+                    runtime.store,
+                    "prune_history",
+                    side_effect=RuntimeError("disk busy"),
+                ):
+                    results = runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0].route_id, "personal")
+            finally:
+                runtime.close()
+
+    def test_scheduler_tick_skips_pruning_when_retention_days_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 12, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), config={"retention_days": 0})
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                with mock.patch.object(runtime.store, "prune_history") as prune_mock:
+                    runtime.run_scheduler_tick_sync()
+                    self.assertEqual(prune_mock.call_count, 0)
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

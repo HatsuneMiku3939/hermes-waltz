@@ -14,7 +14,7 @@ After completing this plan, Hermes Waltz will execute due wakes across multiple 
 
 - [x] (2026-12-16 09:40Z) Migrated Batch 4 tracking issues to public GitHub Issues (`#67`, `#68`) and authored this ExecPlan with Milestones 1 through 3.
 - [x] (2026-12-16 09:35Z) Milestone 1 (`#67`): Bounded `ThreadPoolExecutor` multi-route execution isolation in `WaltzPluginRuntime.run_scheduler_tick_sync()` with `max_concurrent_routes` config and concurrent regression tests.
-- [ ] Milestone 2 (`#68`): `WaltzStore.prune_history()` + periodic throttled pruning (`retention_days` config) and `WaltzStore.route_summary_stats()` (24h / 7d) exposed in `route_status()`, Dashboard `/overview`, and `desktop/plugin.js`.
+- [x] (2026-12-16 09:40Z) Milestone 2 (`#68`): `WaltzStore.prune_history()` + periodic throttled pruning (`retention_days` config) and `WaltzStore.route_summary_stats()` (24h / 7d) exposed in `route_status()`, Dashboard `/overview`, and `desktop/plugin.js`.
 - [ ] Milestone 3 (`v0.13.0` release): Bump version to `0.13.0` in `plugin.yaml`, `pyproject.toml`, and `dashboard/manifest.json`, and add `[0.13.0]` release notes to `CHANGELOG.md`.
 
 ## Surprises & Discoveries
@@ -35,7 +35,8 @@ After completing this plan, Hermes Waltz will execute due wakes across multiple 
 ## Outcomes & Retrospective
 
 - **Milestone 1 (`#67`)**: Added `max_concurrent_routes` (`1..16`, default `4`) to `plugin.yaml` and `WaltzPluginRuntime`, extracted per-route error-isolated `_execute_route_wake()`, and updated `run_scheduler_tick_sync()` to execute multi-route ticks via a bounded `ThreadPoolExecutor(thread_name_prefix="waltz-route")` while preserving inline execution for single-route or `max_concurrent_routes=1` ticks. Verified with `ruff check .`, `ruff format --check .`, and `pytest -ra` (`167 passed`), including concurrent `threading.Event` isolation, sibling exception isolation, and config clamping tests in `tests/test_hermes_adapter.py`.
-- Milestones 2 and 3 remain pending.
+- **Milestone 2 (`#68`)**: Added `retention_days` (`int`, default `30`, `0` disables pruning) to `plugin.yaml` and `WaltzPluginRuntime`; implemented `WaltzStore.prune_history()` (strictly scoped to aged `runs`, `triage_results`, and terminal `sent`/`expired` `outbox` rows while preserving `routes`, `inbox_events`, `source_state`, `timers`, and `pending` `outbox` rows) and `WaltzStore.route_summary_stats()` (24h/7d windows exposed via `route_status()` and Dashboard `/overview`); wired hourly throttled pruning (`3600s`, error-isolated) into `WaltzPluginRuntime.run_scheduler_tick_sync()`; and added a compact 24h/7d summary stats strip to each route card in `desktop/plugin.js`. Verified with `ruff check .`, `ruff format --check .`, `pytest -ra` (`173 passed`), `node --check desktop/plugin.js`, `hermes plugins validate .`, and kernel isolation AST checks.
+- Milestone 3 remains pending.
 
 ## Context and Orientation
 

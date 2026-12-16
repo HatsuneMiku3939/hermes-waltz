@@ -193,6 +193,37 @@ const CSS = `
   white-space: nowrap;
 }
 
+.hw-stats-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--ui-surface-background);
+  border: 1px solid var(--ui-stroke-secondary);
+  font-size: 11.5px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-stats-window {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hw-stats-label {
+  font-weight: 600;
+  color: var(--ui-text-quaternary);
+  flex-shrink: 0;
+}
+
+.hw-stats-warn {
+  color: var(--ui-red, var(--ui-text-primary));
+  font-weight: 500;
+}
+
 .hw-card-body {
   padding: 16px 20px 20px;
   display: flex;
@@ -1798,6 +1829,24 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
   })
 }
 
+function formatSummaryWindow(stats) {
+  const total = Number(stats.total_runs || 0)
+  const delivered = Number(stats.delivered || 0)
+  const silent = Number(stats.silent || 0)
+  const errors = Number(stats.errors || 0)
+  const sourceErrors = Number(stats.source_error_runs || 0)
+  const parts = [
+    `${total} ${total === 1 ? 'run' : 'runs'}`,
+    `${delivered} delivered`,
+    `${silent} silent`,
+    `${errors} ${errors === 1 ? 'error' : 'errors'}`,
+  ]
+  if (sourceErrors > 0) {
+    parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
+  }
+  return parts.join(' · ')
+}
+
 function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refreshNonce }) {
   const route = entry.route || {}
   const routeId = route.route_id || ''
@@ -1808,6 +1857,16 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   const routeSourceErrors = Array.isArray(entry.source_errors) ? entry.source_errors : []
   const trackedCount = Number(entry.tracked_events_count || 0)
   const pendingManualWake = Boolean(route.pending_manual_wake)
+  const summaryStats =
+    entry.summary_stats && typeof entry.summary_stats === 'object' ? entry.summary_stats : null
+  const stats24h = summaryStats && summaryStats['24h'] ? summaryStats['24h'] : null
+  const stats7d = summaryStats && summaryStats['7d'] ? summaryStats['7d'] : null
+  const pendingOutboxCount = Number(
+    (stats24h && stats24h.pending_outbox) ||
+      (stats7d && stats7d.pending_outbox) ||
+      entry.pending_outbox_count ||
+      0
+  )
 
   const syncKey = JSON.stringify({
     routeId,
@@ -2958,6 +3017,51 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
               }),
             ],
           }),
+          stats24h || stats7d
+            ? jsxs('div', {
+                className: 'hw-stats-strip',
+                children: [
+                  stats24h
+                    ? jsxs('div', {
+                        className: 'hw-stats-window',
+                        children: [
+                          jsx('span', { className: 'hw-stats-label', children: '24h:' }),
+                          jsx('span', {
+                            className:
+                              Number(stats24h.errors || 0) > 0 ||
+                              Number(stats24h.source_error_runs || 0) > 0
+                                ? 'hw-stats-warn'
+                                : undefined,
+                            children: formatSummaryWindow(stats24h),
+                          }),
+                        ],
+                      })
+                    : null,
+                  stats7d
+                    ? jsxs('div', {
+                        className: 'hw-stats-window',
+                        children: [
+                          jsx('span', { className: 'hw-stats-label', children: '7d:' }),
+                          jsx('span', {
+                            className:
+                              Number(stats7d.errors || 0) > 0 ||
+                              Number(stats7d.source_error_runs || 0) > 0
+                                ? 'hw-stats-warn'
+                                : undefined,
+                            children: formatSummaryWindow(stats7d),
+                          }),
+                        ],
+                      })
+                    : null,
+                  pendingOutboxCount > 0
+                    ? jsx(Badge, {
+                        variant: 'outline',
+                        children: `${pendingOutboxCount} pending outbox`,
+                      })
+                    : null,
+                ],
+              })
+            : null,
         ],
       }),
 

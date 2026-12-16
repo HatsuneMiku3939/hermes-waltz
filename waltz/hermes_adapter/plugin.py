@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import threading
+import time
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
@@ -474,6 +475,8 @@ def _parse_default_triage_timeout_sec(raw: Any) -> int:
 _DEFAULT_MAX_CONCURRENT_ROUTES = 4
 _MIN_MAX_CONCURRENT_ROUTES = 1
 _MAX_MAX_CONCURRENT_ROUTES = 16
+_DEFAULT_RETENTION_DAYS = 30
+_PRUNE_INTERVAL_SEC = 3600.0
 
 
 def _parse_max_concurrent_routes(raw: Any) -> int:
@@ -484,6 +487,16 @@ def _parse_max_concurrent_routes(raw: Any) -> int:
     except (TypeError, ValueError):
         return _DEFAULT_MAX_CONCURRENT_ROUTES
     return max(_MIN_MAX_CONCURRENT_ROUTES, min(_MAX_MAX_CONCURRENT_ROUTES, value))
+
+
+def _parse_retention_days(raw: Any) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return _DEFAULT_RETENTION_DAYS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_RETENTION_DAYS
+    return max(0, value)
 
 
 def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
@@ -556,6 +569,7 @@ class WaltzPluginRuntime:
         connector: ConnectorPort | None = None,
         registry: SourceRegistry | None = None,
         max_concurrent_routes: int | None = None,
+        retention_days: int | None = None,
     ) -> None:
         self.ctx = ctx
         self.clock: Clock = clock or SystemClock()
@@ -616,6 +630,13 @@ class WaltzPluginRuntime:
             else ctx.get_config("max_concurrent_routes", _DEFAULT_MAX_CONCURRENT_ROUTES)
         )
         self._max_concurrent_routes = _parse_max_concurrent_routes(raw_max_concurrent)
+        raw_retention_days = (
+            retention_days
+            if retention_days is not None
+            else ctx.get_config("retention_days", _DEFAULT_RETENTION_DAYS)
+        )
+        self._retention_days = _parse_retention_days(raw_retention_days)
+        self._last_prune_monotonic: float | None = None
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._scheduler_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -864,8 +885,34 @@ class WaltzPluginRuntime:
             )
             return None
 
+    def _maybe_prune_history(self) -> None:
+        """Run throttled periodic history pruning at most once per _PRUNE_INTERVAL_SEC."""
+        if self._retention_days <= 0:
+            return
+        now_mono = time.monotonic()
+        if (
+            self._last_prune_monotonic is not None
+            and (now_mono - self._last_prune_monotonic) < _PRUNE_INTERVAL_SEC
+        ):
+            return
+        self._last_prune_monotonic = now_mono
+        try:
+            pruned = self.store.prune_history(
+                retention_days=self._retention_days,
+                now_utc=self.clock.now_utc(),
+            )
+            if any(pruned.values()):
+                logger.info(
+                    "Pruned aged Waltz history (retention_days=%d): %s",
+                    self._retention_days,
+                    pruned,
+                )
+        except Exception as exc:
+            logger.warning("Waltz history pruning failed: %s", exc)
+
     def run_scheduler_tick_sync(self) -> list[WakeResult]:
         """Run one scheduler tick synchronously, executing manual and scheduled due wakes."""
+        self._maybe_prune_history()
         tasks: list[tuple[str, str, bool]] = []
         manual_woken: set[str] = set()
 
