@@ -1243,6 +1243,72 @@ function initialDraft(route) {
   }
 }
 
+const EMPTY_MODEL_OPTIONS = {
+  defaultProvider: '',
+  defaultModel: '',
+  registeredProviders: [],
+}
+
+function normalizeModelOptions(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return EMPTY_MODEL_OPTIONS
+  }
+
+  const defaultProvider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
+  const defaultModel = typeof raw.model === 'string' ? raw.model.trim() : ''
+  const rawProviders = Array.isArray(raw.providers) ? raw.providers : []
+  const seenSlugs = new Set()
+  const registeredProviders = []
+
+  for (const item of rawProviders) {
+    if (!item || typeof item !== 'object') continue
+    const isUsable =
+      item.authenticated === true || item.is_current === true || item.is_user_defined === true
+    if (!isUsable) continue
+
+    const slug = typeof item.slug === 'string' ? item.slug.trim() : ''
+    if (!slug || seenSlugs.has(slug)) continue
+    seenSlugs.add(slug)
+
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const unavailable = new Set(
+      Array.isArray(item.unavailable_models)
+        ? item.unavailable_models
+            .filter((modelId) => typeof modelId === 'string')
+            .map((modelId) => modelId.trim())
+            .filter(Boolean)
+        : []
+    )
+    const seenModels = new Set()
+    const models = []
+    if (Array.isArray(item.models)) {
+      for (const candidate of item.models) {
+        if (typeof candidate !== 'string') continue
+        const modelId = candidate.trim()
+        if (!modelId || unavailable.has(modelId) || seenModels.has(modelId)) continue
+        seenModels.add(modelId)
+        models.push(modelId)
+      }
+    }
+
+    registeredProviders.push({
+      slug,
+      name: name || slug,
+      models,
+      isCurrent: item.is_current === true,
+    })
+  }
+
+  // Keep the current active provider first while preserving Hermes catalog order.
+  registeredProviders.sort((a, b) => (a.isCurrent === b.isCurrent ? 0 : a.isCurrent ? -1 : 1))
+
+  return {
+    defaultProvider,
+    defaultModel,
+    registeredProviders,
+  }
+}
+
 function OperatorDocsPanel({ ctx, onClose }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -1732,7 +1798,7 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
   })
 }
 
-function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
+function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refreshNonce }) {
   const route = entry.route || {}
   const routeId = route.route_id || ''
   const activeTimers = Array.isArray(entry.active_timers) ? entry.active_timers : []
@@ -2612,6 +2678,33 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       }s${triageOverrideSuffix}${triageRulesSuffix}`
     : 'OFF'
 
+  const resolvedModelOptions = modelOptions || EMPTY_MODEL_OPTIONS
+  const defaultProvider = resolvedModelOptions.defaultProvider || ''
+  const defaultModel = resolvedModelOptions.defaultModel || ''
+  const registeredProviders = Array.isArray(resolvedModelOptions.registeredProviders)
+    ? resolvedModelOptions.registeredProviders
+    : []
+  const hasSavedFallbackProvider =
+    Boolean(draft.triageProvider) &&
+    !registeredProviders.some((provider) => provider.slug === draft.triageProvider)
+  const effectiveProviderSlug = draft.triageProvider || defaultProvider
+  const effectiveProvider =
+    registeredProviders.find((provider) => provider.slug === effectiveProviderSlug) ||
+    (!draft.triageProvider ? registeredProviders.find((provider) => provider.isCurrent) : null) ||
+    null
+  const availableModels = effectiveProvider ? effectiveProvider.models : []
+  const hasSavedFallbackModel =
+    Boolean(draft.triageModel) && !availableModels.includes(draft.triageModel)
+  const triageModelHint = effectiveProvider
+    ? availableModels.length > 0
+      ? `Models for ${
+          effectiveProvider.name && effectiveProvider.name !== effectiveProvider.slug
+            ? `${effectiveProvider.name} (${effectiveProvider.slug})`
+            : effectiveProvider.slug
+        }. Leave on Default to inherit Hermes.`
+      : `No catalog models reported for ${effectiveProvider.slug}. Leave on Default to inherit Hermes.`
+    : 'Select a provider to browse its models, or leave on Default to inherit Hermes.'
+
   const totalAutoActions = draft.autoActions.length
   const activeAutoActions = draft.autoActions.filter((action) => action.enabled !== false)
   const activeAutoCount = activeAutoActions.length
@@ -3143,21 +3236,75 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         children: [
                           jsx('span', {
                             className: 'hw-label',
-                            children: 'Triage Model',
+                            children: 'Triage Provider',
                           }),
-                          jsx(Input, {
-                            type: 'text',
-                            maxLength: MAX_TRIAGE_MODEL,
-                            placeholder: 'Default (inherit Hermes)',
-                            value: draft.triageModel,
+                          jsxs('select', {
+                            className: 'hw-select',
+                            value: draft.triageProvider,
                             disabled: !draft.triageEnabled,
-                            onChange: (e) => updateDraft({ triageModel: e.target.value }),
-                            'aria-label': `Triage model for ${routeId}`,
+                            onChange: (e) => {
+                              const nextProvider = e.target.value
+                              const nextPatch = { triageProvider: nextProvider }
+                              if (draft.triageModel) {
+                                const targetSlug = nextProvider || defaultProvider
+                                const targetProvider =
+                                  registeredProviders.find(
+                                    (provider) => provider.slug === targetSlug
+                                  ) ||
+                                  (!nextProvider
+                                    ? registeredProviders.find((provider) => provider.isCurrent)
+                                    : null)
+                                if (
+                                  targetProvider &&
+                                  targetProvider.models.length > 0 &&
+                                  !targetProvider.models.includes(draft.triageModel)
+                                ) {
+                                  nextPatch.triageModel = ''
+                                }
+                              }
+                              updateDraft(nextPatch)
+                            },
+                            'aria-label': `Triage provider for ${routeId}`,
+                            children: [
+                              jsx(
+                                'option',
+                                {
+                                  value: '',
+                                  children: defaultProvider
+                                    ? `Default (Hermes: ${defaultProvider})`
+                                    : 'Default (inherit Hermes)',
+                                },
+                                '__default__'
+                              ),
+                              ...registeredProviders.map((provider) =>
+                                jsx(
+                                  'option',
+                                  {
+                                    value: provider.slug,
+                                    children:
+                                      provider.name && provider.name !== provider.slug
+                                        ? `${provider.name} (${provider.slug})`
+                                        : provider.slug,
+                                  },
+                                  provider.slug
+                                )
+                              ),
+                              hasSavedFallbackProvider
+                                ? jsx(
+                                    'option',
+                                    {
+                                      value: draft.triageProvider,
+                                      children: `Saved: ${draft.triageProvider}`,
+                                    },
+                                    '__saved__'
+                                  )
+                                : null,
+                            ],
                           }),
                           jsx('span', {
                             className: 'hw-hint',
                             children:
-                              'Optional model override for light and full triage (leave blank to inherit Hermes default).',
+                              'Optional provider override for light and full triage (leave on Default to inherit Hermes).',
                           }),
                         ],
                       }),
@@ -3166,21 +3313,51 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                         children: [
                           jsx('span', {
                             className: 'hw-label',
-                            children: 'Triage Provider',
+                            children: 'Triage Model',
                           }),
-                          jsx(Input, {
-                            type: 'text',
-                            maxLength: MAX_TRIAGE_PROVIDER,
-                            placeholder: 'Default (inherit Hermes)',
-                            value: draft.triageProvider,
+                          jsxs('select', {
+                            className: 'hw-select',
+                            value: draft.triageModel,
                             disabled: !draft.triageEnabled,
-                            onChange: (e) => updateDraft({ triageProvider: e.target.value }),
-                            'aria-label': `Triage provider for ${routeId}`,
+                            onChange: (e) => updateDraft({ triageModel: e.target.value }),
+                            'aria-label': `Triage model for ${routeId}`,
+                            children: [
+                              jsx(
+                                'option',
+                                {
+                                  value: '',
+                                  children:
+                                    defaultModel && !draft.triageProvider
+                                      ? `Default (Hermes: ${defaultModel})`
+                                      : 'Default (inherit Hermes)',
+                                },
+                                '__default__'
+                              ),
+                              ...availableModels.map((modelId) =>
+                                jsx(
+                                  'option',
+                                  {
+                                    value: modelId,
+                                    children: modelId,
+                                  },
+                                  modelId
+                                )
+                              ),
+                              hasSavedFallbackModel
+                                ? jsx(
+                                    'option',
+                                    {
+                                      value: draft.triageModel,
+                                      children: `Saved: ${draft.triageModel}`,
+                                    },
+                                    '__saved__'
+                                  )
+                                : null,
+                            ],
                           }),
                           jsx('span', {
                             className: 'hw-hint',
-                            children:
-                              'Optional provider override for light and full triage (leave blank to inherit Hermes default).',
+                            children: triageModelHint,
                           }),
                         ],
                       }),
@@ -4474,6 +4651,7 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
 
 function WaltzPage({ ctx }) {
   const [overview, setOverview] = useState(null)
+  const [modelOptions, setModelOptions] = useState(EMPTY_MODEL_OPTIONS)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState(null)
@@ -4484,6 +4662,18 @@ function WaltzPage({ ctx }) {
     installStyles()
   }, [])
 
+  const loadModelOptions = useCallback(async () => {
+    if (!host || typeof host.request !== 'function') {
+      return
+    }
+    try {
+      const res = await host.request('model.options', {})
+      setModelOptions(normalizeModelOptions(res))
+    } catch {
+      // Degrade gracefully on older or offline hosts without breaking the page.
+    }
+  }, [])
+
   const loadOverview = useCallback(
     async (isInitial) => {
       if (isInitial) {
@@ -4492,6 +4682,7 @@ function WaltzPage({ ctx }) {
         setRefreshing(true)
       }
       setError(null)
+      void loadModelOptions()
       try {
         const data = await ctx.rest('/overview')
         setOverview(data)
@@ -4503,7 +4694,7 @@ function WaltzPage({ ctx }) {
         setRefreshing(false)
       }
     },
-    [ctx]
+    [ctx, loadModelOptions]
   )
 
   useEffect(() => {
@@ -4628,6 +4819,7 @@ function WaltzPage({ ctx }) {
                     ctx,
                     entry,
                     availableSources,
+                    modelOptions,
                     onRefresh: () => loadOverview(false),
                     refreshNonce,
                   },
