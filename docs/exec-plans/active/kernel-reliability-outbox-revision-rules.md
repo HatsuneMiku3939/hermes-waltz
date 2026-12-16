@@ -18,7 +18,7 @@ A user or contributor can observe all three guarantees offline by running `pytes
 - [x] (2026-12-16 09:30Z) Authored initial self-contained ExecPlan at `docs/exec-plans/active/kernel-reliability-outbox-revision-rules.md` and linked it in `docs/exec-plans/active/README.md`.
 - [x] (2026-12-16 09:45Z) Migrated Batch 1 tracking issues to public GitHub Issues (`#40`, `#41`, `#42`) and updated ExecPlan references accordingly.
 - [x] (2026-12-16 06:38Z) Milestone 1 (`#42`): Reject duplicate rule IDs in validation and record `rule_id` plus content hash in wake payloads and `trace_json`.
-- [ ] Milestone 2 (`#41`): Add monotonic `revision`, `processed_revision`, and `notified_revision` to `inbox_events`, include `revision` in digest hashes, migrate existing rows cleanly, and verify `A -> B -> A -> A`.
+- [x] (2026-12-16 06:43Z) Milestone 2 (`#41`): Add monotonic `revision`, `processed_revision`, and `notified_revision` to `inbox_events`, include `revision` in digest hashes, migrate existing rows cleanly, and verify `A -> B -> A -> A`.
 - [ ] Milestone 3 (`#40`): Upgrade `outbox` to a durable pending/retry/sent/expired queue with structured payload re-synthesis, backoff, TTL expiry, scheduler draining, and crash-restart recovery tests.
 - [ ] Run full offline validation (`ruff check .`, `ruff format --check .`, kernel isolation check, `pytest`) and update `Outcomes & Retrospective`.
 
@@ -238,6 +238,12 @@ Execution transcripts and verification outputs will be appended here once implem
   - Enforced unique `id` validation and collision-free auto-ID generation for `auto_actions` and `triage_rules` in `waltz/sources/validation.py`.
   - Embedded `id` and `hash` in injected Auto-Action lines and recorded `trace["delivery"]["injected_auto_actions"]` in `waltz/kernel/engine.py`.
   - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests -v` (120 tests OK) and `python3 -m py_compile $(find waltz dashboard tests -name '*.py')` (exit 0).
+- **Milestone 2 (`#41`, 2026-12-16 06:43Z)**:
+  - Added optional `revision: int | None = None` to `InboxItem` in `waltz/kernel/models.py`.
+  - Added additive `revision`, `processed_revision`, and `notified_revision` columns plus idempotent legacy hash backfill in `waltz/kernel/store.py`; updated `upsert_and_diff_events()`, `mark_events_reported()`, `mark_events_triaged_silent()`, `mark_events_processed()`, `get_item_revision()`, and `commit_delivery()`.
+  - Updated `waltz/kernel/engine.py` to attach revisions on `remind_due` promotions, include `revision` in `_compute_digest_hash()`, and advance `processed_revision` on `SILENT_DUPLICATE_DIGEST`.
+  - Added regression tests for `A -> B -> A -> A`, `A -> B(triaged_silent) -> A -> A`, legacy SQLite migration backfill, and duplicate-digest loop prevention in `tests/test_kernel_engine.py`, and updated `tests/test_kernel_store.py`.
+  - Verified with `PYTHONPATH=. python3 -m unittest discover -s tests` (124 tests OK), `python3 -m py_compile $(find waltz dashboard tests -name '*.py')` (exit 0), and kernel isolation AST check (OK).
 
 ## Interfaces and Dependencies
 

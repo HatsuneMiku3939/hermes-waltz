@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+import tempfile
 import threading
 import unittest
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
@@ -1683,6 +1686,292 @@ class TestWaltzKernel(unittest.TestCase):
             [r["id"] for r in cfg.settings["triage_rules"]],
             ["tr-dup", "tr-dup-2"],
         )
+
+    def test_state_revert_a_b_a_a_delivers_revert_and_silences_repeat(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="state change"))
+        dlv = FakeDelivery(accept=True)
+
+        state_a = _make_item("gmail", "m-flip", "state-A", "Status: A")
+        state_b = _make_item("gmail", "m-flip", "state-B", "Status: B")
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            # Step 1: A -> revision 1 -> DELIVERED (triage #1)
+            src.items = [state_a]
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "DELIVERED")
+            self.assertTrue(r1.delivered)
+            self.assertEqual(flt.calls[0][1][0].revision, 1)
+
+            # Step 2: B -> revision 2 -> DELIVERED (triage #2)
+            src.items = [state_b]
+            r2 = kernel.wake_route("personal")
+            self.assertEqual(r2.decision, "DELIVERED")
+            self.assertTrue(r2.delivered)
+            self.assertEqual(flt.calls[1][1][0].revision, 2)
+
+            # Step 3: revert to A -> revision 3 -> DELIVERED (triage #3, distinct digest)
+            src.items = [state_a]
+            r3 = kernel.wake_route("personal")
+            self.assertEqual(r3.decision, "DELIVERED")
+            self.assertTrue(r3.delivered)
+            self.assertEqual(flt.calls[2][1][0].revision, 3)
+            self.assertNotEqual(r3.digest_hash, r1.digest_hash)
+
+            # Step 4: unchanged A -> SILENT with zero additional triage calls (total == 3)
+            src.items = [state_a]
+            r4 = kernel.wake_route("personal")
+            self.assertEqual(r4.decision, "SILENT")
+            self.assertFalse(r4.delivered)
+            self.assertEqual(len(flt.calls), 3)
+            self.assertEqual(len(dlv.deliveries), 3)
+
+    def test_state_revert_after_triaged_silent_evaluates_cleanly(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="initial"))
+        dlv = FakeDelivery(accept=True)
+
+        state_a = _make_item("gmail", "m-silent-flip", "state-A", "Status: A")
+        state_b = _make_item("gmail", "m-silent-flip", "state-B", "Status: B")
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            # Step 1: A -> DELIVERED (revision 1)
+            src.items = [state_a]
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "DELIVERED")
+
+            # Step 2: B -> TRIAGED_SILENT (revision 2)
+            src.items = [state_b]
+            flt.decision = TriageDecision(should_notify=False, urgency="low", reason="ignore B")
+            r2 = kernel.wake_route("personal")
+            self.assertEqual(r2.decision, "TRIAGED_SILENT")
+            self.assertFalse(r2.delivered)
+
+            # Step 3: revert to A -> evaluated cleanly at revision 3 -> DELIVERED
+            src.items = [state_a]
+            flt.decision = TriageDecision(should_notify=True, urgency="high", reason="reverted")
+            r3 = kernel.wake_route("personal")
+            self.assertEqual(r3.decision, "DELIVERED")
+            self.assertTrue(r3.delivered)
+            self.assertEqual(flt.calls[2][1][0].revision, 3)
+
+            # Step 4: unchanged A -> SILENT with zero extra triage calls
+            src.items = [state_a]
+            r4 = kernel.wake_route("personal")
+            self.assertEqual(r4.decision, "SILENT")
+            self.assertFalse(r4.delivered)
+            self.assertEqual(len(flt.calls), 3)
+            self.assertEqual(len(dlv.deliveries), 2)
+
+    def test_legacy_schema_migration_backfills_revisions_without_duplicate_alerts(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        reported_item = _make_item("gmail", "legacy-reported", "v1", "Already reported")
+        silent_item = _make_item("gmail", "legacy-silent", "v1", "Already triaged silent")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy_pre_m2.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE routes (
+                        route_id TEXT PRIMARY KEY,
+                        session_key TEXT NOT NULL,
+                        sources_json TEXT NOT NULL,
+                        poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                        daily_brief_time TEXT,
+                        timezone TEXT NOT NULL DEFAULT 'UTC',
+                        last_daily_brief_date TEXT,
+                        seeded_at TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE inbox_events (
+                        route_id TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        item_id TEXT NOT NULL,
+                        snapshot_hash TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        metadata_json TEXT NOT NULL,
+                        first_seen_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        reported_hash TEXT,
+                        triaged_silent_hash TEXT,
+                        PRIMARY KEY (route_id, source, item_id)
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO routes (
+                        route_id, session_key, sources_json, poll_interval_sec,
+                        timezone, seeded_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "personal",
+                        "discord:1",
+                        '["gmail"]',
+                        600,
+                        "UTC",
+                        "2026-12-15T08:00:00+00:00",
+                        "2026-12-15T08:00:00+00:00",
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO inbox_events (
+                        route_id, source, item_id, snapshot_hash, kind, metadata_json,
+                        first_seen_at, last_seen_at, reported_hash, triaged_silent_hash
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "personal",
+                        reported_item.source,
+                        reported_item.item_id,
+                        reported_item.snapshot_hash,
+                        reported_item.kind,
+                        '{"subject": "Already reported", "version": "v1"}',
+                        "2026-12-15T09:00:00+00:00",
+                        "2026-12-15T09:00:00+00:00",
+                        reported_item.snapshot_hash,
+                        None,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO inbox_events (
+                        route_id, source, item_id, snapshot_hash, kind, metadata_json,
+                        first_seen_at, last_seen_at, reported_hash, triaged_silent_hash
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "personal",
+                        silent_item.source,
+                        silent_item.item_id,
+                        silent_item.snapshot_hash,
+                        silent_item.kind,
+                        '{"subject": "Already triaged silent", "version": "v1"}',
+                        "2026-12-15T09:05:00+00:00",
+                        "2026-12-15T09:05:00+00:00",
+                        None,
+                        silent_item.snapshot_hash,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            src = FakeSource("gmail", [reported_item, silent_item])
+            flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="alert"))
+            dlv = FakeDelivery(accept=True)
+
+            with WaltzStore(db_path) as store:
+                kernel = WaltzKernel(
+                    store,
+                    sources_by_route={"personal": [src]},
+                    filter_port=flt,
+                    delivery_adapter=dlv,
+                    clock=clock,
+                )
+                res = kernel.wake_route("personal")
+                self.assertEqual(res.decision, "SILENT")
+                self.assertFalse(res.delivered)
+                self.assertEqual(len(flt.calls), 0)
+                self.assertEqual(len(dlv.deliveries), 0)
+
+                # Updating a migrated item increments to revision 2 and triggers triage cleanly.
+                updated_silent = _make_item("gmail", "legacy-silent", "v2", "Updated after upgrade")
+                src.items = [reported_item, updated_silent]
+                res_updated = kernel.wake_route("personal")
+                self.assertEqual(res_updated.decision, "DELIVERED")
+                self.assertEqual(len(flt.calls), 1)
+                self.assertEqual(flt.calls[0][1][0].revision, 2)
+
+    def test_silent_duplicate_digest_marks_processed_revision_preventing_loop(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        item = _make_item("gmail", "m-dup-rev", "v1", "Exact same revision")
+        src = FakeSource("gmail", [item])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="notify"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=False,
+            )
+
+            # Pre-populate outbox with the exact revision-1 digest hash.
+            expected_digest = WaltzKernel._compute_digest_hash(
+                route_id="personal",
+                trigger="poll",
+                effective_force_brief=False,
+                local_date="2026-12-16",
+                changed_items=[
+                    InboxItem(
+                        source=item.source,
+                        item_id=item.item_id,
+                        kind=item.kind,
+                        snapshot_hash=item.snapshot_hash,
+                        metadata=item.metadata,
+                        revision=1,
+                    )
+                ],
+                due_timers=[],
+            )
+            store.insert_outbox(
+                "personal",
+                expected_digest,
+                "pre-existing digest",
+                "2026-12-16T09:59:00+00:00",
+            )
+
+            # First poll hits SILENT_DUPLICATE_DIGEST and advances processed_revision to 1.
+            r1 = kernel.wake_route("personal")
+            self.assertEqual(r1.decision, "SILENT_DUPLICATE_DIGEST")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 0)
+
+            # Next poll stays SILENT with zero additional triage calls (no loop).
+            r2 = kernel.wake_route("personal")
+            self.assertEqual(r2.decision, "SILENT")
+            self.assertEqual(len(flt.calls), 1)
+            self.assertEqual(len(dlv.deliveries), 0)
 
 
 if __name__ == "__main__":

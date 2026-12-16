@@ -171,6 +171,7 @@ class InboxItem:
     kind: str
     snapshot_hash: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    revision: int | None = None
 
 
 DEFAULT_QUIET_HOURS_START = "23:00"

@@ -354,6 +354,7 @@ class WaltzKernel:
                     enriched_meta = dict(item.metadata)
                     enriched_meta["remind_before_triggered"] = triggered_label
                     enriched_meta["minutes_until_start"] = minutes_remaining
+                    item_revision = self._store.get_item_revision(route_id, item_source, item_id)
                     changed_items.append(
                         InboxItem(
                             source=item.source,
@@ -361,6 +362,7 @@ class WaltzKernel:
                             kind=item.kind,
                             snapshot_hash=item.snapshot_hash,
                             metadata=enriched_meta,
+                            revision=item_revision,
                         )
                     )
                     item_statuses[(item_source, item_id)] = "remind_due"
@@ -638,6 +640,10 @@ class WaltzKernel:
 
             if self._store.has_outbox_digest(route_id, digest_hash):
                 finished_iso = format_utc_timestamp(self._now_utc())
+                if changed_items:
+                    self._store.mark_events_processed(route_id, changed_items)
+                if triggered_reminders:
+                    self._mark_triggered_reminders(route_id, triggered_reminders)
                 trace["delivery"]["digest_hash"] = digest_hash
                 self._store.record_run(
                     route_id,
@@ -808,13 +814,14 @@ class WaltzKernel:
     ) -> str:
         item_entries: list[list[str]] = []
         for item in changed_items:
+            entry = [item.source, item.item_id]
+            if item.revision is not None:
+                entry.append(str(item.revision))
+            entry.append(item.snapshot_hash)
             triggered = (item.metadata or {}).get("remind_before_triggered")
             if triggered:
-                item_entries.append(
-                    [item.source, item.item_id, item.snapshot_hash, f"remind:{triggered}"]
-                )
-            else:
-                item_entries.append([item.source, item.item_id, item.snapshot_hash])
+                entry.append(f"remind:{triggered}")
+            item_entries.append(entry)
         fields: dict[str, Any] = {
             "route_id": route_id,
             "items": sorted(item_entries),
