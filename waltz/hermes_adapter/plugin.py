@@ -262,6 +262,24 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "default 300)."
             ),
         },
+        "triage_model": {
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "description": (
+                "Optional model override for triage execution (applies to both light and full "
+                "triage modes; max 200 chars, must not start with '-'). Pass empty string or null "
+                "to inherit the default Hermes model."
+            ),
+        },
+        "triage_provider": {
+            "type": ["string", "null"],
+            "maxLength": 100,
+            "description": (
+                "Optional provider override for triage execution (applies to both light and full "
+                "triage modes; max 100 chars, must not start with '-'). Pass empty string or null "
+                "to inherit the default Hermes provider."
+            ),
+        },
         "triage_instructions": {
             "type": ["string", "null"],
             "description": (

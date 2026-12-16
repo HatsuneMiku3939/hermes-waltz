@@ -183,6 +183,8 @@ MIN_TRIAGE_TIMEOUT_SEC = 10
 MAX_TRIAGE_TIMEOUT_SEC = 1800
 MAX_INSTRUCTIONS_LEN = 10_000
 MAX_WORKSPACE_DIR_LEN = 1024
+MAX_TRIAGE_MODEL_LEN = 200
+MAX_TRIAGE_PROVIDER_LEN = 100
 MAX_AUTO_ACTIONS = 100
 MAX_AUTO_ACTION_TITLE_LEN = 120
 MAX_AUTO_ACTION_INSTRUCTION_LEN = 3000
@@ -219,6 +221,8 @@ def default_route_settings() -> dict[str, Any]:
         "triage_enabled": True,
         "triage_mode": DEFAULT_TRIAGE_MODE,
         "triage_timeout_sec": DEFAULT_TRIAGE_TIMEOUT_SEC,
+        "triage_model": "",
+        "triage_provider": "",
         "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
         "triage_rules": [],
         "auto_actions": [],
@@ -402,6 +406,18 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         else DEFAULT_TRIAGE_INSTRUCTIONS
     )
 
+    raw_triage_model = raw.get("triage_model")
+    triage_model = (
+        raw_triage_model.strip()[:MAX_TRIAGE_MODEL_LEN] if isinstance(raw_triage_model, str) else ""
+    )
+
+    raw_triage_provider = raw.get("triage_provider")
+    triage_provider = (
+        raw_triage_provider.strip()[:MAX_TRIAGE_PROVIDER_LEN]
+        if isinstance(raw_triage_provider, str)
+        else ""
+    )
+
     triage_rules = _normalize_triage_rules(raw.get("triage_rules"))
     auto_actions = _normalize_auto_actions(raw.get("auto_actions"))
 
@@ -417,6 +433,8 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "triage_enabled": triage_enabled,
         "triage_mode": triage_mode,
         "triage_timeout_sec": triage_timeout_sec,
+        "triage_model": triage_model,
+        "triage_provider": triage_provider,
         "triage_instructions": triage_instructions,
         "triage_rules": triage_rules,
         "auto_actions": auto_actions,

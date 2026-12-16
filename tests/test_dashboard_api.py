@@ -149,6 +149,8 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "triage_enabled": True,
                 "triage_mode": "light",
                 "triage_timeout_sec": 300,
+                "triage_model": "",
+                "triage_provider": "",
                 "triage_instructions": DEFAULT_TRIAGE_INSTRUCTIONS,
                 "triage_rules": [],
                 "auto_actions": [],
@@ -848,6 +850,58 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 ]
             },
             {"triage_rules": too_many},
+        ]
+        for payload in bad_payloads:
+            bad = self.client.put(
+                "/api/plugins/hermes-waltz/routes/personal",
+                json=payload,
+            )
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for {payload!r}")
+
+    def test_fastapi_triage_model_and_provider_persist_clear_and_validation(self) -> None:
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "triage_model": "  openai/gpt-4o-mini  ",
+                "triage_provider": "  openrouter  ",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        settings = resp.json()["route"]["settings"]
+        self.assertEqual(settings["triage_model"], "openai/gpt-4o-mini")
+        self.assertEqual(settings["triage_provider"], "openrouter")
+
+        overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
+        persisted = overview["routes"][0]["route"]["settings"]
+        self.assertEqual(persisted["triage_model"], "openai/gpt-4o-mini")
+        self.assertEqual(persisted["triage_provider"], "openrouter")
+
+        # Clear via empty string and null
+        cleared = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"triage_model": "", "triage_provider": None},
+        )
+        self.assertEqual(cleared.status_code, 200)
+        cleared_settings = cleared.json()["route"]["settings"]
+        self.assertEqual(cleared_settings["triage_model"], "")
+        self.assertEqual(cleared_settings["triage_provider"], "")
+
+        bad_payloads = [
+            {"triage_model": 123},
+            {"triage_model": True},
+            {"triage_model": ["gpt-4o"]},
+            {"triage_model": "m" * 201},
+            {"triage_model": "--yolo"},
+            {"triage_model": "-m"},
+            {"triage_model": "gpt-4o\n"},
+            {"triage_model": "gpt-4o\r\n--yolo"},
+            {"triage_model": "gpt-4o\x00"},
+            {"triage_provider": 456},
+            {"triage_provider": False},
+            {"triage_provider": "p" * 101},
+            {"triage_provider": "--provider"},
+            {"triage_provider": "openrouter\nbad"},
+            {"triage_provider": "openrouter\x00"},
         ]
         for payload in bad_payloads:
             bad = self.client.put(

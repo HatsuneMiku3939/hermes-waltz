@@ -3754,6 +3754,115 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(detail["trace"]["delivery"]["selected_event_count"], 1)
             self.assertEqual(detail["trace"]["delivery"]["unselected_event_count"], 1)
 
+    def test_triage_model_and_provider_forwarded_and_recorded_in_trace(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 13, 0, 0, tzinfo=UTC))
+        gmail_src = FakeSource("gmail", [])
+        dlv = FakeDelivery(accept=True)
+        filter_calls: list[dict[str, str]] = []
+        should_fail = {"value": False}
+
+        class ModelAwareFilter:
+            def triage(
+                self,
+                route_id: str,
+                items: list[InboxItem],
+                context_summary: str,
+                *,
+                triage_mode: str = "light",
+                workspace_dir: str = "",
+                triage_timeout_sec: int = 300,
+                model: str = "",
+                provider: str = "",
+            ) -> TriageDecision:
+                filter_calls.append(
+                    {
+                        "route_id": route_id,
+                        "triage_mode": triage_mode,
+                        "model": model,
+                        "provider": provider,
+                    }
+                )
+                if should_fail["value"]:
+                    raise RuntimeError("provider unavailable")
+                return TriageDecision(
+                    should_notify=False,
+                    urgency="low",
+                    reason="routine",
+                )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_src]},
+                filter_port=ModelAwareFilter(),
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "triage_enabled": True,
+                        "triage_mode": "light",
+                        "triage_model": "openai/gpt-4o-mini",
+                        "triage_provider": "openrouter",
+                    },
+                ),
+                seed=True,
+            )
+
+            gmail_src.items = [_make_item("gmail", "msg-1", "v1", "FYI")]
+            res = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res.decision, "TRIAGED_SILENT")
+            self.assertEqual(len(filter_calls), 1)
+            self.assertEqual(filter_calls[0]["model"], "openai/gpt-4o-mini")
+            self.assertEqual(filter_calls[0]["provider"], "openrouter")
+
+            run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            detail = store.get_run_detail("personal", run_id)
+            assert detail is not None
+            self.assertEqual(detail["trace"]["triage"]["model"], "openai/gpt-4o-mini")
+            self.assertEqual(detail["trace"]["triage"]["provider"], "openrouter")
+
+            # Error path also records configured model/provider in trace["triage"]
+            should_fail["value"] = True
+            gmail_src.items = [_make_item("gmail", "msg-2", "v1", "Another FYI")]
+            err_res = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(err_res.decision, "TRIAGE_ERROR")
+            err_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            err_detail = store.get_run_detail("personal", err_run_id)
+            assert err_detail is not None
+            self.assertEqual(err_detail["trace"]["triage"]["model"], "openai/gpt-4o-mini")
+            self.assertEqual(err_detail["trace"]["triage"]["provider"], "openrouter")
+
+            # Empty overrides record None in trace["triage"]
+            should_fail["value"] = False
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    settings={
+                        "triage_enabled": True,
+                        "triage_mode": "light",
+                        "triage_model": "",
+                        "triage_provider": "",
+                    },
+                ),
+                now_iso=clock.now_utc().isoformat(),
+            )
+            res_default = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_default.decision, "TRIAGED_SILENT")
+            self.assertEqual(filter_calls[-1]["model"], "")
+            self.assertEqual(filter_calls[-1]["provider"], "")
+            def_run_id = store.route_status("personal")["recent_runs"][0]["id"]
+            def_detail = store.get_run_detail("personal", def_run_id)
+            assert def_detail is not None
+            self.assertIsNone(def_detail["trace"]["triage"]["model"])
+            self.assertIsNone(def_detail["trace"]["triage"]["provider"])
+
 
 if __name__ == "__main__":
     unittest.main()

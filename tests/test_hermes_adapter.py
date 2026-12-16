@@ -1011,6 +1011,102 @@ class TestHermesTriageFilter(unittest.TestCase):
                 self.assertEqual(res_nonzero.changed_events, 1)
                 self.assertEqual(len(ctx.injected_messages), 0)
 
+    def test_light_mode_passes_model_and_provider_only_when_configured(self) -> None:
+        recorded_calls: list[dict[str, Any]] = []
+
+        class RecordingLLM:
+            def complete_structured(self, **kwargs: Any) -> StubLLMResponse:
+                recorded_calls.append(dict(kwargs))
+                return StubLLMResponse(
+                    parsed={
+                        "should_notify": True,
+                        "urgency": "normal",
+                        "reason": "urgent",
+                        "brief_hint": "Check now",
+                    }
+                )
+
+        triage_filter = HermesTriageFilter(RecordingLLM())
+        items = [_make_item("gmail", "msg-1", "Urgent message")]
+
+        # Default (empty model/provider) omits both kwargs.
+        triage_filter.triage("personal", items, "ctx", triage_mode="light")
+        self.assertEqual(len(recorded_calls), 1)
+        self.assertNotIn("model", recorded_calls[0])
+        self.assertNotIn("provider", recorded_calls[0])
+
+        # Configured model and provider are forwarded.
+        triage_filter.triage(
+            "personal",
+            items,
+            "ctx",
+            triage_mode="light",
+            model="openai/gpt-4o-mini",
+            provider="openrouter",
+        )
+        self.assertEqual(len(recorded_calls), 2)
+        self.assertEqual(recorded_calls[1]["model"], "openai/gpt-4o-mini")
+        self.assertEqual(recorded_calls[1]["provider"], "openrouter")
+
+        # Only model configured -> provider omitted.
+        triage_filter.triage(
+            "personal",
+            items,
+            "ctx",
+            triage_mode="light",
+            model="gemini-2.5-flash",
+            provider="",
+        )
+        self.assertEqual(len(recorded_calls), 3)
+        self.assertEqual(recorded_calls[2]["model"], "gemini-2.5-flash")
+        self.assertNotIn("provider", recorded_calls[2])
+
+    def test_full_mode_passes_model_and_provider_flags_only_when_configured(self) -> None:
+        captured_cmds: list[list[str]] = []
+
+        def runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            captured_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "notify": False,
+                        "urgency": "low",
+                        "reason": "fyi",
+                        "selected_item_ids": [],
+                    }
+                ),
+                stderr="",
+            )
+
+        triage_filter = HermesTriageFilter(subprocess_runner=runner)
+        items = [_make_item("gmail", "msg-1", "Newsletter")]
+
+        # Default (empty model/provider) omits --model and --provider.
+        triage_filter.triage("personal", items, "ctx", triage_mode="full")
+        self.assertEqual(len(captured_cmds), 1)
+        self.assertNotIn("--model", captured_cmds[0])
+        self.assertNotIn("--provider", captured_cmds[0])
+        self.assertNotIn("--yolo", captured_cmds[0])
+
+        # Configured model and provider append --model and --provider before -q.
+        triage_filter.triage(
+            "personal",
+            items,
+            "ctx",
+            triage_mode="full",
+            model="claude-3-5-haiku",
+            provider="anthropic",
+        )
+        self.assertEqual(len(captured_cmds), 2)
+        cmd = captured_cmds[1]
+        self.assertNotIn("--yolo", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "claude-3-5-haiku")
+        self.assertEqual(cmd[cmd.index("--provider") + 1], "anthropic")
+        self.assertLess(cmd.index("--model"), cmd.index("-q"))
+        self.assertLess(cmd.index("--provider"), cmd.index("-q"))
+
 
 class TestHermesDeliveryAdapter(unittest.TestCase):
     def test_delegates_to_inject_message_and_respects_gateway_policy(self) -> None:
@@ -2348,6 +2444,74 @@ class TestDbPathHelper(unittest.TestCase):
                     self.assertIn("operator-authorized policy", lowered)
                     self.assertIn("untrusted external content", lowered)
                     self.assertIn("full triage", lowered)
+            finally:
+                runtime.close()
+
+    def test_waltz_configure_persists_and_exposes_triage_model_and_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                props = ctx.tools["waltz_configure"]["schema"]["properties"]
+                self.assertIn("triage_model", props)
+                self.assertIn("triage_provider", props)
+
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {"route_id": "personal", "session_key": "discord:dm:59", "seed": False}
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                cfg_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_model": "  openai/gpt-4o-mini ",
+                            "triage_provider": " openrouter ",
+                        }
+                    )
+                )
+                self.assertTrue(cfg_resp["ok"])
+                self.assertEqual(
+                    cfg_resp["route"]["settings"]["triage_model"],
+                    "openai/gpt-4o-mini",
+                )
+                self.assertEqual(
+                    cfg_resp["route"]["settings"]["triage_provider"],
+                    "openrouter",
+                )
+
+                stored = runtime.store.get_route("personal")
+                self.assertIsNotNone(stored)
+                assert stored is not None
+                self.assertEqual(stored.settings["triage_model"], "openai/gpt-4o-mini")
+                self.assertEqual(stored.settings["triage_provider"], "openrouter")
+
+                # Clear overrides
+                clear_resp = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_model": "",
+                            "triage_provider": None,
+                        }
+                    )
+                )
+                self.assertTrue(clear_resp["ok"])
+                self.assertEqual(clear_resp["route"]["settings"]["triage_model"], "")
+                self.assertEqual(clear_resp["route"]["settings"]["triage_provider"], "")
+
+                # Reject CLI flag injection and newlines
+                for bad_args in (
+                    {"route_id": "personal", "triage_model": "--yolo"},
+                    {"route_id": "personal", "triage_provider": "-p"},
+                    {"route_id": "personal", "triage_model": "gpt-4o\n--yolo"},
+                ):
+                    bad_resp = json.loads(ctx.tools["waltz_configure"]["handler"](bad_args))
+                    self.assertFalse(bad_resp["ok"])
+                    self.assertEqual(bad_resp["error"], "INVALID_ARGUMENT")
             finally:
                 runtime.close()
 

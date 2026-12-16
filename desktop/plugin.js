@@ -25,6 +25,8 @@ const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
 const MAX_INSTRUCTIONS = 10000
 const MAX_WORKSPACE_DIR = 1024
+const MAX_TRIAGE_MODEL = 200
+const MAX_TRIAGE_PROVIDER = 100
 const MAX_AUTO_ACTIONS = 100
 const MAX_AUTO_ACTION_TITLE = 120
 const MAX_AUTO_ACTION_INSTRUCTION = 3000
@@ -1229,6 +1231,8 @@ function initialDraft(route) {
       Number.isInteger(settings.triage_timeout_sec)
         ? String(settings.triage_timeout_sec)
         : String(DEFAULT_TRIAGE_TIMEOUT_SEC),
+    triageModel: typeof settings.triage_model === 'string' ? settings.triage_model : '',
+    triageProvider: typeof settings.triage_provider === 'string' ? settings.triage_provider : '',
     workspaceDir: typeof settings.workspace_dir === 'string' ? settings.workspace_dir : '',
     triageInstructions:
       typeof settings.triage_instructions === 'string'
@@ -1414,6 +1418,28 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                         children: [
                           jsx('span', { className: 'hw-meta-label', children: 'Mode: ' }),
                           jsx(Badge, { variant: 'outline', children: String(triage.mode) }),
+                        ],
+                      })
+                    : null,
+                  triage.model
+                    ? jsxs('span', {
+                        children: [
+                          jsx('span', { className: 'hw-meta-label', children: 'Model: ' }),
+                          jsx('code', {
+                            className: 'hw-mono hw-code-pill',
+                            children: String(triage.model),
+                          }),
+                        ],
+                      })
+                    : null,
+                  triage.provider
+                    ? jsxs('span', {
+                        children: [
+                          jsx('span', { className: 'hw-meta-label', children: 'Provider: ' }),
+                          jsx('code', {
+                            className: 'hw-mono hw-code-pill',
+                            children: String(triage.provider),
+                          }),
                         ],
                       })
                     : null,
@@ -2384,6 +2410,38 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       return
     }
 
+    const trimmedTriageModel = String(draft.triageModel ?? '').trim()
+    if (trimmedTriageModel.length > MAX_TRIAGE_MODEL) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Triage model must be at most ${MAX_TRIAGE_MODEL} characters.`,
+      })
+      return
+    }
+    if (trimmedTriageModel.startsWith('-')) {
+      setSaveFeedback({
+        kind: 'error',
+        text: 'Triage model must not start with "-".',
+      })
+      return
+    }
+
+    const trimmedTriageProvider = String(draft.triageProvider ?? '').trim()
+    if (trimmedTriageProvider.length > MAX_TRIAGE_PROVIDER) {
+      setSaveFeedback({
+        kind: 'error',
+        text: `Triage provider must be at most ${MAX_TRIAGE_PROVIDER} characters.`,
+      })
+      return
+    }
+    if (trimmedTriageProvider.startsWith('-')) {
+      setSaveFeedback({
+        kind: 'error',
+        text: 'Triage provider must not start with "-".',
+      })
+      return
+    }
+
     const body = {
       sources: draft.sources,
       poll_interval_sec: parsedPoll,
@@ -2401,6 +2459,8 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
       triage_enabled: draft.triageEnabled,
       triage_mode: draft.triageMode,
       triage_timeout_sec: parsedTriageTimeout,
+      triage_model: trimmedTriageModel,
+      triage_provider: trimmedTriageProvider,
       workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
       triage_rules: validatedTriageRules,
@@ -2539,10 +2599,17 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
     activeTriageRulesCount > 0
       ? ` · ${activeTriageRulesCount} ${activeTriageRulesCount === 1 ? 'rule' : 'rules'}`
       : ''
+  const summaryTriageOverride = [
+    String(draft.triageProvider || '').trim(),
+    String(draft.triageModel || '').trim(),
+  ]
+    .filter(Boolean)
+    .join('/')
+  const triageOverrideSuffix = summaryTriageOverride ? ` · ${summaryTriageOverride}` : ''
   const triageSummary = draft.triageEnabled
     ? `ON · ${draft.triageMode || 'light'} · ${
         String(draft.triageTimeoutSec || '').trim() || DEFAULT_TRIAGE_TIMEOUT_SEC
-      }s${triageRulesSuffix}`
+      }s${triageOverrideSuffix}${triageRulesSuffix}`
     : 'OFF'
 
   const totalAutoActions = draft.autoActions.length
@@ -3065,6 +3132,57 @@ function RouteCard({ ctx, entry, availableSources, onRefresh, refreshNonce }) {
                       jsx('span', {
                         className: 'hw-hint',
                         children: `Maximum time allowed for triage execution (${MIN_TRIAGE_TIMEOUT_SEC}-${MAX_TRIAGE_TIMEOUT_SEC}s, default ${DEFAULT_TRIAGE_TIMEOUT_SEC}s).`,
+                      }),
+                    ],
+                  }),
+                  jsxs('div', {
+                    className: 'hw-field-grid-2',
+                    children: [
+                      jsxs('label', {
+                        className: 'hw-field',
+                        children: [
+                          jsx('span', {
+                            className: 'hw-label',
+                            children: 'Triage Model',
+                          }),
+                          jsx(Input, {
+                            type: 'text',
+                            maxLength: MAX_TRIAGE_MODEL,
+                            placeholder: 'Default (inherit Hermes)',
+                            value: draft.triageModel,
+                            disabled: !draft.triageEnabled,
+                            onChange: (e) => updateDraft({ triageModel: e.target.value }),
+                            'aria-label': `Triage model for ${routeId}`,
+                          }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children:
+                              'Optional model override for light and full triage (leave blank to inherit Hermes default).',
+                          }),
+                        ],
+                      }),
+                      jsxs('label', {
+                        className: 'hw-field',
+                        children: [
+                          jsx('span', {
+                            className: 'hw-label',
+                            children: 'Triage Provider',
+                          }),
+                          jsx(Input, {
+                            type: 'text',
+                            maxLength: MAX_TRIAGE_PROVIDER,
+                            placeholder: 'Default (inherit Hermes)',
+                            value: draft.triageProvider,
+                            disabled: !draft.triageEnabled,
+                            onChange: (e) => updateDraft({ triageProvider: e.target.value }),
+                            'aria-label': `Triage provider for ${routeId}`,
+                          }),
+                          jsx('span', {
+                            className: 'hw-hint',
+                            children:
+                              'Optional provider override for light and full triage (leave blank to inherit Hermes default).',
+                          }),
+                        ],
                       }),
                     ],
                   }),
