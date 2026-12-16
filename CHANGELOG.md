@@ -2,6 +2,13 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.10.0] — 2026-12-16
+
+### Added
+- **Durable SQLite Outbox & Delivery Recovery (`#40`):** Persist `pending` outbox entries with structured wake inputs before calling `deliver()`, retry failed deliveries independently of source polling with bounded exponential backoff and TTL expiry, drain via `trigger="outbox_retry"`, and re-synthesize payloads against current `RouteConfig.settings` so disabled/revoked Auto Actions are never re-injected. Expose `pending_outbox_count` in `route_status()`.
+- **Monotonic Event Revisions (`#41`):** Track `revision`, `processed_revision`, and `notified_revision` on `inbox_events` with idempotent legacy backfill and revision-aware digest hashing so `A -> B -> A` state reverts deliver cleanly without entering an infinite triage loop.
+- **Unique Rule ID Validation & Traceability (`#42`):** Reject duplicate `id` values in `auto_actions` and `triage_rules`, add deterministic `compute_rule_content_hash()`, and record each injected Auto Action's `id` and content hash in wake payloads and `trace["delivery"]["injected_auto_actions"]`.
+
 ## [0.9.0] — 2026-12-15
 
 ### Added
