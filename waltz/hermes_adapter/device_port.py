@@ -90,6 +90,7 @@ class HermesDeviceAdapter:
         # secret scope so get_secret does not fail closed.
         try:
             from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
+            from hermes_cli.profile_env import is_process_home
             from hermes_constants import (
                 get_hermes_home,
                 reset_hermes_home_override,
@@ -107,7 +108,10 @@ class HermesDeviceAdapter:
                 )
             home = Path(self._owner_home if self._owner_home is not None else get_hermes_home())
             if not is_multiplex_active():
-                stack.enter_context(launch_body())
+                # launch_body resolves the process home, not the context override; entering it
+                # for a foreign owner would leak launch secrets if multiplexing flips mid-dispatch.
+                if self._owner_home is None or is_process_home(self._owner_home):
+                    stack.enter_context(launch_body())
             else:
                 stack.callback(
                     reset_secret_scope,

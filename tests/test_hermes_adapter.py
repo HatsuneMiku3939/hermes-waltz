@@ -446,6 +446,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
 
         agent_mod = types.ModuleType("agent")
         secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
         hermes_constants = types.ModuleType("hermes_constants")
         tui_gateway = types.ModuleType("tui_gateway")
         policy = types.ModuleType("tui_gateway.launch_profile_policy")
@@ -466,6 +468,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         secret_scope.set_secret_scope = lambda scope, *, profile_home: "tok"
         secret_scope.reset_secret_scope = lambda token: None
         agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = lambda home: True
+        hermes_cli.profile_env = profile_env
         hermes_constants.get_hermes_home = lambda: home_state["override"] or "/hermes/home"
         hermes_constants.set_hermes_home_override = set_hermes_home_override
         hermes_constants.reset_hermes_home_override = reset_hermes_home_override
@@ -475,6 +479,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         fakes = {
             "agent": agent_mod,
             "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
             "hermes_constants": hermes_constants,
             "tui_gateway": tui_gateway,
             "tui_gateway.launch_profile_policy": policy,
@@ -542,6 +548,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             observed_env: list[str | None] = []
             agent_mod = types.ModuleType("agent")
             secret_scope = types.ModuleType("agent.secret_scope")
+            hermes_cli = types.ModuleType("hermes_cli")
+            profile_env = types.ModuleType("hermes_cli.profile_env")
             hermes_constants = types.ModuleType("hermes_constants")
             tui_gateway = types.ModuleType("tui_gateway")
             policy = types.ModuleType("tui_gateway.launch_profile_policy")
@@ -572,6 +580,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             secret_scope.set_secret_scope = set_secret_scope
             secret_scope.reset_secret_scope = reset_secret_scope
             agent_mod.secret_scope = secret_scope
+            profile_env.is_process_home = lambda home: True
+            hermes_cli.profile_env = profile_env
             hermes_constants.get_hermes_home = lambda: "/hermes/home"
             hermes_constants.set_hermes_home_override = set_hermes_home_override
             hermes_constants.reset_hermes_home_override = reset_hermes_home_override
@@ -581,6 +591,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             fakes = {
                 "agent": agent_mod,
                 "agent.secret_scope": secret_scope,
+                "hermes_cli": hermes_cli,
+                "hermes_cli.profile_env": profile_env,
                 "hermes_constants": hermes_constants,
                 "tui_gateway": tui_gateway,
                 "tui_gateway.launch_profile_policy": policy,
@@ -678,6 +690,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         events: list[str] = []
         agent_mod = types.ModuleType("agent")
         secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
         hermes_constants = types.ModuleType("hermes_constants")
         tui_gateway = types.ModuleType("tui_gateway")
         policy = types.ModuleType("tui_gateway.launch_profile_policy")
@@ -694,6 +708,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         secret_scope.set_secret_scope = set_secret_scope
         secret_scope.reset_secret_scope = lambda token: None
         agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = lambda home: True
+        hermes_cli.profile_env = profile_env
         hermes_constants.get_hermes_home = lambda: "/hermes/home"
 
         def set_hermes_home_override(path: str) -> str:
@@ -711,6 +727,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         fakes = {
             "agent": agent_mod,
             "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
             "hermes_constants": hermes_constants,
             "tui_gateway": tui_gateway,
             "tui_gateway.launch_profile_policy": policy,
@@ -730,6 +748,94 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         self.assertEqual(res["status"], "failed")
         self.assertIn("RuntimeError: scope boom", res["error"])
         self.assertEqual(events, ["set_home:/owner/home", "reset_home:home-tok"])
+
+    def test_foreign_owner_home_skips_launch_body_when_not_multiplexed(self) -> None:
+        import contextlib
+
+        events: list[str] = []
+        state: dict[str, str | None] = {"override": None}
+        process_home_checks: list[Path] = []
+        agent_mod = types.ModuleType("agent")
+        secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
+        hermes_constants = types.ModuleType("hermes_constants")
+        tui_gateway = types.ModuleType("tui_gateway")
+        policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+        def is_process_home(home: Path) -> bool:
+            process_home_checks.append(home)
+            return home == Path("/process/home")
+
+        def set_hermes_home_override(path: str) -> str:
+            events.append(f"set_home:{path}")
+            state["override"] = path
+            return "home-tok"
+
+        def reset_hermes_home_override(token: str) -> None:
+            events.append(f"reset_home:{token}")
+            state["override"] = None
+
+        @contextlib.contextmanager
+        def launch_body():
+            events.append("enter")
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+        secret_scope.is_multiplex_active = lambda: False
+        secret_scope.set_secret_scope = lambda scope, *, profile_home: "tok"
+        secret_scope.reset_secret_scope = lambda token: None
+        agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = is_process_home
+        hermes_cli.profile_env = profile_env
+        hermes_constants.get_hermes_home = lambda: state["override"] or "/process/home"
+        hermes_constants.set_hermes_home_override = set_hermes_home_override
+        hermes_constants.reset_hermes_home_override = reset_hermes_home_override
+        policy.launch_body = launch_body
+        policy.owner_secret_scope = lambda home: f"owner:{home}"
+        tui_gateway.launch_profile_policy = policy
+        fakes = {
+            "agent": agent_mod,
+            "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
+            "hermes_constants": hermes_constants,
+            "tui_gateway": tui_gateway,
+            "tui_gateway.launch_profile_policy": policy,
+        }
+
+        observed: list[tuple[str | None, str | None]] = []
+
+        def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+            del name, args, call_id
+            events.append("dispatch")
+            observed.append((state["override"], os.environ.get("HERMES_HOME")))
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        owner_home = Path("/foreign/home")
+        prior_home = "/tmp/prior-hermes-home"
+        with (
+            mock.patch.dict(sys.modules, fakes),
+            mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False),
+        ):
+            adapter = HermesDeviceAdapter(owner_home=owner_home, dispatch_fn=dispatch)
+            res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+            after_env = os.environ.get("HERMES_HOME")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(
+            events,
+            [
+                "set_home:/foreign/home",
+                "dispatch",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(observed, [("/foreign/home", prior_home)])
+        self.assertEqual(after_env, prior_home)
+        self.assertEqual(process_home_checks, [owner_home])
+        self.assertIsNone(state["override"])
 
     def test_import_error_falls_back_to_bare_dispatch(self) -> None:
         fakes = {
