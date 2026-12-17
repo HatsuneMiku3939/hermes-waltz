@@ -7,16 +7,19 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
+    DEFAULT_MAX_REFETCH_PER_POLL,
     OUTBOX_DEFAULT_TTL_SEC,
     OUTBOX_INITIAL_BACKOFF_SEC,
     OUTBOX_MAX_ATTEMPTS,
     OUTBOX_MAX_BACKOFF_SEC,
     InboxItem,
+    RefetchResult,
     RouteConfig,
     TriageDecision,
     compute_rule_content_hash,
@@ -48,6 +51,8 @@ class FakeSource:
         exc: Exception | None = None,
         lookahead_hours: int | None = None,
         truncated: bool = False,
+        track_vanished: bool = False,
+        max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
     ) -> None:
         self.name = name
         self.items: list[InboxItem] = list(items or [])
@@ -55,6 +60,8 @@ class FakeSource:
         self.exc = exc
         self.lookahead_hours = lookahead_hours
         self.last_poll_truncated = truncated
+        self.track_vanished = track_vanished
+        self.max_refetch_per_poll = max_refetch_per_poll
         self.poll_count = 0
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
@@ -62,6 +69,34 @@ class FakeSource:
         if self.exc is not None:
             raise self.exc
         return list(self.items), self.error
+
+
+class FakeRefetchSource(FakeSource):
+    def __init__(
+        self,
+        name: str,
+        items: list[InboxItem] | None = None,
+        *,
+        refetch_fn: Callable[[list[str]], RefetchResult],
+        lookahead_hours: int | None = None,
+        truncated: bool = False,
+        track_vanished: bool = True,
+        max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
+    ) -> None:
+        super().__init__(
+            name,
+            items,
+            lookahead_hours=lookahead_hours,
+            truncated=truncated,
+            track_vanished=track_vanished,
+            max_refetch_per_poll=max_refetch_per_poll,
+        )
+        self._refetch_fn = refetch_fn
+        self.refetch_calls: list[list[str]] = []
+
+    def refetch_items(self, item_ids: list[str]) -> RefetchResult:
+        self.refetch_calls.append(list(item_ids))
+        return self._refetch_fn(item_ids)
 
 
 class FakeFilter:
@@ -2387,7 +2422,7 @@ class TestWaltzKernel(unittest.TestCase):
                 "end": "2026-12-16T15:00:00Z",
             },
         )
-        cal = FakeSource("googlecalendar", [evt], lookahead_hours=24)
+        cal = FakeSource("googlecalendar", [evt], lookahead_hours=24, track_vanished=True)
         flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="cancelled"))
         dlv = FakeDelivery(accept=True)
 
@@ -2413,7 +2448,7 @@ class TestWaltzKernel(unittest.TestCase):
             clock.advance(minutes=10)
             self.assertEqual(kernel.wake_route("personal").decision, "SILENT")
 
-            # Event disappears from Google Calendar while still in future window -> removed change!
+            # Event disappears from Google Calendar while still in future window -> vanished change!
             clock.advance(minutes=10)
             cal.items = []
             r_removed = kernel.wake_route("personal")
@@ -2422,15 +2457,15 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(len(flt.calls), 1)
             removed_item = flt.calls[0][1][0]
             self.assertEqual(removed_item.item_id, "evt-future-1")
-            self.assertEqual(removed_item.metadata["status"], "removed")
+            self.assertEqual(removed_item.metadata["status"], "vanished")
             self.assertEqual(
-                removed_item.metadata["removed_at"],
+                removed_item.metadata["vanished_at"],
                 format_utc_timestamp(clock.now_utc()),
             )
             removed_payload = self._assert_compact_trigger_and_render_payload(
                 kernel, dlv.deliveries[0], expected_retry=False
             )
-            self.assertIn('"status": "removed"', removed_payload)
+            self.assertIn('"status": "vanished"', removed_payload)
 
             # Subsequent poll with event still absent -> SILENT (not emitted twice).
             clock.advance(minutes=10)
@@ -2968,8 +3003,12 @@ class TestWaltzKernel(unittest.TestCase):
                 "start": "2026-12-16T12:00:00Z",
             },
         )
-        cal_src = FakeSource("googlecalendar", [active_evt, cancelled_evt, vanished_evt])
-        cal_src.lookahead_hours = 24  # type: ignore[attr-defined]
+        cal_src = FakeSource(
+            "googlecalendar",
+            [active_evt, cancelled_evt, vanished_evt],
+            lookahead_hours=24,
+            track_vanished=True,
+        )
         dlv = FakeDelivery(accept=True)
 
         with WaltzStore(":memory:") as store:
@@ -4254,6 +4293,399 @@ class TestWaltzKernel(unittest.TestCase):
                 "(outbox retry of prior snapshot, not newly polled)",
                 rendered["payload"],
             )
+
+    def test_vanished_gmail_zero_loop_three_poll_lifecycle(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
+        unread_email = InboxItem(
+            source="gmail",
+            item_id="msg-1",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash(
+                {
+                    "id": "msg-1",
+                    "threadId": "th-1",
+                    "labels": ["INBOX", "UNREAD"],
+                    "timestamp": "t1",
+                }
+            ),
+            metadata={
+                "unread": True,
+                "labels": ["INBOX", "UNREAD"],
+                "subject": "Urgent Contract",
+                "sender": "legal@example.com",
+                "timestamp": "2026-12-17T08:50:00Z",
+            },
+        )
+        read_email = InboxItem(
+            source="gmail",
+            item_id="msg-1",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash(
+                {"id": "msg-1", "threadId": "th-1", "labels": ["INBOX"], "timestamp": "t1"}
+            ),
+            metadata={
+                "unread": False,
+                "labels": ["INBOX"],
+                "subject": "Urgent Contract",
+                "sender": "legal@example.com",
+                "timestamp": "2026-12-17T08:50:00Z",
+            },
+        )
+        gmail = FakeRefetchSource(
+            "gmail",
+            [unread_email],
+            refetch_fn=lambda ids: RefetchResult(items=[read_email] if "msg-1" in ids else []),
+            track_vanished=True,
+        )
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="marked read"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            # Poll 1 (seed): sees unread email -> in_latest_poll = 1.
+            self.assertEqual(
+                kernel.bind_route(
+                    RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                    seed=True,
+                ).decision,
+                "SEEDED",
+            )
+
+            # Poll 2: unread email omitted -> refetched as read (unread: False) -> surfaced once.
+            clock.advance(minutes=10)
+            gmail.items = []
+            r2 = kernel.wake_route("personal")
+            self.assertEqual(r2.decision, "DELIVERED")
+            self.assertEqual(r2.changed_events, 1)
+            self.assertEqual(gmail.refetch_calls, [["msg-1"]])
+            self.assertEqual(len(flt.calls), 1)
+            self.assertFalse(flt.calls[0][1][0].metadata["unread"])
+
+            # Poll 3: still omitted -> SILENT with ZERO additional refetch calls (no loop!).
+            clock.advance(minutes=10)
+            r3 = kernel.wake_route("personal")
+            self.assertEqual(r3.decision, "SILENT")
+            self.assertEqual(gmail.refetch_calls, [["msg-1"]])
+            self.assertEqual(len(flt.calls), 1)
+
+    def test_vanished_calendar_distinguishes_cancelled_deleted_rescheduled_and_elapsed(
+        self,
+    ) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
+        evt_cancel = InboxItem(
+            source="googlecalendar",
+            item_id="evt-cancel",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-cancel", "status": "confirmed"}),
+            metadata={
+                "summary": "Cancel Me",
+                "status": "confirmed",
+                "start": "2026-12-17T14:00:00Z",
+            },
+        )
+        evt_del = InboxItem(
+            source="googlecalendar",
+            item_id="evt-del",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-del", "status": "confirmed"}),
+            metadata={
+                "summary": "Delete Me",
+                "status": "confirmed",
+                "start": "2026-12-17T15:00:00Z",
+            },
+        )
+        evt_move = InboxItem(
+            source="googlecalendar",
+            item_id="evt-move",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash(
+                {"id": "evt-move", "start": "2026-12-17T16:00:00Z"}
+            ),
+            metadata={"summary": "Move Me", "status": "confirmed", "start": "2026-12-17T16:00:00Z"},
+        )
+        evt_past = InboxItem(
+            source="googlecalendar",
+            item_id="evt-past",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-past", "status": "confirmed"}),
+            metadata={
+                "summary": "Past Event",
+                "status": "confirmed",
+                "start": "2026-12-17T09:15:00Z",
+            },
+        )
+
+        def _refetch(ids: list[str]) -> RefetchResult:
+            items: list[InboxItem] = []
+            deleted: list[str] = []
+            for item_id in ids:
+                if item_id == "evt-cancel":
+                    items.append(
+                        InboxItem(
+                            source="googlecalendar",
+                            item_id="evt-cancel",
+                            kind="calendar_event",
+                            snapshot_hash=compute_snapshot_hash(
+                                {"id": "evt-cancel", "status": "cancelled"}
+                            ),
+                            metadata={
+                                "summary": "Cancel Me",
+                                "status": "cancelled",
+                                "start": "2026-12-17T14:00:00Z",
+                            },
+                        )
+                    )
+                elif item_id == "evt-move":
+                    items.append(
+                        InboxItem(
+                            source="googlecalendar",
+                            item_id="evt-move",
+                            kind="calendar_event",
+                            snapshot_hash=compute_snapshot_hash(
+                                {"id": "evt-move", "start": "2026-12-22T16:00:00Z"}
+                            ),
+                            metadata={
+                                "summary": "Move Me",
+                                "status": "confirmed",
+                                "start": "2026-12-22T16:00:00Z",
+                            },
+                        )
+                    )
+                elif item_id == "evt-del":
+                    deleted.append(item_id)
+            return RefetchResult(items=items, deleted_ids=deleted)
+
+        cal = FakeRefetchSource(
+            "googlecalendar",
+            [evt_cancel, evt_del, evt_move, evt_past],
+            refetch_fn=_refetch,
+            lookahead_hours=24,
+            track_vanished=True,
+        )
+        flt = FakeFilter(
+            TriageDecision(should_notify=True, urgency="high", reason="schedule changed")
+        )
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal", session_key="discord:1", sources=("googlecalendar",)
+                ),
+                seed=True,
+            )
+
+            # Advance past evt_past (09:15 -> 09:30) and drop all 4 events from poll.
+            clock.advance(minutes=30)
+            cal.items = []
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(res.changed_events, 3)
+            # evt-past must NOT be refetched.
+            self.assertEqual(sorted(cal.refetch_calls[0]), ["evt-cancel", "evt-del", "evt-move"])
+
+            by_id = {item.item_id: item for item in flt.calls[0][1]}
+            self.assertEqual(by_id["evt-cancel"].metadata["status"], "cancelled")
+            self.assertEqual(by_id["evt-del"].metadata["status"], "deleted")
+            self.assertIn("deleted_at", by_id["evt-del"].metadata)
+            self.assertEqual(by_id["evt-move"].metadata["start"], "2026-12-22T16:00:00Z")
+            self.assertNotIn("evt-past", by_id)
+
+            # Next poll stays SILENT with zero refetch calls.
+            clock.advance(minutes=10)
+            self.assertEqual(kernel.wake_route("personal").decision, "SILENT")
+            self.assertEqual(len(cal.refetch_calls), 1)
+
+    def test_vanished_burst_cap_overflow_skips_refetch_and_synthesizes_vanished(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
+        emails = [
+            InboxItem(
+                source="gmail",
+                item_id=f"m-{i}",
+                kind="email_message",
+                snapshot_hash=compute_snapshot_hash({"id": f"m-{i}", "unread": True}),
+                metadata={"subject": f"Bulk {i}", "unread": True},
+            )
+            for i in range(4)
+        ]
+        gmail = FakeRefetchSource(
+            "gmail",
+            emails,
+            refetch_fn=lambda ids: RefetchResult(),
+            track_vanished=True,
+            max_refetch_per_poll=3,
+        )
+        flt = FakeFilter(
+            TriageDecision(should_notify=True, urgency="normal", reason="bulk vanished")
+        )
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            clock.advance(minutes=10)
+            gmail.items = []
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(res.changed_events, 4)
+            # Zero refetch API calls issued when burst exceeds cap.
+            self.assertEqual(gmail.refetch_calls, [])
+            for item in flt.calls[0][1]:
+                self.assertEqual(item.metadata["status"], "vanished")
+                self.assertIn("vanished_at", item.metadata)
+
+            runs, _ = store.list_runs("personal", limit=1)
+            detail = store.get_run_detail("personal", runs[0]["id"])
+            assert detail is not None
+            self.assertTrue(detail["trace"]["vanished_refetch"]["gmail"]["vanished_refetch_capped"])
+
+    def test_vanished_transient_error_falls_back_once_with_warning_and_no_loop(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
+        email = InboxItem(
+            source="gmail",
+            item_id="m-transient",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash({"id": "m-transient", "unread": True}),
+            metadata={"subject": "Flaky", "unread": True},
+        )
+        gmail = FakeRefetchSource(
+            "gmail",
+            [email],
+            refetch_fn=lambda ids: RefetchResult(
+                failed_ids=list(ids), error="RATE_LIMITED: 429 Too Many Requests"
+            ),
+            track_vanished=True,
+        )
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="vanished"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            clock.advance(minutes=10)
+            gmail.items = []
+            res = kernel.wake_route("personal")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(len(gmail.refetch_calls), 1)
+            self.assertEqual(len(res.source_errors), 1)
+            self.assertIn("429", res.source_errors[0].error)
+            vanished = flt.calls[0][1][0]
+            self.assertEqual(vanished.metadata["status"], "vanished")
+            self.assertIn("429", vanished.metadata["refetch_error"])
+
+            # Next poll does NOT retry or loop.
+            clock.advance(minutes=10)
+            r_next = kernel.wake_route("personal")
+            self.assertEqual(r_next.decision, "SILENT")
+            self.assertEqual(len(gmail.refetch_calls), 1)
+
+    def test_vanished_disabled_and_truncated_poll_guards(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
+        email = InboxItem(
+            source="gmail",
+            item_id="m-off",
+            kind="email_message",
+            snapshot_hash=compute_snapshot_hash({"id": "m-off"}),
+            metadata={"subject": "Ignore vanished"},
+        )
+        custom = InboxItem(
+            source="linear-issues",
+            item_id="iss-1",
+            kind="connector_item",
+            snapshot_hash=compute_snapshot_hash({"id": "iss-1"}),
+            metadata={"title": "Issue 1"},
+        )
+        cal_evt = InboxItem(
+            source="googlecalendar",
+            item_id="evt-trunc",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-trunc"}),
+            metadata={"summary": "Keep Me", "start": "2026-12-17T15:00:00Z"},
+        )
+        gmail_off = FakeRefetchSource(
+            "gmail", [email], refetch_fn=lambda ids: RefetchResult(), track_vanished=False
+        )
+        custom_src = FakeSource("linear-issues", [custom])
+        cal = FakeRefetchSource(
+            "googlecalendar",
+            [cal_evt],
+            refetch_fn=lambda ids: RefetchResult(deleted_ids=list(ids)),
+            lookahead_hours=24,
+            track_vanished=True,
+        )
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="change"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [gmail_off, custom_src, cal]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                ),
+                seed=True,
+            )
+
+            # Drop items from gmail (track_vanished=False), custom (unsupported),
+            # and calendar (truncated=True) -> ALL must stay SILENT with zero refetch calls.
+            clock.advance(minutes=10)
+            gmail_off.items = []
+            custom_src.items = []
+            cal.items = []
+            cal.last_poll_truncated = True
+            r_trunc = kernel.wake_route("personal")
+            self.assertEqual(r_trunc.decision, "SILENT")
+            self.assertEqual(gmail_off.refetch_calls, [])
+            self.assertEqual(cal.refetch_calls, [])
+
+            # Because the truncated calendar poll preserved in_latest_poll=1,
+            # the next non-truncated empty calendar poll DOES detect evt-trunc.
+            clock.advance(minutes=10)
+            cal.last_poll_truncated = False
+            r_after = kernel.wake_route("personal")
+            self.assertEqual(r_after.decision, "DELIVERED")
+            self.assertEqual(cal.refetch_calls, [["evt-trunc"]])
+            self.assertEqual(flt.calls[0][1][0].metadata["status"], "deleted")
 
 
 if __name__ == "__main__":

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol
 
 READONLY_CONNECTOR_ALLOWLIST: frozenset[str] = frozenset(
     {
         "connectors__googlecalendar__EVENTS_LIST",
+        "connectors__googlecalendar__EVENTS_GET",
         "connectors__gmail__FETCH_EMAILS",
+        "connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID",
     }
 )
 
@@ -170,3 +173,62 @@ def extract_connector_error(response: Any) -> str | None:
         return err_msg or "CONNECTOR_UNSUCCESSFUL"
 
     return None
+
+
+_NOT_FOUND_STATUS_CODES: frozenset[int] = frozenset({404, 410})
+_NOT_FOUND_CODE_TOKENS: frozenset[str] = frozenset({"NOT_FOUND", "GONE", "404", "410"})
+_NOT_FOUND_TEXT_RE = re.compile(
+    r"\b(?:404|410|not[\s_-]?found|resource[\s_-]?not[\s_-]?found|gone)\b",
+    re.IGNORECASE,
+)
+
+
+def _dict_has_not_found_marker(mapping: dict[str, Any]) -> bool:
+    for status_key in ("status", "status_code", "statusCode", "http_status"):
+        val = mapping.get(status_key)
+        if isinstance(val, int) and not isinstance(val, bool) and val in _NOT_FOUND_STATUS_CODES:
+            return True
+    raw_code = mapping.get("code")
+    if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+        if raw_code in _NOT_FOUND_STATUS_CODES:
+            return True
+    elif isinstance(raw_code, str) and raw_code.strip().upper() in _NOT_FOUND_CODE_TOKENS:
+        return True
+    return False
+
+
+def is_not_found_connector_error(response_or_error: Any) -> bool:
+    """Return True when a connector response, error string, or exception indicates 404/410."""
+    if response_or_error is None:
+        return False
+
+    if isinstance(response_or_error, str):
+        return bool(_NOT_FOUND_TEXT_RE.search(response_or_error))
+
+    if isinstance(response_or_error, BaseException):
+        for attr in ("status", "status_code", "code"):
+            val = getattr(response_or_error, attr, None)
+            if (
+                isinstance(val, int)
+                and not isinstance(val, bool)
+                and val in _NOT_FOUND_STATUS_CODES
+            ):
+                return True
+            if isinstance(val, str) and val.strip().upper() in _NOT_FOUND_CODE_TOKENS:
+                return True
+        return bool(_NOT_FOUND_TEXT_RE.search(str(response_or_error)))
+
+    if isinstance(response_or_error, dict):
+        if _dict_has_not_found_marker(response_or_error):
+            return True
+        err_obj = response_or_error.get("error")
+        if isinstance(err_obj, dict) and _dict_has_not_found_marker(err_obj):
+            return True
+        inner = response_or_error.get("response")
+        if isinstance(inner, dict) and _dict_has_not_found_marker(inner):
+            return True
+        extracted = extract_connector_error(response_or_error)
+        if extracted is not None:
+            return bool(_NOT_FOUND_TEXT_RE.search(extracted))
+
+    return False

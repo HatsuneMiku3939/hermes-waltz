@@ -15,6 +15,7 @@ from waltz.kernel.models import (
     MAX_AUTO_ACTION_TITLE_LEN,
     MAX_AUTO_ACTIONS,
     MAX_INSTRUCTIONS_LEN,
+    MAX_REFETCH_PER_POLL_CAP,
     MAX_TRIAGE_MODEL_LEN,
     MAX_TRIAGE_PROVIDER_LEN,
     MAX_TRIAGE_RULE_INSTRUCTION_LEN,
@@ -409,6 +410,15 @@ def validate_source_configs(
                     cleaned["extra_params"],
                     "source_configs.gmail.extra_params",
                 )
+            if "track_vanished" in cleaned and not isinstance(cleaned["track_vanished"], bool):
+                raise ValueError("'source_configs.gmail.track_vanished' must be a boolean.")
+            if "max_refetch_per_poll" in cleaned:
+                cleaned["max_refetch_per_poll"] = _validate_int_bounds(
+                    cleaned["max_refetch_per_poll"],
+                    "source_configs.gmail.max_refetch_per_poll",
+                    minimum=1,
+                    maximum=MAX_REFETCH_PER_POLL_CAP,
+                )
         elif source_name == "googlecalendar":
             if "calendar_id" in cleaned:
                 raw_cal = cleaned["calendar_id"]
@@ -446,6 +456,17 @@ def validate_source_configs(
                 cleaned["extra_params"] = _validate_extra_params(
                     cleaned["extra_params"],
                     "source_configs.googlecalendar.extra_params",
+                )
+            if "track_vanished" in cleaned and not isinstance(cleaned["track_vanished"], bool):
+                raise ValueError(
+                    "'source_configs.googlecalendar.track_vanished' must be a boolean."
+                )
+            if "max_refetch_per_poll" in cleaned:
+                cleaned["max_refetch_per_poll"] = _validate_int_bounds(
+                    cleaned["max_refetch_per_poll"],
+                    "source_configs.googlecalendar.max_refetch_per_poll",
+                    minimum=1,
+                    maximum=MAX_REFETCH_PER_POLL_CAP,
                 )
         elif source_name == "weather":
             if "latitude" in cleaned:

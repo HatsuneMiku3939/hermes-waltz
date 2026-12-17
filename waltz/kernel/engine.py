@@ -11,13 +11,16 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.models import (
+    DEFAULT_MAX_REFETCH_PER_POLL,
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
+    MAX_REFETCH_PER_POLL_CAP,
     OUTBOX_DEFAULT_TTL_SEC,
     OUTBOX_INITIAL_BACKOFF_SEC,
     OUTBOX_MAX_ATTEMPTS,
     OUTBOX_MAX_BACKOFF_SEC,
     InboxItem,
+    RefetchResult,
     RouteConfig,
     SourceError,
     TimerRecord,
@@ -58,19 +61,56 @@ _DAILY_BRIEF_MAX_COVERAGE_NOTES = 20
 _MAX_BRIEF_SOURCE_CHARS = 64
 _MAX_BRIEF_ID_CHARS = 128
 _MAX_BRIEF_ERROR_CHARS = 200
-_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled"})
+_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled", "deleted", "vanished"})
 _VALID_BRIEF_SOURCE_STATUSES = frozenset({"ok", "error", "not_polled", "unknown"})
 
 
 @dataclass(frozen=True)
 class _SourcePollOutcome:
-    """Per-source poll result metadata used for source_state and vanished-event checks."""
+    """Per-source poll result metadata used for source_state and vanished-item checks."""
 
     source: str
     ok: bool
     truncated: bool
     lookahead_hours: float | None
+    track_vanished: bool = False
+    max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL
     error: str = ""
+
+
+def _synthesize_deleted_item(stored: InboxItem, deleted_at_iso: str) -> InboxItem:
+    """Synthesize a deleted InboxItem snapshot from a previously stored item."""
+    meta = dict(stored.metadata)
+    meta["status"] = "deleted"
+    meta["deleted_at"] = deleted_at_iso
+    return InboxItem(
+        source=stored.source,
+        item_id=stored.item_id,
+        kind=stored.kind,
+        snapshot_hash=compute_snapshot_hash({"id": stored.item_id, "status": "deleted"}),
+        metadata=meta,
+    )
+
+
+def _synthesize_vanished_item(
+    stored: InboxItem,
+    vanished_at_iso: str,
+    *,
+    refetch_error: str | None = None,
+) -> InboxItem:
+    """Synthesize a vanished InboxItem snapshot from a previously stored item."""
+    meta = dict(stored.metadata)
+    meta["status"] = "vanished"
+    meta["vanished_at"] = vanished_at_iso
+    if refetch_error:
+        meta["refetch_error"] = refetch_error[:200]
+    return InboxItem(
+        source=stored.source,
+        item_id=stored.item_id,
+        kind=stored.kind,
+        snapshot_hash=compute_snapshot_hash({"id": stored.item_id, "status": "vanished"}),
+        metadata=meta,
+    )
 
 
 def _parse_aware_utc_iso(value: Any) -> datetime | None:
@@ -1449,10 +1489,16 @@ class WaltzKernel:
 
             # Stage 2: Ingest & Diff (error-isolated sources)
             adapters = self._sources_by_route.get(route_id, [])
+            adapters_by_name: dict[str, SourceAdapter] = {
+                getattr(adapter, "name", type(adapter).__name__): adapter for adapter in adapters
+            }
             sources_polled = [
                 getattr(adapter, "name", type(adapter).__name__) for adapter in adapters
             ]
             polled_items, source_errors, poll_outcomes = self._poll_sources_with_meta(route_id)
+            direct_polled_ids_by_source: dict[str, set[str]] = {}
+            for item in polled_items:
+                direct_polled_ids_by_source.setdefault(item.source, set()).add(item.item_id)
             seeded_at_dt: datetime | None = None
             seeded_at_by_source: dict[str, datetime | None] | None = None
             if not seed:
@@ -1488,40 +1534,142 @@ class WaltzKernel:
                     mark_seeded=outcome.ok and (seed or seeded_at_dt is not None),
                 )
 
+            vanished_diagnostics: dict[str, dict[str, Any]] = {}
             if not seed:
                 for outcome in poll_outcomes:
-                    if not outcome.ok or outcome.truncated or outcome.lookahead_hours is None:
+                    if not outcome.ok or outcome.truncated or not outcome.track_vanished:
                         continue
-                    window_end = started_dt + timedelta(hours=outcome.lookahead_hours)
-                    stored_future = self._store.list_active_future_items(
-                        route_id,
-                        outcome.source,
-                        kind="calendar_event",
-                        after_utc=started_dt,
-                        before_utc=window_end,
-                    )
-                    if not stored_future:
-                        continue
-                    polled_ids = {
-                        item.item_id for item in polled_items if item.source == outcome.source
-                    }
-                    for stored in stored_future:
-                        if stored.item_id in polled_ids:
+                    direct_ids = direct_polled_ids_by_source.get(outcome.source, set())
+                    prev_active = self._store.list_latest_poll_items(route_id, outcome.source)
+                    candidates: list[InboxItem] = []
+                    for stored in prev_active:
+                        if stored.item_id in direct_ids:
                             continue
-                        removed_meta = dict(stored.metadata)
-                        removed_meta["status"] = "removed"
-                        removed_meta["removed_at"] = started_iso
+                        if outcome.lookahead_hours is not None:
+                            raw_start = stored.metadata.get("start")
+                            if isinstance(raw_start, str) and raw_start.strip():
+                                try:
+                                    start_utc = parse_utc_timestamp(raw_start.strip())
+                                except ValueError:
+                                    start_utc = None
+                                if start_utc is not None and start_utc <= started_dt:
+                                    continue
+                        candidates.append(stored)
+
+                    if not candidates:
+                        continue
+
+                    adapter = adapters_by_name.get(outcome.source)
+                    refetch_fn = (
+                        getattr(adapter, "refetch_items", None) if adapter is not None else None
+                    )
+                    if len(candidates) > outcome.max_refetch_per_poll or not callable(refetch_fn):
+                        capped = len(candidates) > outcome.max_refetch_per_poll
+                        for stored in candidates:
+                            polled_items.append(_synthesize_vanished_item(stored, started_iso))
+                        vanished_diagnostics[outcome.source] = {
+                            "candidates": len(candidates),
+                            "cap": outcome.max_refetch_per_poll,
+                            "vanished_refetch_capped": capped,
+                            "refetched": 0,
+                            "deleted": 0,
+                            "vanished": len(candidates),
+                        }
+                        continue
+
+                    candidates_by_id = {stored.item_id: stored for stored in candidates}
+                    try:
+                        refetch_result = refetch_fn([stored.item_id for stored in candidates])
+                    except Exception as exc:
+                        err_msg = f"vanished refetch failed: {type(exc).__name__}: {exc}"
+                        source_errors.append(SourceError(source=outcome.source, error=err_msg))
+                        for stored in candidates:
+                            polled_items.append(
+                                _synthesize_vanished_item(
+                                    stored, started_iso, refetch_error=err_msg
+                                )
+                            )
+                        vanished_diagnostics[outcome.source] = {
+                            "candidates": len(candidates),
+                            "cap": outcome.max_refetch_per_poll,
+                            "vanished_refetch_capped": False,
+                            "refetched": 0,
+                            "deleted": 0,
+                            "vanished": len(candidates),
+                            "error": err_msg[:200],
+                        }
+                        continue
+
+                    if not isinstance(refetch_result, RefetchResult):
+                        err_msg = "vanished refetch failed: invalid RefetchResult"
+                        source_errors.append(SourceError(source=outcome.source, error=err_msg))
+                        for stored in candidates:
+                            polled_items.append(
+                                _synthesize_vanished_item(
+                                    stored, started_iso, refetch_error=err_msg
+                                )
+                            )
+                        vanished_diagnostics[outcome.source] = {
+                            "candidates": len(candidates),
+                            "cap": outcome.max_refetch_per_poll,
+                            "vanished_refetch_capped": False,
+                            "refetched": 0,
+                            "deleted": 0,
+                            "vanished": len(candidates),
+                            "error": err_msg,
+                        }
+                        continue
+
+                    accounted_ids: set[str] = set()
+                    refetched_count = 0
+                    for refetched_item in refetch_result.items:
+                        polled_items.append(refetched_item)
+                        accounted_ids.add(refetched_item.item_id)
+                        refetched_count += 1
+
+                    deleted_count = 0
+                    for del_id in refetch_result.deleted_ids:
+                        stored = candidates_by_id.get(del_id)
+                        if stored is not None and del_id not in accounted_ids:
+                            polled_items.append(_synthesize_deleted_item(stored, started_iso))
+                            accounted_ids.add(del_id)
+                            deleted_count += 1
+
+                    missing_ids = [
+                        stored.item_id
+                        for stored in candidates
+                        if stored.item_id not in accounted_ids
+                    ]
+                    vanished_count = 0
+                    refetch_err = (refetch_result.error or "").strip() or None
+                    for item_id in missing_ids:
+                        stored = candidates_by_id[item_id]
                         polled_items.append(
-                            InboxItem(
-                                source=stored.source,
-                                item_id=stored.item_id,
-                                kind=stored.kind,
-                                snapshot_hash=compute_snapshot_hash(
-                                    {"id": stored.item_id, "status": "removed"}
-                                ),
-                                metadata=removed_meta,
+                            _synthesize_vanished_item(
+                                stored, started_iso, refetch_error=refetch_err
                             )
                         )
+                        vanished_count += 1
+
+                    if vanished_count > 0:
+                        warn_msg = (
+                            f"vanished refetch fallback ({vanished_count} item(s)): {refetch_err}"
+                            if refetch_err
+                            else f"vanished refetch fallback ({vanished_count} item(s))"
+                        )
+                        source_errors.append(SourceError(source=outcome.source, error=warn_msg))
+
+                    diag: dict[str, Any] = {
+                        "candidates": len(candidates),
+                        "cap": outcome.max_refetch_per_poll,
+                        "vanished_refetch_capped": False,
+                        "refetched": refetched_count,
+                        "deleted": deleted_count,
+                        "vanished": vanished_count,
+                    }
+                    if refetch_err:
+                        diag["error"] = refetch_err[:200]
+                    vanished_diagnostics[outcome.source] = diag
 
             item_statuses: dict[tuple[str, str], str] = {}
             changed_items = self._store.upsert_and_diff_events(
@@ -1532,6 +1680,11 @@ class WaltzKernel:
                 seeded_at_by_source=seeded_at_by_source,
                 statuses_out=item_statuses,
             )
+
+            for outcome in poll_outcomes:
+                if outcome.ok and not outcome.truncated:
+                    direct_ids = direct_polled_ids_by_source.get(outcome.source, set())
+                    self._store.set_items_in_latest_poll(route_id, outcome.source, direct_ids)
 
             triggered_reminders: list[tuple[str, str, list[int]]] = []
             remind_due_meta: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1549,6 +1702,8 @@ class WaltzKernel:
                     deduped_polled[(item.source, item.item_id)] = item
                 for (item_source, item_id), item in deduped_polled.items():
                     if item_statuses.get((item_source, item_id)) != "unchanged":
+                        continue
+                    if _is_inactive_item_metadata(item.metadata):
                         continue
                     remind_before, reminded_offsets = self._store.get_item_reminder_state(
                         route_id, item_source, item_id
@@ -1649,6 +1804,7 @@ class WaltzKernel:
                     for timer in due_timers
                 ],
                 "triage": triage_trace,
+                **({"vanished_refetch": vanished_diagnostics} if vanished_diagnostics else {}),
                 "delivery": {
                     "attempted": False,
                     "delivered": False,
@@ -2135,6 +2291,13 @@ class WaltzKernel:
                 and raw_lookahead > 0
                 else None
             )
+            track_vanished = bool(getattr(adapter, "track_vanished", False))
+            raw_max_refetch = getattr(adapter, "max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)
+            max_refetch_per_poll = (
+                max(1, min(MAX_REFETCH_PER_POLL_CAP, raw_max_refetch))
+                if isinstance(raw_max_refetch, int) and not isinstance(raw_max_refetch, bool)
+                else DEFAULT_MAX_REFETCH_PER_POLL
+            )
             try:
                 items, err = adapter.poll()
             except Exception as exc:
@@ -2146,6 +2309,8 @@ class WaltzKernel:
                         ok=False,
                         truncated=False,
                         lookahead_hours=lookahead_hours,
+                        track_vanished=track_vanished,
+                        max_refetch_per_poll=max_refetch_per_poll,
                         error=err_msg,
                     )
                 )
@@ -2162,6 +2327,8 @@ class WaltzKernel:
                     ok=not bool(err),
                     truncated=truncated,
                     lookahead_hours=lookahead_hours,
+                    track_vanished=track_vanished,
+                    max_refetch_per_poll=max_refetch_per_poll,
                     error=err or "",
                 )
             )

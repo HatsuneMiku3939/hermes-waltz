@@ -13,7 +13,7 @@ After this change, first-class Inbox adapters support per-source `track_vanished
 ## Progress
 
 - [x] (2026-12-17 08:15Z) Milestone 1 (PR 1): Authored `docs/design/002-vanished-item-refetch.md`, updated `docs/design/README.md`, `docs/design/001-architecture.md`, `docs/prd/003-sources-triage-automation.md`, `docs/exec-plans/active/README.md`, and created this ExecPlan (`docs/exec-plans/active/vanished-item-refetch.md`).
-- [ ] Milestone 2 (PR 2): Implement `in_latest_poll` tracking in `WaltzStore`, vanished-item detection and bounded refetch orchestration in `WaltzKernel`, `refetch_items()` in `GmailSource` and `GoogleCalendarSource`, `READONLY_CONNECTOR_ALLOWLIST` additions, `source_configs` validation, and comprehensive kernel/source/validation tests.
+- [x] (2026-12-17 08:25Z) Milestone 2 (PR 2): Implemented `in_latest_poll` tracking in `WaltzStore`, `RefetchResult` and cap constants in `waltz/kernel/models.py`, generalized vanished-item detection and bounded refetch orchestration in `WaltzKernel`, `refetch_items()` in `GmailSource` and `GoogleCalendarSource`, `READONLY_CONNECTOR_ALLOWLIST` and `is_not_found_connector_error()` in `waltz/sources/connector_port.py`, `source_configs` registry/validation wiring, and comprehensive store/source/engine unit tests.
 - [ ] Milestone 3 (PR 3): Add `track_vanished` controls in Webapp Settings UI (`desktop/plugin.js`), update `skills/hermes-waltz/SKILL.md`, bump version metadata to `0.15.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archive this ExecPlan to `docs/exec-plans/completed/2026-12-vanished-item-refetch.md`.
 
 ## Surprises & Discoveries
@@ -26,6 +26,8 @@ After this change, first-class Inbox adapters support per-source `track_vanished
   Evidence: Read `waltz/sources/gmail.py` lines 51–68 and `waltz/sources/googlecalendar.py` lines 84–99. Vanished detection can rely directly on `outcome.ok and not outcome.truncated` without adding new pagination logic.
 - Observation: `GoogleCalendarSource` polls a sliding future window `[now, now + lookahead_hours]`, so an event that starts before `started_dt` naturally drops out of `EVENTS_LIST` without being cancelled or deleted.
   Evidence: Existing `engine.py` lines 1357–1390 guard against this with `list_active_future_items(..., after_utc=started_dt, before_utc=window_end)`. Generalized vanished detection must preserve this elapsed-event exclusion for lookahead sources and clear `in_latest_poll = 0` silently for elapsed events.
+- Observation: `is_not_found_connector_error()` must not match text inside successful connector payloads (e.g., an email snippet containing `"gone"` or `"404"`), so dict inspection only scans extracted error text when `extract_connector_error(response)` is non-None or when explicit status/code fields indicate `404`/`410`/`NOT_FOUND`/`GONE`.
+  Evidence: Verified in `waltz/sources/connector_port.py` and `tests/test_sources.py::TestVanishedRefetchSourcesAndValidation::test_allowlist_and_not_found_detection`.
 
 ## Decision Log
 
