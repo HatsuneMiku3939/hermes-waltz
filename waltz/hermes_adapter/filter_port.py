@@ -32,6 +32,8 @@ _VALID_LIGHT_URGENCIES = frozenset({"high", "normal", "low"})
 _VALID_FULL_URGENCIES = frozenset({"high", "medium", "normal", "low"})
 _DEFAULT_MEMORY_MAX_CHARS = 2500
 _MEMORY_FILES = ("USER.md", "MEMORY.md")
+_SESSION_CLEANUP_TIMEOUT_SEC = 15.0
+_SESSION_ID_LINE_RE = re.compile(r"(?im)^\s*session_id:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _SECRET_TOKEN_RE = re.compile(
     r"(?i)(?:bearer\s+[A-Za-z0-9._\-~+/]+=*|"
@@ -200,6 +202,22 @@ def _load_hermes_memory_context(
     if max_chars <= 3:
         return combined[:max_chars]
     return combined[: max_chars - 3].rstrip() + "..."
+
+
+def _extract_session_id(stderr: str | bytes | None) -> str | None:
+    """Extract the last valid `session_id: <id>` line from `hermes chat -Q` stderr."""
+    if isinstance(stderr, bytes):
+        text = stderr.decode("utf-8", errors="replace")
+    elif isinstance(stderr, str):
+        text = stderr
+    else:
+        return None
+    if not text:
+        return None
+    matches = _SESSION_ID_LINE_RE.findall(text)
+    if not matches:
+        return None
+    return matches[-1].strip() or None
 
 
 def _extract_final_json_object(stdout: str) -> dict[str, Any] | None:
@@ -440,85 +458,137 @@ class HermesTriageFilter:
             cmd.extend(["--provider", trimmed_provider])
         cmd.extend(["-q", prompt])
         cwd = trimmed_workspace if trimmed_workspace and Path(trimmed_workspace).is_dir() else None
+        captured_stderr: str | bytes | None = None
+        try:
+            try:
+                proc = self._subprocess_runner(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=effective_timeout,
+                    check=False,
+                    cwd=cwd,
+                )
+            except subprocess.TimeoutExpired as exc:
+                captured_stderr = getattr(exc, "stderr", None)
+                detail = _sanitize_error_detail(f"hermes chat timed out after {effective_timeout}s")
+                logger.warning(
+                    "HermesTriageFilter full mode timed out for route %s after %ss: %s",
+                    route_id,
+                    effective_timeout,
+                    exc,
+                )
+                raise RuntimeError(detail) from exc
+            except Exception as exc:
+                detail = _sanitize_error_detail(
+                    f"full mode subprocess failed ({type(exc).__name__}): {exc}"
+                )
+                logger.warning(
+                    "HermesTriageFilter full mode subprocess failed for route %s: %s",
+                    route_id,
+                    detail,
+                )
+                raise RuntimeError(detail) from exc
+
+            captured_stderr = getattr(proc, "stderr", None)
+            returncode = getattr(proc, "returncode", None)
+            if returncode != 0:
+                stderr = _sanitize_error_detail(str(captured_stderr or ""))
+                detail = _sanitize_error_detail(
+                    f"hermes chat exited with code {returncode}: {stderr}"
+                    if stderr
+                    else f"hermes chat exited with code {returncode}"
+                )
+                logger.warning(
+                    "HermesTriageFilter full mode exited with code %s for route %s: %s",
+                    returncode,
+                    route_id,
+                    stderr,
+                )
+                raise RuntimeError(detail)
+
+            if self._store is not None:
+                recorded = self._store.get_triage_result(triage_token)
+                if recorded is not None:
+                    return recorded
+
+            stdout = str(getattr(proc, "stdout", "") or "")
+            data = _extract_final_json_object(stdout)
+            if data is None:
+                detail = _sanitize_error_detail(
+                    f"unparseable full mode output: {stdout}"
+                    if stdout.strip()
+                    else "empty full mode output"
+                )
+                logger.warning(
+                    "HermesTriageFilter full mode received unparseable output for route %s",
+                    route_id,
+                )
+                raise RuntimeError(detail)
+
+            decision = self._validate_full_decision(data)
+            if decision is None:
+                detail = _sanitize_error_detail(
+                    f"invalid full mode JSON schema: keys={sorted(data.keys())}"
+                )
+                logger.warning(
+                    "HermesTriageFilter full mode received invalid schema for route %s",
+                    route_id,
+                )
+                raise RuntimeError(detail)
+
+            if self._store is not None:
+                now_iso = format_utc_timestamp(datetime.now(UTC))
+                self._store.save_triage_result(triage_token, route_id, "full", decision, now_iso)
+            return decision
+        finally:
+            self._cleanup_ephemeral_session(route_id, captured_stderr)
+
+    def _cleanup_ephemeral_session(self, route_id: str, stderr: str | bytes | None) -> None:
+        """Best-effort delete of the ephemeral `hermes chat --oneshot -Q` session."""
+        session_id = _extract_session_id(stderr)
+        if session_id is None:
+            return
         try:
             proc = self._subprocess_runner(
-                cmd,
+                [self._hermes_bin, "sessions", "delete", "--yes", session_id],
                 capture_output=True,
                 text=True,
-                timeout=effective_timeout,
+                timeout=_SESSION_CLEANUP_TIMEOUT_SEC,
                 check=False,
-                cwd=cwd,
             )
-        except subprocess.TimeoutExpired as exc:
-            detail = _sanitize_error_detail(f"hermes chat timed out after {effective_timeout}s")
-            logger.warning(
-                "HermesTriageFilter full mode timed out for route %s after %ss: %s",
-                route_id,
-                effective_timeout,
-                exc,
-            )
-            raise RuntimeError(detail) from exc
         except Exception as exc:
             detail = _sanitize_error_detail(
-                f"full mode subprocess failed ({type(exc).__name__}): {exc}"
+                f"ephemeral session delete failed ({type(exc).__name__}): {exc}"
             )
             logger.warning(
-                "HermesTriageFilter full mode subprocess failed for route %s: %s",
+                "HermesTriageFilter failed to delete ephemeral session %s for route %s: %s",
+                session_id,
                 route_id,
                 detail,
             )
-            raise RuntimeError(detail) from exc
+            return
 
         returncode = getattr(proc, "returncode", None)
         if returncode != 0:
-            stderr = _sanitize_error_detail(str(getattr(proc, "stderr", "") or ""))
-            detail = _sanitize_error_detail(
-                f"hermes chat exited with code {returncode}: {stderr}"
-                if stderr
-                else f"hermes chat exited with code {returncode}"
-            )
-            logger.warning(
-                "HermesTriageFilter full mode exited with code %s for route %s: %s",
-                returncode,
-                route_id,
-                stderr,
-            )
-            raise RuntimeError(detail)
-
-        if self._store is not None:
-            recorded = self._store.get_triage_result(triage_token)
-            if recorded is not None:
-                return recorded
-
-        stdout = str(getattr(proc, "stdout", "") or "")
-        data = _extract_final_json_object(stdout)
-        if data is None:
-            detail = _sanitize_error_detail(
-                f"unparseable full mode output: {stdout}"
-                if stdout.strip()
-                else "empty full mode output"
-            )
-            logger.warning(
-                "HermesTriageFilter full mode received unparseable output for route %s",
-                route_id,
-            )
-            raise RuntimeError(detail)
-
-        decision = self._validate_full_decision(data)
-        if decision is None:
-            detail = _sanitize_error_detail(
-                f"invalid full mode JSON schema: keys={sorted(data.keys())}"
-            )
-            logger.warning(
-                "HermesTriageFilter full mode received invalid schema for route %s",
-                route_id,
-            )
-            raise RuntimeError(detail)
-
-        if self._store is not None:
-            now_iso = format_utc_timestamp(datetime.now(UTC))
-            self._store.save_triage_result(triage_token, route_id, "full", decision, now_iso)
-        return decision
+            err_detail = _sanitize_error_detail(str(getattr(proc, "stderr", "") or ""))
+            if err_detail:
+                logger.warning(
+                    "HermesTriageFilter ephemeral session delete exited with code %s "
+                    "for session %s (route %s): %s",
+                    returncode,
+                    session_id,
+                    route_id,
+                    err_detail,
+                )
+            else:
+                logger.warning(
+                    "HermesTriageFilter ephemeral session delete exited with code %s "
+                    "for session %s (route %s)",
+                    returncode,
+                    session_id,
+                    route_id,
+                )
 
     @staticmethod
     def _build_prompt(

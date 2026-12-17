@@ -1,5 +1,5 @@
 name: hermes-waltz
-version: "0.13.0"
+version: "0.13.1"
 manifest_version: 1
 kind: standalone
 description: "A quiet-by-default, always-on personal assistant plugin for Hermes Agent."
@@ -49,7 +49,7 @@ config_schema:
   hermes_bin:
     type: str
     default: "hermes"
-    description: "Executable name or path used for full-mode triage ('hermes chat')."
+    description: "Executable name or path used for full-mode triage ('hermes chat' and 'hermes sessions delete')."
   max_concurrent_routes:
     type: int
     default: 4
