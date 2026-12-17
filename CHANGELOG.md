@@ -2,6 +2,14 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.14.0] — 2026-12-17
+
+### Added
+- **Two-Step Wake Delivery & `waltz_get_wake_payload` Tool (PR `#83`, PR `#84`):** Added `WaltzStore.get_outbox_by_id()`, `WaltzKernel.render_outbox_payload()`, and the read-only, idempotent `waltz_get_wake_payload(outbox_id, route_id?)` tool with fail-closed `bound_session_key()` ownership verification (inherited automatically by `delegate_task` children) and dynamic re-synthesis against the current `RouteConfig.settings`.
+
+### Changed
+- **Compact Two-Line Wake Pointer Trigger:** Replaced inline multi-kilobyte `ctx.inject_message` wake payloads with a two-line `[hermes-waltz]` pointer trigger referencing `outbox_id` and instructing `delegate_task` -> `waltz_get_wake_payload(outbox_id=...)` (with direct-call fallback), keeping Webapp and mobile chat transcripts clean while isolating multi-step Auto-Actions in subagents. Updated `skills/hermes-waltz/SKILL.md`, `plugin.yaml` (`provides_tools`), and release metadata.
+
 ## [0.13.1] — 2026-12-17
 
 ### Fixed

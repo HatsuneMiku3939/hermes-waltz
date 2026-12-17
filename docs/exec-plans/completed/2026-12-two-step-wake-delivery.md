@@ -12,9 +12,9 @@ After this change, Waltz injects only a compact two-line pointer referencing the
 
 ## Progress
 
-- [x] (2026-12-17 06:40Z) Milestone 1 (PR 1): Updated `docs/prd/003-sources-triage-automation.md`, `docs/design/001-architecture.md`, `docs/exec-plans/active/README.md`, and authored this self-contained ExecPlan (`docs/exec-plans/active/two-step-wake-delivery.md`).
-- [x] (2026-12-17 07:20Z) Milestone 2 (PR 2): Implemented `WaltzStore.get_outbox_by_id()`, `WaltzKernel._build_compact_wake_trigger()`, `WaltzKernel.render_outbox_payload()`, two-step pointer delivery in `WaltzKernel`, fail-closed `waltz_get_wake_payload` tool in `waltz/hermes_adapter/plugin.py`, and migrated/expanded kernel and adapter tests.
-- [ ] Milestone 3 (PR 3): Update `skills/hermes-waltz/SKILL.md`, bump version metadata to `0.14.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archive this ExecPlan to `docs/exec-plans/completed/2026-12-two-step-wake-delivery.md`.
+- [x] (2026-12-17 06:40Z) Milestone 1 (PR 1, #83): Updated `docs/prd/003-sources-triage-automation.md`, `docs/design/001-architecture.md`, `docs/exec-plans/active/README.md`, and authored this self-contained ExecPlan (`docs/exec-plans/active/two-step-wake-delivery.md`).
+- [x] (2026-12-17 07:20Z) Milestone 2 (PR 2, #84): Implemented `WaltzStore.get_outbox_by_id()`, `WaltzKernel._build_compact_wake_trigger()`, `WaltzKernel.render_outbox_payload()`, two-step pointer delivery in `WaltzKernel`, fail-closed `waltz_get_wake_payload` tool in `waltz/hermes_adapter/plugin.py`, and migrated/expanded kernel and adapter tests (`187 passed, 9 skipped`).
+- [x] (2026-12-17 07:28Z) Milestone 3 (PR 3): Updated `skills/hermes-waltz/SKILL.md`, bumped version metadata to `0.14.0` (`plugin.yaml` including `provides_tools`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archived this ExecPlan to `docs/exec-plans/completed/2026-12-two-step-wake-delivery.md`.
 
 ## Surprises & Discoveries
 
@@ -47,7 +47,13 @@ After this change, Waltz injects only a compact two-line pointer referencing the
 
 ## Outcomes & Retrospective
 
-Pending Milestone 2 and Milestone 3 execution. This section will be completed once all three PRs are merged and verified.
+All three milestones were delivered across three focused PRs:
+
+- **Milestone 1 (PR `#83`, merged):** Published the Two-Step Wake Delivery specification in `docs/prd/003-sources-triage-automation.md`, updated `docs/design/001-architecture.md`, and established this ExecPlan.
+- **Milestone 2 (PR `#84`, merged):** Implemented `WaltzStore.get_outbox_by_id()`, `WaltzKernel._build_compact_wake_trigger()`, `WaltzKernel.render_outbox_payload()`, and the fail-closed `waltz_get_wake_payload` tool in `waltz/hermes_adapter/plugin.py`, migrating all existing kernel delivery assertions and adding dedicated coverage for dynamic Auto-Action revocation, `delegate_task` `ContextVar` inheritance, and fail-closed session rejection (`187 passed, 9 skipped`, 6/6 CI green).
+- **Milestone 3 (PR 3, `v0.14.0`):** Updated `skills/hermes-waltz/SKILL.md`, added `waltz_get_wake_payload` to `plugin.yaml` `provides_tools`, bumped version metadata (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`) to `0.14.0`, validated with `hermes plugins validate`, and archived this ExecPlan.
+
+Reusing the existing Durable Outbox table avoided any SQLite schema migration and naturally preserved dynamic Auto-Action re-synthesis and `retention_days` pruning. Verifying Hermes's `contextvars.copy_context()` inheritance ahead of implementation ensured fail-closed `bound_session_key()` checks work cleanly inside `delegate_task` subagents.
 
 ## Context and Orientation
 
