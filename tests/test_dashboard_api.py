@@ -527,8 +527,14 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"triage_instructions": "x" * 10_001},
             {"source_configs": {"gmail": {"max_results": 0}}},
             {"source_configs": {"gmail": {"max_results": 500}}},
+            {"source_configs": {"gmail": {"track_vanished": "yes"}}},
+            {"source_configs": {"gmail": {"max_refetch_per_poll": 0}}},
+            {"source_configs": {"gmail": {"max_refetch_per_poll": 51}}},
             {"source_configs": {"googlecalendar": {"lookahead_hours": 0}}},
             {"source_configs": {"googlecalendar": {"lookahead_hours": 1000}}},
+            {"source_configs": {"googlecalendar": {"track_vanished": "no"}}},
+            {"source_configs": {"googlecalendar": {"max_refetch_per_poll": 0}}},
+            {"source_configs": {"googlecalendar": {"max_refetch_per_poll": 51}}},
             {"source_configs": {"weather": {"latitude": 91.0}}},
             {"source_configs": {"weather": {"longitude": -181.0}}},
             {"source_configs": {"unknown_src": {"foo": "bar"}}},
@@ -640,6 +646,36 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             json={"source_configs": {"gmail": {"extra_params": "not-a-dict"}}},
         )
         self.assertEqual(bad_extra.status_code, 400)
+
+    def test_fastapi_track_vanished_and_max_refetch_round_trip(self) -> None:
+        resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={
+                "sources": ["googlecalendar", "gmail"],
+                "source_configs": {
+                    "googlecalendar": {
+                        "calendar_id": "primary",
+                        "lookahead_hours": 24,
+                        "max_results": 20,
+                        "single_events": True,
+                        "order_by": "startTime",
+                        "track_vanished": False,
+                        "max_refetch_per_poll": 25,
+                    },
+                    "gmail": {
+                        "query": "in:inbox is:unread",
+                        "track_vanished": True,
+                        "max_refetch_per_poll": 15,
+                    },
+                },
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        sc = resp.json()["route"]["settings"]["source_configs"]
+        self.assertFalse(sc["googlecalendar"]["track_vanished"])
+        self.assertEqual(sc["googlecalendar"]["max_refetch_per_poll"], 25)
+        self.assertTrue(sc["gmail"]["track_vanished"])
+        self.assertEqual(sc["gmail"]["max_refetch_per_poll"], 15)
 
     def test_fastapi_get_run_detail_200_and_404(self) -> None:
         overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
