@@ -1225,6 +1225,93 @@ class TestWaltzStore(unittest.TestCase):
             self.assertEqual(fetched.payload_data["trigger"], "poll")
             self.assertIsNone(store.get_outbox_by_id(enqueued.id + 1))
 
+    def test_in_latest_poll_migration_and_tracking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy.db"
+            # Create a legacy inbox_events table without in_latest_poll.
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE inbox_events (
+                    route_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    snapshot_hash TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    reported_hash TEXT,
+                    triaged_silent_hash TEXT,
+                    PRIMARY KEY (route_id, source, item_id)
+                );
+                INSERT INTO inbox_events (
+                    route_id, source, item_id, snapshot_hash, kind,
+                    metadata_json, first_seen_at, last_seen_at
+                ) VALUES (
+                    'personal', 'gmail', 'legacy-1', 'abcd1234abcd1234', 'email_message',
+                    '{"subject": "Legacy"}', '2026-12-16T08:00:00+00:00',
+                    '2026-12-16T08:00:00+00:00'
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            with WaltzStore(db_path) as store:
+                # Migrated legacy rows default to in_latest_poll = 0 (no spurious vanished alerts).
+                self.assertEqual(store.list_latest_poll_items("personal", "gmail"), [])
+
+                t1 = "2026-12-16T09:00:00+00:00"
+                store.upsert_and_diff_events(
+                    "personal",
+                    [
+                        InboxItem(
+                            source="gmail",
+                            item_id="m-active",
+                            kind="email_message",
+                            snapshot_hash=compute_snapshot_hash({"id": "m-active"}),
+                            metadata={"subject": "Active"},
+                        ),
+                        InboxItem(
+                            source="gmail",
+                            item_id="m-deleted",
+                            kind="email_message",
+                            snapshot_hash=compute_snapshot_hash({"id": "m-deleted"}),
+                            metadata={"subject": "Deleted", "status": "deleted"},
+                        ),
+                        InboxItem(
+                            source="gmail",
+                            item_id="m-vanished",
+                            kind="email_message",
+                            snapshot_hash=compute_snapshot_hash({"id": "m-vanished"}),
+                            metadata={"subject": "Vanished", "status": "vanished"},
+                        ),
+                        InboxItem(
+                            source="googlecalendar",
+                            item_id="evt-1",
+                            kind="calendar_event",
+                            snapshot_hash=compute_snapshot_hash({"id": "evt-1"}),
+                            metadata={"summary": "Meeting"},
+                        ),
+                    ],
+                    t1,
+                )
+                store.set_items_in_latest_poll(
+                    "personal", "gmail", {"m-active", "m-deleted", "m-vanished"}
+                )
+                store.set_items_in_latest_poll("personal", "googlecalendar", {"evt-1"})
+
+                # list_latest_poll_items filters out inactive statuses (deleted/vanished).
+                gmail_latest = store.list_latest_poll_items("personal", "gmail")
+                self.assertEqual([item.item_id for item in gmail_latest], ["m-active"])
+
+                # Updating gmail leaves googlecalendar untouched.
+                store.set_items_in_latest_poll("personal", "gmail", set())
+                self.assertEqual(store.list_latest_poll_items("personal", "gmail"), [])
+                cal_latest = store.list_latest_poll_items("personal", "googlecalendar")
+                self.assertEqual([item.item_id for item in cal_latest], ["evt-1"])
+
 
 if __name__ == "__main__":
     unittest.main()

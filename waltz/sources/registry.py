@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from waltz.kernel.models import DEFAULT_MAX_REFETCH_PER_POLL
 from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.generic_connector import GenericConnectorSource
@@ -30,6 +31,8 @@ def _build_googlecalendar(
         order_by = "startTime"
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    track_vanished = bool(config.get("track_vanished", True))
+    max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GoogleCalendarSource(
         connector=connector,
         clock=clock,
@@ -39,6 +42,8 @@ def _build_googlecalendar(
         single_events=single_events,
         order_by=order_by,
         extra_params=extra_params,
+        track_vanished=track_vanished,
+        max_refetch_per_poll=max_refetch_per_poll,
         name=str(config.get("name", "googlecalendar")),
     )
 
@@ -57,6 +62,8 @@ def _build_gmail(
         query = DEFAULT_GMAIL_QUERY
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    track_vanished = bool(config.get("track_vanished", False))
+    max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GmailSource(
         connector=connector,
         clock=clock,
@@ -64,6 +71,8 @@ def _build_gmail(
         max_results=int(config.get("max_results", 10)),
         query=query,
         extra_params=extra_params,
+        track_vanished=track_vanished,
+        max_refetch_per_poll=max_refetch_per_poll,
         name=str(config.get("name", "gmail")),
     )
 

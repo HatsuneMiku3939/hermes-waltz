@@ -174,6 +174,20 @@ class InboxItem:
     revision: int | None = None
 
 
+DEFAULT_MAX_REFETCH_PER_POLL = 10
+MAX_REFETCH_PER_POLL_CAP = 50
+
+
+@dataclass(frozen=True)
+class RefetchResult:
+    """Outcome of a bounded batch refetch for vanished item IDs."""
+
+    items: list[InboxItem] = field(default_factory=list)
+    deleted_ids: list[str] = field(default_factory=list)
+    failed_ids: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
 DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
 DEFAULT_TRIAGE_MODE = "light"

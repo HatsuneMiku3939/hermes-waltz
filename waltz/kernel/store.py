@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS inbox_events (
     revision INTEGER NOT NULL DEFAULT 1,
     processed_revision INTEGER NOT NULL DEFAULT 0,
     notified_revision INTEGER NOT NULL DEFAULT 0,
+    in_latest_poll INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (route_id, source, item_id)
 );
 
@@ -125,7 +126,7 @@ CREATE TABLE IF NOT EXISTS source_state (
 
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
-_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled"})
+_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled", "deleted", "vanished"})
 _SILENT_DECISIONS = frozenset({"SILENT", "TRIAGED_SILENT", "SILENT_DUPLICATE_DIGEST"})
 _ERROR_DECISIONS = frozenset({"DELIVERY_FAILED", "TRIAGE_ERROR", "OUTBOX_EXPIRED"})
 _PRUNE_DELETE_BATCH_SIZE = 500
@@ -299,6 +300,10 @@ class WaltzStore:
                 "ALTER TABLE inbox_events ADD COLUMN notified_revision INTEGER NOT NULL DEFAULT 0"
             )
             added_revision_tracking = True
+        if "in_latest_poll" not in inbox_columns:
+            self._conn.execute(
+                "ALTER TABLE inbox_events ADD COLUMN in_latest_poll INTEGER NOT NULL DEFAULT 0"
+            )
         if added_revision_tracking:
             self._conn.execute(
                 """
@@ -597,6 +602,74 @@ class WaltzStore:
             }
             for row in rows
         }
+
+    def list_latest_poll_items(self, route_id: str, source: str) -> list[InboxItem]:
+        """Return active inbox items observed directly in the latest successful poll."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT source, item_id, kind, snapshot_hash, metadata_json, revision
+                FROM inbox_events
+                WHERE route_id = ? AND source = ? AND in_latest_poll = 1
+                ORDER BY item_id ASC
+                """,
+                (route_id, source),
+            ).fetchall()
+
+        items: list[InboxItem] = []
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata_json"])
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            if _is_inactive_item_status(metadata):
+                continue
+            items.append(
+                InboxItem(
+                    source=str(row["source"]),
+                    item_id=str(row["item_id"]),
+                    kind=str(row["kind"]),
+                    snapshot_hash=str(row["snapshot_hash"]),
+                    metadata=metadata,
+                    revision=int(row["revision"]),
+                )
+            )
+        return items
+
+    def set_items_in_latest_poll(
+        self,
+        route_id: str,
+        source: str,
+        active_item_ids: set[str],
+    ) -> None:
+        """Mark only active_item_ids as in_latest_poll=1 for (route_id, source)."""
+        cleaned_ids = [
+            item_id for item_id in active_item_ids if isinstance(item_id, str) and item_id
+        ]
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE inbox_events
+                SET in_latest_poll = 0
+                WHERE route_id = ? AND source = ? AND in_latest_poll != 0
+                """,
+                (route_id, source),
+            )
+            if cleaned_ids:
+                chunk_size = 500
+                for start in range(0, len(cleaned_ids), chunk_size):
+                    chunk = cleaned_ids[start : start + chunk_size]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    self._conn.execute(
+                        f"""
+                        UPDATE inbox_events
+                        SET in_latest_poll = 1
+                        WHERE route_id = ? AND source = ? AND item_id IN ({placeholders})
+                        """,
+                        (route_id, source, *chunk),
+                    )
 
     def list_active_future_items(
         self,
