@@ -13,7 +13,7 @@ After this change, Waltz injects only a compact two-line pointer referencing the
 ## Progress
 
 - [x] (2026-12-17 06:40Z) Milestone 1 (PR 1): Updated `docs/prd/003-sources-triage-automation.md`, `docs/design/001-architecture.md`, `docs/exec-plans/active/README.md`, and authored this self-contained ExecPlan (`docs/exec-plans/active/two-step-wake-delivery.md`).
-- [ ] Milestone 2 (PR 2): Implement `WaltzStore.get_outbox_by_id()`, `WaltzEngine._build_compact_wake_trigger()`, `WaltzEngine.render_outbox_payload()`, two-step pointer delivery in `WaltzEngine`, fail-closed `waltz_get_wake_payload` tool in `waltz/hermes_adapter/plugin.py`, and migrate/expand kernel and adapter tests.
+- [x] (2026-12-17 07:20Z) Milestone 2 (PR 2): Implemented `WaltzStore.get_outbox_by_id()`, `WaltzKernel._build_compact_wake_trigger()`, `WaltzKernel.render_outbox_payload()`, two-step pointer delivery in `WaltzKernel`, fail-closed `waltz_get_wake_payload` tool in `waltz/hermes_adapter/plugin.py`, and migrated/expanded kernel and adapter tests.
 - [ ] Milestone 3 (PR 3): Update `skills/hermes-waltz/SKILL.md`, bump version metadata to `0.14.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archive this ExecPlan to `docs/exec-plans/completed/2026-12-two-step-wake-delivery.md`.
 
 ## Surprises & Discoveries
@@ -24,6 +24,8 @@ After this change, Waltz injects only a compact two-line pointer referencing the
   Evidence: Inspected `agent/subagents/batch.py`, `agent/subagents/child_run.py`, `agent/subagents/background.py` (all run child tasks under `contextvars.copy_context()`), and `agent/delegation_context.py` (`delegated_child_context()` scopes `_SESSION_ID` while leaving `_SESSION_KEY` untouched). Consequently, a fail-closed `bound_session_key()` ownership check in `waltz_get_wake_payload` works transparently inside `delegate_task` children while rejecting unbound CLI, Full Triage, and cron contexts.
 - Observation: Existing kernel tests in `tests/test_kernel_engine.py` assert full payload contents directly on `delivery.deliveries[i][1]` across roughly 100 lines.
   Evidence: Ripgrep count over `tests/test_kernel_engine.py` found 101 matching lines asserting `[hermes-waltz]`, `deliveries`, `Pre-authorized Auto-Actions`, or `changed_events:`. Milestone 2 must carefully migrate these assertions to verify both the compact pointer delivered to `DeliveryAdapter` and the full payload returned by `engine.render_outbox_payload()`.
+- Observation: The kernel engine class in `waltz/kernel/engine.py` is `WaltzKernel` (stored as `self.kernel` on `WaltzPluginRuntime`), and `OutboxRecord` tracks send time via `updated_at` (set by `mark_outbox_sent`) rather than a separate `sent_at` column.
+  Evidence: Implemented `_build_compact_wake_trigger` and `render_outbox_payload` on `WaltzKernel`, returning `"sent_at": record.updated_at if record.status == "sent" else None`, and exposed both `_handle_get_wake_payload` (dict helper) and `handle_get_wake_payload` (JSON string tool handler matching the other six `handle_*` methods) on `WaltzPluginRuntime`.
 
 ## Decision Log
 

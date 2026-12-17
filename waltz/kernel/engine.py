@@ -929,6 +929,133 @@ class WaltzKernel:
         """Return durable status for route_id from SQLite."""
         return self._store.route_status(route_id)
 
+    @staticmethod
+    def _build_compact_wake_trigger(
+        *,
+        route_id: str,
+        trigger: str,
+        outbox_id: int,
+        urgency: str | None = None,
+        is_retry: bool = False,
+    ) -> str:
+        """Format the compact two-line pointer trigger delivered to the bound channel."""
+        header = f"[hermes-waltz] route={route_id} trigger={trigger} outbox_id={outbox_id}"
+        if isinstance(urgency, str) and urgency.strip():
+            header += f" urgency={urgency.strip()}"
+        if is_retry:
+            header += " retry=true"
+        instruction = (
+            "Delegate via `delegate_task` to call "
+            f"`waltz_get_wake_payload(outbox_id={outbox_id})`, "
+            "run matching auto-actions, and return a concise briefing "
+            "(fallback: call it directly if `delegate_task` is unavailable)."
+        )
+        return f"{header}\n{instruction}"
+
+    def render_outbox_payload(
+        self,
+        outbox_id: int,
+        *,
+        route_id: str | None = None,
+        session_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate bound session ownership and dynamically re-synthesize an outbox wake payload."""
+        if isinstance(outbox_id, bool) or not isinstance(outbox_id, int) or outbox_id <= 0:
+            return {
+                "ok": False,
+                "error": "invalid_outbox_id",
+                "message": "outbox_id must be a positive integer.",
+            }
+        if not isinstance(session_key, str) or not session_key.strip():
+            return {
+                "ok": False,
+                "error": "session_key_required",
+                "message": "waltz_get_wake_payload requires a bound session context.",
+            }
+        record = self._store.get_outbox_by_id(outbox_id)
+        if record is None:
+            return {
+                "ok": False,
+                "error": "not_found",
+                "message": f"Outbox record {outbox_id} not found.",
+            }
+        if route_id is not None:
+            if not isinstance(route_id, str):
+                return {
+                    "ok": False,
+                    "error": "route_mismatch",
+                    "message": f"Outbox record {outbox_id} does not match the requested route.",
+                }
+            stripped_route_id = route_id.strip()
+            if stripped_route_id and stripped_route_id != record.route_id:
+                return {
+                    "ok": False,
+                    "error": "route_mismatch",
+                    "message": (
+                        f"Outbox record {outbox_id} does not belong to route '{stripped_route_id}'."
+                    ),
+                }
+        route = self._store.get_route(record.route_id)
+        if route is None:
+            return {
+                "ok": False,
+                "error": "route_not_found",
+                "message": f"Route '{record.route_id}' is not registered.",
+            }
+        if session_key.strip() != route.session_key.strip():
+            return {
+                "ok": False,
+                "error": "session_mismatch",
+                "message": "Current session is not bound to this wake payload's route.",
+            }
+        if record.status == "expired":
+            return {
+                "ok": False,
+                "error": "expired",
+                "message": f"Outbox record {outbox_id} has expired.",
+            }
+
+        data = record.payload_data
+        orig_trigger = str(data.get("trigger") or "poll")
+        orig_started_iso = str(data.get("started_iso") or record.created_at or "")
+        raw_is_brief = data.get("is_brief")
+        orig_is_brief = (
+            raw_is_brief if isinstance(raw_is_brief, bool) else (orig_trigger == "daily_brief")
+        )
+        raw_brief_context = data.get("brief_context")
+        orig_brief_context = raw_brief_context if isinstance(raw_brief_context, dict) else None
+        changed_items, due_timers, source_errors, triage_decision, _triggered_reminders = (
+            _unpack_outbox_payload_data(data)
+        )
+
+        injected_auto_actions: list[dict[str, str]] = []
+        payload, _summary = self._synthesize_payload(
+            route=route,
+            trigger=orig_trigger,
+            started_iso=orig_started_iso,
+            changed_items=changed_items,
+            due_timers=due_timers,
+            source_errors=source_errors,
+            triage_decision=triage_decision,
+            digest_hash=record.digest_hash,
+            injected_auto_actions_out=injected_auto_actions,
+            is_brief=orig_is_brief,
+            brief_context=orig_brief_context,
+            is_retry=(record.attempts > 1),
+        )
+        return {
+            "ok": True,
+            "outbox_id": record.id,
+            "route_id": record.route_id,
+            "trigger": orig_trigger,
+            "digest_hash": record.digest_hash,
+            "status": record.status,
+            "created_at": record.created_at,
+            "sent_at": record.updated_at if record.status == "sent" else None,
+            "injected_auto_actions": injected_auto_actions,
+            "payload": payload,
+        }
+
     def drain_pending_outbox(self, route_id: str) -> list[WakeResult]:
         """Expire stale outbox rows and retry due pending deliveries under the per-route lock."""
         lock = self._get_route_lock(route_id)
@@ -1057,8 +1184,15 @@ class WaltzKernel:
                 brief_context=orig_brief_context,
                 is_retry=True,
             )
+            trigger_text = self._build_compact_wake_trigger(
+                route_id=route.route_id,
+                trigger=orig_trigger,
+                outbox_id=record.id,
+                urgency=triage_decision.urgency if triage_decision is not None else None,
+                is_retry=True,
+            )
             attempt_started_iso = format_utc_timestamp(self._now_utc())
-            delivered, last_error = self._deliver_with_error(route.session_key, payload)
+            delivered, last_error = self._deliver_with_error(route.session_key, trigger_text)
             attempt_finished_dt = self._now_utc()
             attempt_finished_iso = format_utc_timestamp(attempt_finished_dt)
             timer_ids = [timer.id for timer in due_timers]
@@ -1877,7 +2011,14 @@ class WaltzKernel:
                     triage_decision=triage_decision,
                 )
 
-            delivered, last_error = self._deliver_with_error(route.session_key, payload)
+            trigger_text = self._build_compact_wake_trigger(
+                route_id=route_id,
+                trigger=trigger,
+                outbox_id=outbox_record.id,
+                urgency=triage_decision.urgency if triage_decision is not None else None,
+                is_retry=False,
+            )
+            delivered, last_error = self._deliver_with_error(route.session_key, trigger_text)
             finished_dt = self._now_utc()
             finished_iso = format_utc_timestamp(finished_dt)
             trace["delivery"] = {
