@@ -1273,6 +1273,17 @@ class WaltzStore:
             return None
         return str(row["status"])
 
+    def get_outbox_by_id(self, outbox_id: int) -> OutboxRecord | None:
+        """Return the OutboxRecord for outbox_id, or None if not found."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM outbox WHERE id = ?",
+                (outbox_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_outbox(row)
+
     def list_outbox(self, route_id: str, *, status: str | None = None) -> list[OutboxRecord]:
         """List outbox rows for a route ordered by id ASC, optionally filtered by status."""
         with self._lock:

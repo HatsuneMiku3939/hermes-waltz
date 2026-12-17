@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib.util
 import json
 import os
@@ -1421,6 +1422,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                     "waltz_wake_now",
                     "waltz_configure",
                     "waltz_record_triage",
+                    "waltz_get_wake_payload",
                 },
             )
             for tool in ctx.tools.values():
@@ -1534,7 +1536,26 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
 
                 self.assertGreaterEqual(len(ctx.injected_messages), 1)
                 self.assertEqual(ctx.injected_messages[0]["session_key"], "discord:dm:42")
-                self.assertIn("Thread fallback reminder", ctx.injected_messages[0]["content"])
+                injected_content = ctx.injected_messages[0]["content"]
+                self.assertIn(
+                    "[hermes-waltz] route=personal trigger=followup outbox_id=", injected_content
+                )
+                self.assertIn("waltz_get_wake_payload(outbox_id=", injected_content)
+                self.assertNotIn("Thread fallback reminder", injected_content)
+                match = re.search(r"\boutbox_id=(\d+)\b", injected_content)
+                self.assertIsNotNone(match)
+                assert match is not None
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value="discord:dm:42",
+                ):
+                    fetched = json.loads(
+                        ctx.tools["waltz_get_wake_payload"]["handler"](
+                            {"outbox_id": int(match.group(1))}
+                        )
+                    )
+                self.assertTrue(fetched["ok"])
+                self.assertIn("Thread fallback reminder", fetched["payload"])
             finally:
                 ctx.trigger_unload()
 
@@ -3031,6 +3052,178 @@ class TestDbPathHelper(unittest.TestCase):
                 with mock.patch.object(runtime.store, "prune_history") as prune_mock:
                     runtime.run_scheduler_tick_sync()
                     self.assertEqual(prune_mock.call_count, 0)
+            finally:
+                runtime.close()
+
+    def test_waltz_get_wake_payload_succeeds_for_bound_session_and_delegated_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 17, 9, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            fake_source = FakeSource("fake_inbox", items=[])
+            registry = SourceRegistry()
+            registry.register("fake_inbox", lambda cfg, conn, clk: fake_source)
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:channel:555",
+                            "sources": ["fake_inbox"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                fake_source.items = [_make_item("fake_inbox", "item-1", "Delegated Alert")]
+                wake_resp = json.loads(
+                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
+                )
+                self.assertTrue(wake_resp["ok"])
+                self.assertEqual(wake_resp["decision"], "DELIVERED")
+                self.assertEqual(len(ctx.injected_messages), 1)
+                injected = ctx.injected_messages[0]["content"]
+                self.assertIn("[hermes-waltz] route=personal trigger=manual outbox_id=1", injected)
+                self.assertIn("delegate_task", injected)
+                self.assertIn("waltz_get_wake_payload(outbox_id=1)", injected)
+                self.assertNotIn("Delegated Alert", injected)
+
+                # 1. Direct bound session call via patched _resolve_bound_session_key.
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value="discord:channel:555",
+                ):
+                    direct_resp = json.loads(
+                        ctx.tools["waltz_get_wake_payload"]["handler"](
+                            {"outbox_id": 1, "route_id": "personal"}
+                        )
+                    )
+                self.assertTrue(direct_resp["ok"])
+                self.assertEqual(direct_resp["outbox_id"], 1)
+                self.assertEqual(direct_resp["route_id"], "personal")
+                self.assertEqual(direct_resp["trigger"], "manual")
+                self.assertEqual(direct_resp["status"], "sent")
+                self.assertIsNotNone(direct_resp["sent_at"])
+                self.assertIn("Delegated Alert", direct_resp["payload"])
+
+                # 2. Simulated delegate_task child inheriting ContextVar via copy_context().
+                session_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+                    "test_bound_session_key", default=None
+                )
+                fake_gateway = types.ModuleType("gateway")
+                fake_session_ctx = types.ModuleType("gateway.session_context")
+                fake_session_ctx.bound_session_key = session_var.get  # type: ignore[attr-defined]
+                fake_gateway.session_context = fake_session_ctx  # type: ignore[attr-defined]
+
+                with mock.patch.dict(
+                    sys.modules,
+                    {
+                        "gateway": fake_gateway,
+                        "gateway.session_context": fake_session_ctx,
+                    },
+                ):
+                    token = session_var.set("discord:channel:555")
+                    try:
+                        child_ctx = contextvars.copy_context()
+                        child_raw = child_ctx.run(
+                            ctx.tools["waltz_get_wake_payload"]["handler"],
+                            {"outbox_id": 1},
+                        )
+                    finally:
+                        session_var.reset(token)
+
+                child_resp = json.loads(child_raw)
+                self.assertTrue(child_resp["ok"])
+                self.assertIn("Delegated Alert", child_resp["payload"])
+            finally:
+                runtime.close()
+
+    def test_waltz_get_wake_payload_fails_closed_and_ignores_arg_session_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            fake_source = FakeSource("fake_inbox", items=[])
+            registry = SourceRegistry()
+            registry.register("fake_inbox", lambda cfg, conn, clk: fake_source)
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            runtime.register_tools()
+            try:
+                ctx.tools["waltz_bind"]["handler"](
+                    {
+                        "route_id": "personal",
+                        "session_key": "discord:channel:owner",
+                        "sources": ["fake_inbox"],
+                        "seed": True,
+                    }
+                )
+                fake_source.items = [_make_item("fake_inbox", "secret-1", "Confidential Note")]
+                wake_resp = json.loads(
+                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
+                )
+                self.assertEqual(wake_resp["decision"], "DELIVERED")
+                handler = ctx.tools["waltz_get_wake_payload"]["handler"]
+
+                # Unbound context fails closed even if caller injects session_key in args.
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value=None,
+                ):
+                    unbound = json.loads(
+                        handler({"outbox_id": 1, "session_key": "discord:channel:owner"})
+                    )
+                self.assertFalse(unbound["ok"])
+                self.assertEqual(unbound["error"], "session_key_required")
+                self.assertNotIn("Confidential Note", json.dumps(unbound))
+
+                # Different bound session fails closed even if caller passes owner session_key.
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value="discord:channel:attacker",
+                ):
+                    mismatch = json.loads(
+                        handler({"outbox_id": 1, "session_key": "discord:channel:owner"})
+                    )
+                self.assertFalse(mismatch["ok"])
+                self.assertEqual(mismatch["error"], "session_mismatch")
+                self.assertNotIn("Confidential Note", json.dumps(mismatch))
+
+                # Non-string route_id rejected cleanly.
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value="discord:channel:owner",
+                ):
+                    bad_route = json.loads(handler({"outbox_id": 1, "route_id": 42}))
+                    missing = json.loads(handler({"outbox_id": 999}))
+                self.assertFalse(bad_route["ok"])
+                self.assertEqual(bad_route["error"], "invalid_route_id")
+                self.assertFalse(missing["ok"])
+                self.assertEqual(missing["error"], "not_found")
+
+                # Expired outbox row is rejected.
+                ctx.allow_gateway_injection = False
+                fake_source.items.append(_make_item("fake_inbox", "secret-2", "Expiring Secret"))
+                failed_wake = json.loads(
+                    ctx.tools["waltz_wake_now"]["handler"]({"route_id": "personal"})
+                )
+                self.assertEqual(failed_wake["decision"], "DELIVERY_FAILED")
+                pending_rows = runtime.store.list_outbox("personal", status="pending")
+                self.assertEqual(len(pending_rows), 1)
+                expired_id = pending_rows[0].id
+                clock.advance(hours=7)
+                runtime.kernel.drain_pending_outbox("personal")
+
+                with mock.patch(
+                    "waltz.hermes_adapter.plugin._resolve_bound_session_key",
+                    return_value="discord:channel:owner",
+                ):
+                    expired = json.loads(handler({"outbox_id": expired_id}))
+                self.assertFalse(expired["ok"])
+                self.assertEqual(expired["error"], "expired")
+                self.assertNotIn("Expiring Secret", json.dumps(expired))
             finally:
                 runtime.close()
 

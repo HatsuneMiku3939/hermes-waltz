@@ -415,6 +415,27 @@ _WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "outbox_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": (
+                "Durable Outbox row ID referenced in the compact [hermes-waltz] wake pointer."
+            ),
+        },
+        "route_id": {
+            "type": "string",
+            "description": (
+                "Optional logical route_id sanity check; must match the outbox row's route."
+            ),
+        },
+    },
+    "required": ["outbox_id"],
+    "additionalProperties": False,
+}
+
 
 def _json_dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -839,6 +860,18 @@ class WaltzPluginRuntime:
                 "triage_token (used by full-mode triage runs)."
             ),
             emoji="📝",
+        )
+        self.ctx.register_tool(
+            name="waltz_get_wake_payload",
+            toolset="waltz",
+            schema=_WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
+            handler=self.handle_get_wake_payload,
+            description=(
+                "Fetch the full dynamically re-synthesized wake payload for a compact "
+                "[hermes-waltz] pointer trigger by outbox_id. Read-only and idempotent; "
+                "enforces fail-closed bound session ownership."
+            ),
+            emoji="📨",
         )
 
     def start_scheduler(self) -> None:
@@ -1490,6 +1523,33 @@ class WaltzPluginRuntime:
                 "triage_token": token,
             }
         )
+
+    def _handle_get_wake_payload(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Resolve the bound session context and fetch a wake payload by outbox_id."""
+        outbox_id = args.get("outbox_id")
+        raw_route_id = args.get("route_id")
+        if raw_route_id is None:
+            route_id: str | None = None
+        elif isinstance(raw_route_id, str):
+            stripped = raw_route_id.strip()
+            route_id = stripped or None
+        else:
+            return {
+                "ok": False,
+                "error": "invalid_route_id",
+                "message": "Optional 'route_id' must be a string.",
+            }
+        caller_session_key = _resolve_bound_session_key()
+        return self.kernel.render_outbox_payload(
+            outbox_id,
+            route_id=route_id,
+            session_key=caller_session_key,
+        )
+
+    def handle_get_wake_payload(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_get_wake_payload."""
+        del kwargs
+        return _json_dumps(self._handle_get_wake_payload(args))
 
 
 def register(ctx: Any) -> WaltzPluginRuntime:

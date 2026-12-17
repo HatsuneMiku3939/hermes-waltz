@@ -1193,6 +1193,38 @@ class TestWaltzStore(unittest.TestCase):
             self.assertIn("24h", status["summary_stats"])
             self.assertIn("7d", status["summary_stats"])
 
+    def test_get_outbox_by_id_found_and_missing(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-17T08:00:00+00:00"
+            store.upsert_route(
+                RouteConfig(route_id="personal", session_key="discord:1"),
+                now,
+            )
+            self.assertIsNone(store.get_outbox_by_id(999))
+
+            enqueued = store.enqueue_outbox(
+                "personal",
+                digest_hash="digest-by-id",
+                summary="trigger=poll changed_events=1",
+                payload_data={"trigger": "poll", "started_iso": now, "changed_items": []},
+                now_iso=now,
+                expires_at="2026-12-17T14:00:00+00:00",
+                items=[],
+                timer_ids=[],
+            )
+            self.assertIsNotNone(enqueued)
+            assert enqueued is not None
+
+            fetched = store.get_outbox_by_id(enqueued.id)
+            self.assertIsNotNone(fetched)
+            assert fetched is not None
+            self.assertEqual(fetched.id, enqueued.id)
+            self.assertEqual(fetched.route_id, "personal")
+            self.assertEqual(fetched.digest_hash, "digest-by-id")
+            self.assertEqual(fetched.status, "pending")
+            self.assertEqual(fetched.payload_data["trigger"], "poll")
+            self.assertIsNone(store.get_outbox_by_id(enqueued.id + 1))
+
 
 if __name__ == "__main__":
     unittest.main()
