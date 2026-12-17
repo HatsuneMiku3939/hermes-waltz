@@ -26,6 +26,7 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 2. **Baseline Seeding**: On initial `waltz_bind(seed=True)`, all currently visible items are recorded in `inbox_events` silently without triggering notifications.
 3. **Sliding-Window Historical Absorption**: Unseen items whose `metadata["timestamp"] < route.seeded_at` are silently absorbed (`historical_absorbed`) so deleting or archiving newer items never causes older items to surface as false-new alerts.
 4. **Source Error Isolation**: A failing or disconnected source records a structured entry in `source_errors` without blocking sibling sources in the same poll cycle.
+5. **First-Class Vanished Item Tracking & Bounded Refetch**: Query-scoped first-class sources support per-source `track_vanished` (default `true` for `googlecalendar` and future task/to-do sources, `false` for `gmail`; not supported on Custom Connectors). On healthy, non-truncated polls, items observed in the immediately preceding poll (`in_latest_poll = 1`) that drop out of the current poll are resolved once via a bounded batch read-only refetch (`max_refetch_per_poll`, default `10`), mapping `404`/`410` to `status: "deleted"` and falling back to synthetic `status: "vanished"` on cap overflow or transient `429`/`5xx` errors (see [Design 002](../design/002-vanished-item-refetch.md)).
 
 ---
 
