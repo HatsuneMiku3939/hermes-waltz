@@ -1231,6 +1231,12 @@ function initialDraft(route) {
       gmailCfg.max_results !== undefined && gmailCfg.max_results !== null
         ? String(gmailCfg.max_results)
         : '',
+    gmailTrackVanished:
+      typeof gmailCfg.track_vanished === 'boolean' ? gmailCfg.track_vanished : false,
+    gmailMaxRefetchPerPoll:
+      gmailCfg.max_refetch_per_poll !== undefined && gmailCfg.max_refetch_per_poll !== null
+        ? String(gmailCfg.max_refetch_per_poll)
+        : '10',
     gmailExtraParams: formatJsonObject(gmailCfg.extra_params),
     gcalCalendarId:
       typeof gcalCfg.calendar_id === 'string' && gcalCfg.calendar_id.trim()
@@ -1250,6 +1256,12 @@ function initialDraft(route) {
       'order_by' in gcalCfg
         ? (typeof gcalCfg.order_by === 'string' ? gcalCfg.order_by : '')
         : 'startTime',
+    gcalTrackVanished:
+      typeof gcalCfg.track_vanished === 'boolean' ? gcalCfg.track_vanished : true,
+    gcalMaxRefetchPerPoll:
+      gcalCfg.max_refetch_per_poll !== undefined && gcalCfg.max_refetch_per_poll !== null
+        ? String(gcalCfg.max_refetch_per_poll)
+        : '10',
     gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
@@ -2297,6 +2309,21 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
         }
         gmailCfg.max_results = maxRes
       }
+      const gmailMaxRefetch = Number(draft.gmailMaxRefetchPerPoll)
+      if (
+        draft.gmailMaxRefetchPerPoll.trim() === '' ||
+        !Number.isInteger(gmailMaxRefetch) ||
+        gmailMaxRefetch < 1 ||
+        gmailMaxRefetch > 50
+      ) {
+        setSaveFeedback({
+          kind: 'error',
+          text: 'Gmail max_refetch_per_poll must be an integer between 1 and 50.',
+        })
+        return
+      }
+      gmailCfg.track_vanished = Boolean(draft.gmailTrackVanished)
+      gmailCfg.max_refetch_per_poll = gmailMaxRefetch
       const parsedGmailExtra = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
       if (!parsedGmailExtra.ok) {
         setSaveFeedback({ kind: 'error', text: parsedGmailExtra.error })
@@ -2324,6 +2351,19 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
         })
         return
       }
+      const gcalMaxRefetch = Number(draft.gcalMaxRefetchPerPoll)
+      if (
+        draft.gcalMaxRefetchPerPoll.trim() === '' ||
+        !Number.isInteger(gcalMaxRefetch) ||
+        gcalMaxRefetch < 1 ||
+        gcalMaxRefetch > 50
+      ) {
+        setSaveFeedback({
+          kind: 'error',
+          text: 'Google Calendar max_refetch_per_poll must be an integer between 1 and 50.',
+        })
+        return
+      }
       const parsedGcalExtra = parseJsonObject(draft.gcalExtraParams, 'Google Calendar extra_params')
       if (!parsedGcalExtra.ok) {
         setSaveFeedback({ kind: 'error', text: parsedGcalExtra.error })
@@ -2335,6 +2375,8 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
         max_results: maxRes,
         single_events: Boolean(draft.gcalSingleEvents),
         order_by: draft.gcalOrderBy.trim() || null,
+        track_vanished: Boolean(draft.gcalTrackVanished),
+        max_refetch_per_poll: gcalMaxRefetch,
         extra_params: parsedGcalExtra.value,
       }
     }
@@ -3979,6 +4021,51 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                               }),
                             ],
                           }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-2',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                                  jsxs('span', {
+                                    className: 'hw-checkbox-row',
+                                    children: [
+                                      jsx(Checkbox, {
+                                        checked: Boolean(draft.gcalTrackVanished),
+                                        onCheckedChange: (val) =>
+                                          updateDraft({ gcalTrackVanished: Boolean(val) }),
+                                        'aria-label': `Track vanished events (track_vanished) for ${routeId}`,
+                                      }),
+                                      jsx('span', {
+                                        children: 'Refetch events that leave the poll window',
+                                      }),
+                                    ],
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', {
+                                    className: 'hw-label',
+                                    children: 'max_refetch_per_poll',
+                                  }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    min: 1,
+                                    max: 50,
+                                    step: 1,
+                                    placeholder: '10',
+                                    value: draft.gcalMaxRefetchPerPoll,
+                                    onChange: (e) =>
+                                      updateDraft({ gcalMaxRefetchPerPoll: e.target.value }),
+                                    'aria-label': `Google Calendar max_refetch_per_poll for ${routeId}`,
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
                           jsxs('label', {
                             className: 'hw-field',
                             children: [
@@ -4050,6 +4137,51 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                                     value: draft.gmailMaxResults,
                                     onChange: (e) =>
                                       updateDraft({ gmailMaxResults: e.target.value }),
+                                  }),
+                                ],
+                              }),
+                            ],
+                          }),
+                          jsxs('div', {
+                            className: 'hw-field-grid-2',
+                            children: [
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                                  jsxs('span', {
+                                    className: 'hw-checkbox-row',
+                                    children: [
+                                      jsx(Checkbox, {
+                                        checked: Boolean(draft.gmailTrackVanished),
+                                        onCheckedChange: (val) =>
+                                          updateDraft({ gmailTrackVanished: Boolean(val) }),
+                                        'aria-label': `Track vanished messages (track_vanished) for ${routeId}`,
+                                      }),
+                                      jsx('span', {
+                                        children: 'Refetch messages that leave the query window',
+                                      }),
+                                    ],
+                                  }),
+                                ],
+                              }),
+                              jsxs('label', {
+                                className: 'hw-field',
+                                children: [
+                                  jsx('span', {
+                                    className: 'hw-label',
+                                    children: 'max_refetch_per_poll',
+                                  }),
+                                  jsx(Input, {
+                                    type: 'number',
+                                    min: 1,
+                                    max: 50,
+                                    step: 1,
+                                    placeholder: '10',
+                                    value: draft.gmailMaxRefetchPerPoll,
+                                    onChange: (e) =>
+                                      updateDraft({ gmailMaxRefetchPerPoll: e.target.value }),
+                                    'aria-label': `Gmail max_refetch_per_poll for ${routeId}`,
                                   }),
                                 ],
                               }),

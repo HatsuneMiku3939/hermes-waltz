@@ -12,9 +12,9 @@ After this change, first-class Inbox adapters support per-source `track_vanished
 
 ## Progress
 
-- [x] (2026-12-17 08:15Z) Milestone 1 (PR 1): Authored `docs/design/002-vanished-item-refetch.md`, updated `docs/design/README.md`, `docs/design/001-architecture.md`, `docs/prd/003-sources-triage-automation.md`, `docs/exec-plans/active/README.md`, and created this ExecPlan (`docs/exec-plans/active/vanished-item-refetch.md`).
-- [x] (2026-12-17 08:25Z) Milestone 2 (PR 2): Implemented `in_latest_poll` tracking in `WaltzStore`, `RefetchResult` and cap constants in `waltz/kernel/models.py`, generalized vanished-item detection and bounded refetch orchestration in `WaltzKernel`, `refetch_items()` in `GmailSource` and `GoogleCalendarSource`, `READONLY_CONNECTOR_ALLOWLIST` and `is_not_found_connector_error()` in `waltz/sources/connector_port.py`, `source_configs` registry/validation wiring, and comprehensive store/source/engine unit tests.
-- [ ] Milestone 3 (PR 3): Add `track_vanished` controls in Webapp Settings UI (`desktop/plugin.js`), update `skills/hermes-waltz/SKILL.md`, bump version metadata to `0.15.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archive this ExecPlan to `docs/exec-plans/completed/2026-12-vanished-item-refetch.md`.
+- [x] (2026-12-17 08:15Z) Milestone 1 (PR 1, `#86`): Authored `docs/design/002-vanished-item-refetch.md`, updated `docs/design/README.md`, `docs/design/001-architecture.md`, `docs/prd/003-sources-triage-automation.md`, `docs/exec-plans/active/README.md`, and created this ExecPlan (`docs/exec-plans/active/vanished-item-refetch.md`).
+- [x] (2026-12-17 08:25Z) Milestone 2 (PR 2, `#87`): Implemented `in_latest_poll` tracking in `WaltzStore`, `RefetchResult` and cap constants in `waltz/kernel/models.py`, generalized vanished-item detection and bounded refetch orchestration in `WaltzKernel`, `refetch_items()` in `GmailSource` and `GoogleCalendarSource`, `READONLY_CONNECTOR_ALLOWLIST` and `is_not_found_connector_error()` in `waltz/sources/connector_port.py`, `source_configs` registry/validation wiring, and comprehensive store/source/engine unit tests.
+- [x] (2026-12-17 08:35Z) Milestone 3 (PR 3): Added `track_vanished` and `max_refetch_per_poll` controls for `googlecalendar` and `gmail` in `desktop/plugin.js` plus Dashboard API round-trip/validation tests, updated `skills/hermes-waltz/SKILL.md`, bumped version metadata to `0.15.0` (`plugin.yaml`, `pyproject.toml`, `dashboard/manifest.json`, `CHANGELOG.md`), and archived this ExecPlan to `docs/exec-plans/completed/2026-12-vanished-item-refetch.md`.
 
 ## Surprises & Discoveries
 
@@ -52,7 +52,13 @@ After this change, first-class Inbox adapters support per-source `track_vanished
 
 ## Outcomes & Retrospective
 
-To be completed after Milestone 3.
+All three milestones for `v0.15.0` are complete:
+
+- **Design & Documentation (PR `#86`):** Defined the contract for first-class vanished-item detection and bounded batch refetch in `docs/design/002-vanished-item-refetch.md` and aligned `docs/design/001-architecture.md` and `docs/prd/003-sources-triage-automation.md`.
+- **Kernel, Store & First-Class Adapters (PR `#87`):** Shipped idempotent `in_latest_poll` tracking, generalized vanished-item detection and bounded refetch orchestration in `WaltzKernel`, `refetch_items()` on `GoogleCalendarSource` (`EVENTS_GET`) and `GmailSource` (`FETCH_MESSAGE_BY_MESSAGE_ID` with `format="metadata"`), strict read-only allowlist enforcement, and unit tests covering state transitions, burst overflow fallback, transient error fallback, truncated polls, and zero-loop guarantees.
+- **Webapp UI, Operator Skill & `0.15.0` Release (PR 3):** Exposed `track_vanished` and `max_refetch_per_poll` (`1`–`50`) controls for `googlecalendar` and `gmail` in `desktop/plugin.js` (leaving Custom Connectors untouched), added Dashboard API round-trip and validation tests, documented the behavior in `skills/hermes-waltz/SKILL.md`, bumped version metadata to `0.15.0`, and archived this ExecPlan.
+
+**Key takeaway:** Separating `in_latest_poll` from `last_seen_at` prevented re-triage loops on refetched active items (e.g., emails marked read) without requiring per-source special cases, and keeping burst overflow and transient error fallbacks stateless avoided retry queues and API storms.
 
 ## Context and Orientation
 
@@ -186,7 +192,14 @@ Verify plugin manifest after Milestone 3:
 
 ## Artifacts and Notes
 
-To be populated with verification transcripts during Milestones 2 and 3.
+Milestone 3 verification results (2026-12-17, branch `release/v0.15.0`):
+
+- `ruff check .`: `All checks passed!`
+- `ruff format --check .`: `70 files already formatted`
+- `PYTHONPATH=. pytest`: `197 passed, 10 skipped`
+- `node --check desktop/plugin.js`: exit `0`
+- `waltz/kernel/` import isolation check: exit `0`
+- `hermes plugins validate .`: `Validation passed.`
 
 ## Interfaces and Dependencies
 

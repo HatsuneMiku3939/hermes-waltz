@@ -2,6 +2,12 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.15.0] — 2026-12-17
+
+### Added
+- **First-Class Vanished-Item Detection & Bounded Batch Refetch (PR `#86`, PR `#87`):** Added additive `in_latest_poll` tracking on `inbox_events`, `RefetchResult` and `max_refetch_per_poll` cap constants (`default 10`, range `1`–`50`) in `waltz/kernel/models.py`, generalized vanished-item detection in `WaltzKernel`, and bounded `refetch_items()` hooks on `GoogleCalendarSource` (`connectors__googlecalendar__EVENTS_GET`, `track_vanished` default `true`) and `GmailSource` (`connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID` with `format="metadata"`, `track_vanished` default `false`). Confirmed `404`/`410`/`NOT_FOUND` responses emit `status: "deleted"`, while burst overflows (`len(vanished) > max_refetch_per_poll`) and transient `429`/`5xx` failures fall back once to `status: "vanished"` without API storms or re-triage loops.
+- **Webapp Settings UI Controls & Operator Documentation:** Added `track_vanished` checkboxes and `max_refetch_per_poll` (`1`–`50`) numeric inputs to the `googlecalendar` and `gmail` configuration cards in `desktop/plugin.js` (keeping Custom Connectors excluded), added Dashboard API round-trip/validation tests, and documented vanished-item refetch behavior and defaults in `skills/hermes-waltz/SKILL.md`.
+
 ## [0.14.0] — 2026-12-17
 
 ### Added
