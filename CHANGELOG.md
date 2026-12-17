@@ -2,6 +2,11 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.13.1] — 2026-12-17
+
+### Fixed
+- **Ephemeral Full Triage Session Cleanup:** Extract the `session_id: <id>` line printed to `stderr` by `hermes chat --oneshot -Q` in `HermesTriageFilter._triage_full()` and run best-effort `hermes sessions delete --yes <session_id>` in a `finally:` block (across success, error, and timeout paths) so ephemeral Full Triage runs do not clutter mobile/REST session lists while preserving Hermes one-shot runtime optimizations.
+
 ## [0.13.0] — 2026-12-16
 
 ### Added

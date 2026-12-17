@@ -1108,6 +1108,274 @@ class TestHermesTriageFilter(unittest.TestCase):
         self.assertLess(cmd.index("--model"), cmd.index("-q"))
         self.assertLess(cmd.index("--provider"), cmd.index("-q"))
 
+    def test_full_mode_deletes_ephemeral_session_on_primary_and_fallback_success(self) -> None:
+        item = _make_item("gmail", "msg-clean", "Flight update")
+
+        # 1. Primary path via waltz_record_triage SQLite ledger
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            recorded_calls: list[tuple[list[str], dict[str, Any]]] = []
+            try:
+
+                def primary_runner(
+                    cmd: list[str], **kwargs: Any
+                ) -> subprocess.CompletedProcess[str]:
+                    recorded_calls.append((list(cmd), dict(kwargs)))
+                    if cmd[1] == "chat":
+                        match = re.search(r'triage_token="([^"]+)"', cmd[-1])
+                        assert match is not None
+                        ctx.tools["waltz_record_triage"]["handler"](
+                            {
+                                "triage_token": match.group(1),
+                                "notify": False,
+                                "urgency": "low",
+                                "reason": "archived silently",
+                                "selected_item_ids": [],
+                            }
+                        )
+                        return subprocess.CompletedProcess(
+                            args=cmd,
+                            returncode=0,
+                            stdout="Done!",
+                            stderr="\nsession_id: local-abc123\n",
+                        )
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+                triage_filter = HermesTriageFilter(
+                    hermes_bin="/usr/local/bin/hermes",
+                    store=runtime.store,
+                    subprocess_runner=primary_runner,
+                )
+                decision = triage_filter.triage(
+                    "personal", [item], "route=personal", triage_mode="full"
+                )
+                self.assertFalse(decision.should_notify)
+                self.assertEqual(len(recorded_calls), 2)
+                self.assertEqual(
+                    recorded_calls[1][0],
+                    ["/usr/local/bin/hermes", "sessions", "delete", "--yes", "local-abc123"],
+                )
+                self.assertEqual(recorded_calls[1][1]["timeout"], 15.0)
+                self.assertTrue(recorded_calls[1][1]["capture_output"])
+                self.assertTrue(recorded_calls[1][1]["text"])
+                self.assertFalse(recorded_calls[1][1]["check"])
+            finally:
+                runtime.close()
+
+        # 2. Secondary stdout JSON fallback path
+        fallback_calls: list[list[str]] = []
+
+        def fallback_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            fallback_calls.append(list(cmd))
+            if cmd[1] == "chat":
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "notify": True,
+                            "urgency": "high",
+                            "reason": "urgent alert",
+                            "selected_item_ids": ["msg-clean"],
+                        }
+                    ),
+                    stderr="\nsession_id: local-abc123\n",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        fallback_filter = HermesTriageFilter(hermes_bin="hermes", subprocess_runner=fallback_runner)
+        decision2 = fallback_filter.triage("personal", [item], "route=personal", triage_mode="full")
+        self.assertTrue(decision2.should_notify)
+        self.assertEqual(len(fallback_calls), 2)
+        self.assertEqual(
+            fallback_calls[1],
+            ["hermes", "sessions", "delete", "--yes", "local-abc123"],
+        )
+
+    def test_full_mode_deletes_ephemeral_session_on_nonzero_exit_and_timeout(self) -> None:
+        item = _make_item("gmail", "msg-err", "Alert")
+
+        # 1. Non-zero exit still deletes ephemeral session before raising RuntimeError
+        nonzero_calls: list[list[str]] = []
+
+        def nonzero_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            nonzero_calls.append(list(cmd))
+            if cmd[1] == "chat":
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=1,
+                    stdout="",
+                    stderr="provider error\nsession_id: local-err42\n",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        triage_nonzero = HermesTriageFilter(subprocess_runner=nonzero_runner)
+        with self.assertRaises(RuntimeError) as ctx_nonzero:
+            triage_nonzero.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("exited with code 1", str(ctx_nonzero.exception))
+        self.assertEqual(len(nonzero_calls), 2)
+        self.assertEqual(
+            nonzero_calls[1],
+            ["hermes", "sessions", "delete", "--yes", "local-err42"],
+        )
+
+        # 2. TimeoutExpired with bytes stderr containing session_id still deletes session
+        timeout_calls: list[list[str]] = []
+
+        def timeout_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            timeout_calls.append(list(cmd))
+            if cmd[1] == "chat":
+                raise subprocess.TimeoutExpired(
+                    cmd=cmd,
+                    timeout=30.0,
+                    stderr=b"\nsession_id: local-timeout99\n",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        triage_timeout = HermesTriageFilter(subprocess_runner=timeout_runner)
+        with self.assertRaises(RuntimeError) as ctx_timeout:
+            triage_timeout.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("timed out", str(ctx_timeout.exception))
+        self.assertEqual(len(timeout_calls), 2)
+        self.assertEqual(
+            timeout_calls[1],
+            ["hermes", "sessions", "delete", "--yes", "local-timeout99"],
+        )
+
+    def test_full_mode_skips_session_delete_when_missing_or_unsafe_session_id(self) -> None:
+        item = _make_item("gmail", "msg-unsafe", "Update")
+        for stderr_val in ("", "warning: something happened\n", "session_id: --all\n"):
+            calls: list[list[str]] = []
+
+            def runner(
+                cmd: list[str],
+                _stderr: str = stderr_val,
+                _calls: list[list[str]] = calls,
+                **_kwargs: Any,
+            ) -> subprocess.CompletedProcess[str]:
+                _calls.append(list(cmd))
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "ok",
+                            "selected_item_ids": [],
+                        }
+                    ),
+                    stderr=_stderr,
+                )
+
+            triage_filter = HermesTriageFilter(subprocess_runner=runner)
+            decision = triage_filter.triage("personal", [item], "ctx", triage_mode="full")
+            self.assertFalse(decision.should_notify)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], "chat")
+
+    def test_full_mode_session_delete_failure_is_best_effort_and_logs_warning(self) -> None:
+        item = _make_item("gmail", "msg-best-effort", "Important")
+
+        # 1. Non-zero exit from sessions delete
+        def delete_nonzero_runner(
+            cmd: list[str], **_kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
+            if cmd[1] == "chat":
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "notify": True,
+                            "urgency": "high",
+                            "reason": "must notify",
+                            "selected_item_ids": ["msg-best-effort"],
+                        }
+                    ),
+                    stderr="session_id: local-fail1\n",
+                )
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=1,
+                stdout="",
+                stderr="db locked Bearer secret-token-xyz",
+            )
+
+        filter_nonzero = HermesTriageFilter(subprocess_runner=delete_nonzero_runner)
+        with self.assertLogs("waltz.hermes_adapter.filter_port", level="WARNING") as cm1:
+            decision1 = filter_nonzero.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertTrue(decision1.should_notify)
+        self.assertEqual(decision1.urgency, "high")
+        log_text1 = "\n".join(cm1.output)
+        self.assertIn("local-fail1", log_text1)
+        self.assertIn("[REDACTED]", log_text1)
+        self.assertNotIn("secret-token-xyz", log_text1)
+
+        # 2. Exception raised during sessions delete
+        def delete_raises_runner(
+            cmd: list[str], **_kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
+            if cmd[1] == "chat":
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "quiet",
+                            "selected_item_ids": [],
+                        }
+                    ),
+                    stderr="session_id: local-fail2\n",
+                )
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=15.0)
+
+        filter_raises = HermesTriageFilter(subprocess_runner=delete_raises_runner)
+        with self.assertLogs("waltz.hermes_adapter.filter_port", level="WARNING") as cm2:
+            decision2 = filter_raises.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(decision2.should_notify)
+        self.assertIn("local-fail2", "\n".join(cm2.output))
+
+    def test_full_mode_uses_last_valid_session_id_line_from_stderr(self) -> None:
+        item = _make_item("gmail", "msg-multi", "Notice")
+        calls: list[list[str]] = []
+
+        def runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(list(cmd))
+            if cmd[1] == "chat":
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "notify": False,
+                            "urgency": "low",
+                            "reason": "ok",
+                            "selected_item_ids": [],
+                        }
+                    ),
+                    stderr=(
+                        "session_id: earlier-111\n"
+                        "some log output\n"
+                        "  SESSION_ID: final_222.abc  \n"
+                        "session_id: --ignored-flag\n"
+                    ),
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        triage_filter = HermesTriageFilter(subprocess_runner=runner)
+        decision = triage_filter.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertFalse(decision.should_notify)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1],
+            ["hermes", "sessions", "delete", "--yes", "final_222.abc"],
+        )
+
 
 class TestHermesDeliveryAdapter(unittest.TestCase):
     def test_delegates_to_inject_message_and_respects_gateway_policy(self) -> None:
