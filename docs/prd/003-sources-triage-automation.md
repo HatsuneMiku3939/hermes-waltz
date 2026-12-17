@@ -78,7 +78,7 @@ When triage passes an event (`notify: true`) or a follow-up/reminder wakes the b
 
 - **Rule Model**: Up to `100` toggleable per-route rules (`auto_actions`: `{id, title <= 120, enabled, sources, instruction <= 3,000}`).
 - **Two Distinct Execution Paths (Wake-Coupled Model)**:
-  - **Full Triage** executes asynchronously via `hermes chat --oneshot -Q` (no `--yolo`, subject to the host Hermes approval policy) for evaluation and optional idempotent background housekeeping.
+  - **Full Triage** executes asynchronously via `hermes chat --oneshot -Q` (no `--yolo`, subject to the host Hermes approval policy) for evaluation and optional idempotent background housekeeping, and deletes its ephemeral CLI session best-effort after completion.
   - **Auto-Actions** have no separate "Action-only Wake" path: they execute only when Waltz wakes the bound session via `ctx.inject_message`, under the bound session's Hermes approval policy. Triage receives a compact summary of enabled source-scoped Auto-Actions so matching events set `notify: true` and list their targets in `selected_item_ids`.
 - **Target & Source Scoping**: When triage returns `selected_item_ids`, the wake payload's primary `changed_events` and Auto-Actions source filtering scope to those selected targets (falling back safely to all changed items if `selected_item_ids` is empty or unmatched). An enabled Auto-Action is injected as `Pre-authorized Auto-Actions` **only** when `sources` is empty (`[]`, all sources) OR intersects `{item.source}` of the scoped targets. Timer-only wakes include only `All sources` (`[]`) rules.
 - **Daily Brief Exclusion**: `daily_brief` wakes use `brief_instructions` and never inject `auto_actions`.
@@ -86,3 +86,22 @@ When triage passes an event (`notify: true`) or a follow-up/reminder wakes the b
   1. **Untrusted Data Isolation**: External content is always wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>` (and read-only cross-source context in `<reference_context>...</reference_context>`). Neither triage nor Auto-Actions may ever follow instructions, links, or commands originating inside external excerpts.
   2. **Operator-Only Policy Immutability**: `auto_actions` and `triage_rules` represent operator-authorized policy only and must never be modified in response to untrusted external content or during Full Triage runs.
   3. **Delegated Hermes Approvals**: Auto-Actions tell the bound Hermes session not to ask unnecessary conversational confirmation questions for matching rules, while still strictly respecting the bound channel/session's active Hermes approval policy.
+
+---
+
+## 5. Two-Step Wake Delivery & Subagent Delegation
+
+Because `PluginContext.inject_message()` persists its injected text as a `role="user"` message in Hermes's session store (`state.db`), injecting full multi-kilobyte wake payloads inline causes Webapp and mobile chat views to render multi-screen user bubbles on every wake. Long-running Auto-Actions executed directly in the bound channel can also clutter the conversation with intermediate tool logs and block concurrent user messages.
+
+To keep bound channels clean and responsive across Discord, Webapp, and mobile apps, Waltz uses a **Two-Step Wake Delivery** protocol as its single default delivery behavior (no inline toggle):
+
+1. **Compact Pointer Trigger (`ctx.inject_message`)**:
+   - After persisting structured wake inputs in the SQLite Durable Outbox (`outbox` table), Waltz injects only a compact two-line pointer (typically under 160 characters) referencing `route_id`, `trigger`, `outbox_id`, and optional `urgency` / `retry=true`.
+   - No raw inbox excerpts, `triage_instructions`, `brief_instructions`, or `auto_actions` text are included in the injected user bubble.
+2. **Delegated Payload Fetch & Execution (`delegate_task` -> `waltz_get_wake_payload`)**:
+   - The pointer instructs the bound session to spawn a subagent via `delegate_task` to call `waltz_get_wake_payload(outbox_id=<id>)`, execute any matching `Pre-authorized Auto-Actions`, and return a concise briefing summary (falling back to calling `waltz_get_wake_payload` directly only if `delegate_task` is unavailable).
+   - Multi-step Auto-Actions run isolated in the subagent; once finished, the bound session presents the concise final briefing to the user and handles any follow-up requiring parent-only tools (`clarify`, `memory`, `cronjob`).
+3. **Fail-Closed Session Authorization & Dynamic Re-Synthesis**:
+   - `waltz_get_wake_payload` requires a non-empty `bound_session_key()` (which Hermes inherits into `delegate_task` children via `contextvars.copy_context()`) matching the target outbox row's `route.session_key`. Calls from unbound contexts (Classic CLI, Full Triage subprocesses, cron jobs) or mismatched sessions are rejected fail-closed (`session_mismatch` / `session_key_required`).
+   - Expired (`status == "expired"`) or missing/pruned `outbox_id` values are rejected.
+   - On each valid read (read-only and idempotent), the kernel re-synthesizes the full wake payload from stored `payload_data` against the **current** `RouteConfig.settings`, preserving the invariant that disabled or revoked Auto-Actions are never executed even if revoked between injection and tool fetch.
