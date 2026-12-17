@@ -342,6 +342,7 @@ hermes-waltz/
 - [Sources, Triage & Post-Triage Automation (`docs/prd/003-sources-triage-automation.md`)](docs/prd/003-sources-triage-automation.md)
 - [Design Principles (`docs/design/000-principles.md`)](docs/design/000-principles.md)
 - [Kernel & Plugin Architecture (`docs/design/001-architecture.md`)](docs/design/001-architecture.md)
+- [Security Model (`docs/design/004-security-model.md`)](docs/design/004-security-model.md)
 - [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
 
 ---
