@@ -2,56 +2,36 @@ body:
   - type: markdown
     attributes:
       value: |
-        Share your Waltz setup with the community! Working examples, experiments, and untested recipes are all welcome. Be clear about what you actually verified, and use synthetic or sanitized example data. Do not share credentials, personal records, or raw runtime databases.
+        What have you got Waltz and Hermes doing together? We'd love to see your setup, even if it's still an experiment. A few sentences are enough — no code or screenshots required. Please leave out passwords, tokens, and personal information.
   - type: textarea
-    id: use-case
+    id: what
     attributes:
-      label: Use case
-      description: What are you trying to automate, and when is it useful?
+      label: What did you automate?
+      description: Tell us what you wanted your assistant to do and what starts the automation.
+      placeholder: |
+        When a restaurant booking email arrives, I'd like Hermes to add the reservation to my calendar.
     validations:
       required: true
   - type: textarea
-    id: input-outcome
+    id: how
     attributes:
-      label: Example input and expected outcome
-      description: Show a synthetic input, the trigger or schedule, and what Waltz or Hermes should do. If the recipe is brief-only or on-demand, say so.
+      label: How does it work?
+      description: In your own words, what does Waltz notice, and what does Hermes do next?
+      placeholder: |
+        Waltz watches my inbox. If an email confirms a booking, Hermes checks my calendar and adds it if it isn't already there.
     validations:
       required: true
   - type: textarea
-    id: requirements
+    id: setup
     attributes:
-      label: Tools, connectors, and permissions
-      description: List required Hermes tools or skills, Inbox sources, action tools, permissions, and relevant versions. Distinguish read-only monitoring from write actions and approvals.
+      label: Want to share your setup?
+      description: Share any rules, instructions, skills, tools, or screenshots that might help someone try it themselves. Only include what you're comfortable sharing.
     validations:
       required: false
   - type: textarea
-    id: configuration
+    id: result
     attributes:
-      label: Configuration or skill instructions
-      description: Share reproducible route settings, triage rules, Auto-Actions, brief instructions, or skill text. Redact credentials and personal information.
-    validations:
-      required: false
-  - type: textarea
-    id: safety
-    attributes:
-      label: Safety boundaries and limitations
-      description: When should the automation stay silent, stop, avoid duplicate actions, or ask for approval? Include known limitations.
-    validations:
-      required: false
-  - type: dropdown
-    id: verification-status
-    attributes:
-      label: Verification status
-      options:
-        - Verified in daily use
-        - Tested in a controlled environment
-        - Untested recipe or experiment
-    validations:
-      required: true
-  - type: textarea
-    id: verification-details
-    attributes:
-      label: Verification details
-      description: Explain how you confirmed the result, what environment you used, or what still needs to be tested. Attach sanitized screenshots if useful.
+      label: How's it going?
+      description: Is this part of your daily routine, an experiment, or just an idea? What works well, and when do you prefer Hermes to ask first or leave things alone?
     validations:
       required: false
