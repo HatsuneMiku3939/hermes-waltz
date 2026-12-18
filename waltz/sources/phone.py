@@ -28,10 +28,7 @@ def _extract_error(payload: Any) -> str | None:
         if isinstance(err, dict):
             code = str(err.get("code") or "").strip()
             message = str(err.get("message") or "").strip()
-            if code and message:
-                detail = f"{code}: {message}"
-            else:
-                detail = code or message or "DEVICE_ERROR"
+            detail = f"{code}: {message}" if code and message else code or message or "DEVICE_ERROR"
         else:
             detail = str(err)
         if status and status != "succeeded":

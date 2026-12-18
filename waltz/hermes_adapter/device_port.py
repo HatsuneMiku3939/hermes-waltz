@@ -86,8 +86,9 @@ class HermesDeviceAdapter:
         call_id: str,
     ) -> Any:
         # Background ticks have no per-turn secret scope; bind the owner home
-        # context-locally (never mutating process env) and, when multiplexing, the profile
-        # secret scope so get_secret does not fail closed.
+        # context-locally (never mutating process env) and bind the profile secret
+        # scope when multiplexing or using a foreign owner home, so get_secret does
+        # not fail closed.
         try:
             from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
             from hermes_cli.profile_env import is_process_home
@@ -107,11 +108,13 @@ class HermesDeviceAdapter:
                     set_hermes_home_override(str(self._owner_home)),
                 )
             home = Path(self._owner_home if self._owner_home is not None else get_hermes_home())
-            if not is_multiplex_active():
-                # launch_body resolves the process home, not the context override; entering it
-                # for a foreign owner would leak launch secrets if multiplexing flips mid-dispatch.
-                if self._owner_home is None or is_process_home(self._owner_home):
-                    stack.enter_context(launch_body())
+            # launch_body resolves the process home, not the context override, so only use it
+            # when not multiplexing and the owner home is absent or is the process home; a
+            # foreign owner profile needs its own secret scope bound.
+            if not is_multiplex_active() and (
+                self._owner_home is None or is_process_home(self._owner_home)
+            ):
+                stack.enter_context(launch_body())
             else:
                 stack.callback(
                     reset_secret_scope,

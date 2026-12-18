@@ -749,7 +749,7 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         self.assertIn("RuntimeError: scope boom", res["error"])
         self.assertEqual(events, ["set_home:/owner/home", "reset_home:home-tok"])
 
-    def test_foreign_owner_home_skips_launch_body_when_not_multiplexed(self) -> None:
+    def test_foreign_owner_home_binds_profile_secret_scope_when_not_multiplexed(self) -> None:
         import contextlib
 
         events: list[str] = []
@@ -784,9 +784,16 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             finally:
                 events.append("exit")
 
+        def set_secret_scope(scope: str, *, profile_home: str) -> str:
+            events.append(f"set:{scope}:{profile_home}")
+            return "tok"
+
+        def reset_secret_scope(token: str) -> None:
+            events.append(f"reset:{token}")
+
         secret_scope.is_multiplex_active = lambda: False
-        secret_scope.set_secret_scope = lambda scope, *, profile_home: "tok"
-        secret_scope.reset_secret_scope = lambda token: None
+        secret_scope.set_secret_scope = set_secret_scope
+        secret_scope.reset_secret_scope = reset_secret_scope
         agent_mod.secret_scope = secret_scope
         profile_env.is_process_home = is_process_home
         hermes_cli.profile_env = profile_env
@@ -828,7 +835,9 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             events,
             [
                 "set_home:/foreign/home",
+                "set:owner:/foreign/home:/foreign/home",
                 "dispatch",
+                "reset:tok",
                 "reset_home:home-tok",
             ],
         )

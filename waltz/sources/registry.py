@@ -243,6 +243,4 @@ class SourceRegistry:
         device: DevicePort | None = None,
     ) -> list[SourceAdapter]:
         """Instantiate an ordered list of SourceAdapters (empty list is valid)."""
-        return [
-            self.build(spec, connector=connector, clock=clock, device=device) for spec in specs
-        ]
+        return [self.build(spec, connector=connector, clock=clock, device=device) for spec in specs]

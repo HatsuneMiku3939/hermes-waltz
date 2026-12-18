@@ -484,9 +484,7 @@ def validate_source_configs(
                     minimum=0,
                     maximum=20,
                 )
-            if "include_undated" in cleaned and not isinstance(
-                cleaned["include_undated"], bool
-            ):
+            if "include_undated" in cleaned and not isinstance(cleaned["include_undated"], bool):
                 raise ValueError(
                     "'source_configs.phone_reminders.include_undated' must be a boolean."
                 )
