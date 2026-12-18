@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
+import os
+import sys
 import tempfile
+import threading
+import types
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 from dashboard.plugin_api import WaltzDashboardService, create_router
+from waltz.hermes_adapter.db_path import pointer_file_path, record_active_db_path
 from waltz.kernel.models import (
     DEFAULT_BRIEF_INSTRUCTIONS,
     DEFAULT_TRIAGE_INSTRUCTIONS,
@@ -966,6 +975,240 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             ):
                 self.assertIn(key, bucket)
                 self.assertIsInstance(bucket[key], int)
+
+    def test_profile_request_read_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            profile_a = root / "profile-a"
+            profile_b = profile_a / "profiles" / "work"
+
+            db_a = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-aaa" / "waltz.db"
+            db_b = profile_b / "plugin-data" / "agent-plugin-hermes-waltz-bbb" / "waltz.db"
+
+            def _seed_shared_route(
+                db_path: Path,
+                *,
+                session_key: str,
+                timezone: str,
+                label: str,
+                instructions: str,
+            ) -> None:
+                with WaltzStore(db_path) as store:
+                    store.upsert_route(
+                        RouteConfig(
+                            route_id="shared",
+                            session_key=session_key,
+                            sources=("weather",),
+                            poll_interval_sec=600,
+                            daily_brief_time="08:00",
+                            timezone=timezone,
+                            settings={
+                                "brief_instructions": instructions,
+                                "source_configs": {
+                                    "weather": {
+                                        "latitude": 37.5665,
+                                        "longitude": 126.978,
+                                        "label": label,
+                                    }
+                                },
+                            },
+                        ),
+                        "2026-12-18T00:00:00+00:00",
+                    )
+
+            _seed_shared_route(
+                db_a,
+                session_key="telegram:dm:profile-a",
+                timezone="Asia/Seoul",
+                label="Profile-A",
+                instructions="PROFILE_A_BRIEF",
+            )
+            _seed_shared_route(
+                db_b,
+                session_key="telegram:dm:profile-b",
+                timezone="America/New_York",
+                label="Profile-B",
+                instructions="PROFILE_B_BRIEF",
+            )
+            record_active_db_path(db_a, hermes_home=profile_a)
+            record_active_db_path(db_b, hermes_home=profile_b)
+
+            home_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+                "test_dashboard_profile_home", default=None
+            )
+            active_barrier: dict[str, threading.Barrier | None] = {"barrier": None}
+
+            hermes_constants = types.ModuleType("hermes_constants")
+
+            def get_hermes_home() -> str:
+                barrier = active_barrier["barrier"]
+                if barrier is not None:
+                    barrier.wait()
+                return home_var.get() or str(profile_a)
+
+            hermes_constants.get_hermes_home = get_hermes_home
+
+            shared_service = WaltzDashboardService()
+            shared_router = create_router(shared_service)
+            app = FastAPI()
+            app.include_router(shared_router, prefix="/api/plugins/hermes-waltz")
+
+            def _wrap_profile_asgi(inner_app: Any, target_home: Path) -> Any:
+                async def _asgi(scope: Any, receive: Any, send: Any) -> None:
+                    token = home_var.set(str(target_home))
+                    try:
+                        await inner_app(scope, receive, send)
+                    finally:
+                        home_var.reset(token)
+
+                return _asgi
+
+            ambient_home = str(profile_a)
+            with (
+                mock.patch.dict(sys.modules, {"hermes_constants": hermes_constants}),
+                mock.patch.dict(os.environ, {"HERMES_HOME": ambient_home}, clear=False),
+            ):
+                client_a = TestClient(_wrap_profile_asgi(app, profile_a))
+                client_b = TestClient(_wrap_profile_asgi(app, profile_b))
+
+                # 1. Overlapping GET /overview requests through the single shared service/router.
+                active_barrier["barrier"] = threading.Barrier(2, timeout=5.0)
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                        fut_a = pool.submit(client_a.get, "/api/plugins/hermes-waltz/overview")
+                        fut_b = pool.submit(client_b.get, "/api/plugins/hermes-waltz/overview")
+                        resp_a = fut_a.result(timeout=5.0)
+                        resp_b = fut_b.result(timeout=5.0)
+                finally:
+                    active_barrier["barrier"] = None
+
+                self.assertEqual(resp_a.status_code, 200)
+                self.assertEqual(resp_b.status_code, 200)
+                body_a = resp_a.json()
+                body_b = resp_b.json()
+                self.assertEqual(body_a["db_path"], str(db_a.resolve()))
+                self.assertEqual(body_b["db_path"], str(db_b.resolve()))
+                self.assertEqual(len(body_a["routes"]), 1)
+                self.assertEqual(len(body_b["routes"]), 1)
+                route_a = body_a["routes"][0]["route"]
+                route_b = body_b["routes"][0]["route"]
+                self.assertEqual(route_a["route_id"], "shared")
+                self.assertEqual(route_b["route_id"], "shared")
+                self.assertEqual(route_a["timezone"], "Asia/Seoul")
+                self.assertEqual(route_b["timezone"], "America/New_York")
+                self.assertEqual(route_a["settings"]["brief_instructions"], "PROFILE_A_BRIEF")
+                self.assertEqual(route_b["settings"]["brief_instructions"], "PROFILE_B_BRIEF")
+                self.assertEqual(
+                    route_a["settings"]["source_configs"]["weather"]["label"], "Profile-A"
+                )
+                self.assertEqual(
+                    route_b["settings"]["source_configs"]["weather"]["label"], "Profile-B"
+                )
+                self.assertEqual(os.environ.get("HERMES_HOME"), ambient_home)
+
+                # 2. Overlapping POST /routes/shared/wake for B and GET /overview for A:
+                #    only B's DB gets manual_wake_requested; A remains untouched.
+                active_barrier["barrier"] = threading.Barrier(2, timeout=5.0)
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                        fut_wake_b = pool.submit(
+                            client_b.post, "/api/plugins/hermes-waltz/routes/shared/wake"
+                        )
+                        fut_overview_a = pool.submit(
+                            client_a.get, "/api/plugins/hermes-waltz/overview"
+                        )
+                        wake_b = fut_wake_b.result(timeout=5.0)
+                        overview_a = fut_overview_a.result(timeout=5.0)
+                finally:
+                    active_barrier["barrier"] = None
+
+                self.assertEqual(wake_b.status_code, 200)
+                self.assertEqual(wake_b.json(), {"ok": True, "queued": True})
+                self.assertEqual(overview_a.status_code, 200)
+                self.assertEqual(overview_a.json()["db_path"], str(db_a.resolve()))
+                self.assertFalse(overview_a.json()["routes"][0]["route"]["pending_manual_wake"])
+
+                with WaltzStore(db_a) as store_a, WaltzStore(db_b) as store_b:
+                    meta_a = store_a.get_route_meta("shared")
+                    meta_b = store_b.get_route_meta("shared")
+                    assert meta_a is not None
+                    assert meta_b is not None
+                    self.assertFalse(meta_a["pending_manual_wake"])
+                    self.assertTrue(meta_b["pending_manual_wake"])
+
+                # 3. Missing B storage returns empty overview and 404 on wake, never exposing A
+                #    (even when client headers attempt to spoof profile A).
+                db_b.unlink()
+                pointer_file_path(profile_b).unlink()
+                spoofed_headers = {
+                    "X-Hermes-Profile": "default",
+                    "X-Hermes-Home": str(profile_a),
+                }
+                missing_overview = client_b.get(
+                    "/api/plugins/hermes-waltz/overview", headers=spoofed_headers
+                )
+                self.assertEqual(missing_overview.status_code, 200)
+                self.assertIsNone(missing_overview.json()["db_path"])
+                self.assertEqual(missing_overview.json()["routes"], [])
+
+                missing_wake = client_b.post(
+                    "/api/plugins/hermes-waltz/routes/shared/wake", headers=spoofed_headers
+                )
+                self.assertEqual(missing_wake.status_code, 404)
+
+                # 4. Foreign pointer in B pointing to A's waltz.db is rejected.
+                b_ptr = pointer_file_path(profile_b)
+                b_ptr.write_text(str(db_a.resolve()) + "\n", encoding="utf-8")
+                foreign_overview = client_b.get("/api/plugins/hermes-waltz/overview")
+                self.assertEqual(foreign_overview.status_code, 200)
+                self.assertIsNone(foreign_overview.json()["db_path"])
+                self.assertEqual(foreign_overview.json()["routes"], [])
+                self.assertEqual(
+                    client_b.post("/api/plugins/hermes-waltz/routes/shared/wake").status_code,
+                    404,
+                )
+
+                # 5. Relative pointer in B is rejected.
+                b_ptr.write_text(
+                    "../../plugin-data/agent-plugin-hermes-waltz-aaa/waltz.db\n",
+                    encoding="utf-8",
+                )
+                rel_overview = client_b.get("/api/plugins/hermes-waltz/overview")
+                self.assertEqual(rel_overview.status_code, 200)
+                self.assertIsNone(rel_overview.json()["db_path"])
+                self.assertEqual(rel_overview.json()["routes"], [])
+
+                # 6. Symlink escaping B/plugin-data into A is rejected in pointer AND scan.
+                b_plugin_data = profile_b / "plugin-data"
+                escape_ptr_dir = b_plugin_data / "ptr-escape"
+                escape_ptr_dir.symlink_to(db_a.parent, target_is_directory=True)
+                b_ptr.write_text(str(escape_ptr_dir / "waltz.db") + "\n", encoding="utf-8")
+
+                evil_hashed = b_plugin_data / "agent-plugin-hermes-waltz-evil"
+                evil_hashed.symlink_to(db_a.parent, target_is_directory=True)
+
+                evil_direct_dir = b_plugin_data / "hermes-waltz"
+                evil_direct_dir.mkdir(parents=True, exist_ok=True)
+                (evil_direct_dir / "waltz.db").symlink_to(db_a)
+
+                sym_overview = client_b.get("/api/plugins/hermes-waltz/overview")
+                self.assertEqual(sym_overview.status_code, 200)
+                self.assertIsNone(sym_overview.json()["db_path"])
+                self.assertEqual(sym_overview.json()["routes"], [])
+                self.assertEqual(
+                    client_b.post("/api/plugins/hermes-waltz/routes/shared/wake").status_code,
+                    404,
+                )
+
+                # Verify A remains healthy and untouched throughout all negative B scenarios.
+                still_a = client_a.get("/api/plugins/hermes-waltz/overview")
+                self.assertEqual(still_a.status_code, 200)
+                self.assertEqual(still_a.json()["db_path"], str(db_a.resolve()))
+                self.assertFalse(still_a.json()["routes"][0]["route"]["pending_manual_wake"])
+                with WaltzStore(db_a) as store_a:
+                    meta_a = store_a.get_route_meta("shared")
+                    assert meta_a is not None
+                    self.assertFalse(meta_a["pending_manual_wake"])
 
 
 if __name__ == "__main__":
