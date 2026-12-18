@@ -349,7 +349,7 @@ hermes-waltz/
 ├── desktop/             # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop
 ├── skills/hermes-waltz/ # Single lean SKILL.md operator guide
 ├── docs/                # Product requirements (prd/), design docs (design/), exec-plans/
-└── tests/               # 118 offline unit & FastAPI TestClient tests
+└── tests/               # Offline unit & FastAPI TestClient tests
 ```
 
 `waltz/kernel/` has an AST-enforced boundary in CI guaranteeing zero imports from `hermes_cli`, `gateway`, or `fastapi`.
@@ -384,23 +384,21 @@ hermes-waltz/
 
 ## Development & Verification
 
-Run the offline test suite (118 tests):
+Install the `dev` dependency group from `pyproject.toml` and run all local checks (`ruff`, JS syntax, and `pytest`):
 
 ```bash
-PYTHONPATH=. python3 -m unittest discover -s tests -p "test_*.py" -v
+python -m pip install -U pip
+python -m pip install --group dev
+make check
 ```
 
-Run lint, formatting, JS syntax, and the `waltz/kernel/` boundary check:
+To validate plugin integration against an installed Hermes environment:
 
 ```bash
-ruff check .
-ruff format --check .
-node --input-type=module --check < desktop/plugin.js
-node --check dashboard/dist/index.js
 hermes plugins validate .
 ```
 
-See [tested Hermes Agent versions](docs/hermes-compatibility-matrix.md) for recorded results or the [compatibility runbook](docs/runbooks/hermes-compatibility.md) to test a release with a real local model.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for individual check commands and contribution guidelines, [tested Hermes Agent versions](docs/hermes-compatibility-matrix.md) for recorded results, or the [compatibility runbook](docs/runbooks/hermes-compatibility.md) to test a release with a real local model.
 
 ### Known Upstream Hermes Dependencies
 
