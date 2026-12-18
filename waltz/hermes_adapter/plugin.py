@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import json
 import logging
 import threading
@@ -23,7 +24,7 @@ from waltz.hermes_adapter.db_path import (
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.device_port import HermesDeviceAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
-from waltz.hermes_adapter.profile_scope import resolve_hermes_home
+from waltz.hermes_adapter.profile_scope import bind_profile_scope, resolve_hermes_home
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
@@ -655,6 +656,32 @@ def _active_hermes_context_state() -> tuple[bool, Path | None]:
     return True, active_home
 
 
+def _owner_is_foreign_home(owner_home: Path) -> bool:
+    """Return True when Hermes is installed and *owner_home* is not the process home."""
+    try:
+        import hermes_constants
+    except ImportError as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name in (None, "hermes_constants"):
+            return False
+        raise
+
+    get_process_home = getattr(hermes_constants, "get_routing_process_hermes_home", None)
+    if not callable(get_process_home):
+        return False
+    process_home = _normalize_explicit_owner_home(get_process_home())
+    if process_home is None:
+        return False
+    home_key = getattr(hermes_constants, "hermes_home_key", None)
+    if callable(home_key):
+        return home_key(owner_home) != home_key(process_home)
+    return owner_home.resolve() != process_home.resolve()
+
+
+def _requires_task_multiplex(owner_home: Path) -> bool:
+    """Return True when background ticks for *owner_home* require task-local multiplexing."""
+    return _is_hermes_multiplex_active() or _owner_is_foreign_home(owner_home)
+
+
 class WaltzPluginRuntime:
     """Owns the Waltz Kernel, SQLite store, scheduler task, and tool handlers."""
 
@@ -675,6 +702,7 @@ class WaltzPluginRuntime:
         data_dir = Path(ctx.state.data_dir)
         explicit_owner_home = _normalize_explicit_owner_home(ctx.get_config("owner_home", None))
         self._owner_home: Path = resolve_hermes_home(explicit_owner_home)
+        self._requires_task_multiplex: bool = _requires_task_multiplex(self._owner_home)
         self.db_path = data_dir / "waltz.db"
         self._validate_storage_ownership(
             data_dir=data_dir,
@@ -1061,12 +1089,16 @@ class WaltzPluginRuntime:
     ) -> WakeResult | None:
         """Execute a single route wake with per-route exception isolation."""
         try:
-            self._sync_route_sources_from_store(route_id)
-            return self.kernel.wake_route(
-                route_id,
-                trigger=trigger,
-                force_brief=force_brief,
-            )
+            with bind_profile_scope(
+                self._owner_home,
+                multiplex=self._requires_task_multiplex,
+            ):
+                self._sync_route_sources_from_store(route_id)
+                return self.kernel.wake_route(
+                    route_id,
+                    trigger=trigger,
+                    force_brief=force_brief,
+                )
         except Exception as exc:
             logger.warning(
                 "Waltz %s wake failed for route %s: %s",
@@ -1103,51 +1135,55 @@ class WaltzPluginRuntime:
 
     def run_scheduler_tick_sync(self) -> list[WakeResult]:
         """Run one scheduler tick synchronously, executing manual and scheduled due wakes."""
-        self._maybe_prune_history()
-        tasks: list[tuple[str, str, bool]] = []
-        manual_woken: set[str] = set()
+        with bind_profile_scope(
+            self._owner_home,
+            multiplex=self._requires_task_multiplex,
+        ):
+            self._maybe_prune_history()
+            tasks: list[tuple[str, str, bool]] = []
+            manual_woken: set[str] = set()
 
-        for route in self.store.list_routes():
-            if not self.store.consume_manual_wake(route.route_id):
-                continue
-            manual_woken.add(route.route_id)
-            tasks.append((route.route_id, "manual", False))
+            for route in self.store.list_routes():
+                if not self.store.consume_manual_wake(route.route_id):
+                    continue
+                manual_woken.add(route.route_id)
+                tasks.append((route.route_id, "manual", False))
 
-        for wake in self.scheduler.due_wakes():
-            if wake.route_id in manual_woken and wake.trigger != "daily_brief":
-                continue
-            tasks.append((wake.route_id, wake.trigger, wake.force_brief))
+            for wake in self.scheduler.due_wakes():
+                if wake.route_id in manual_woken and wake.trigger != "daily_brief":
+                    continue
+                tasks.append((wake.route_id, wake.trigger, wake.force_brief))
 
-        if not tasks:
-            return []
+            if not tasks:
+                return []
 
-        if len(tasks) <= 1 or self._max_concurrent_routes <= 1:
-            results: list[WakeResult] = []
-            for route_id, trigger, force_brief in tasks:
-                result = self._execute_route_wake(route_id, trigger, force_brief)
-                if result is not None:
-                    results.append(result)
-            return results
+            if len(tasks) <= 1 or self._max_concurrent_routes <= 1:
+                results: list[WakeResult] = []
+                for route_id, trigger, force_brief in tasks:
+                    result = self._execute_route_wake(route_id, trigger, force_brief)
+                    if result is not None:
+                        results.append(result)
+                return results
 
-        max_workers = min(self._max_concurrent_routes, len(tasks))
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix="waltz-route",
-        ) as executor:
-            futures = [
-                executor.submit(self._execute_route_wake, route_id, trigger, force_brief)
-                for route_id, trigger, force_brief in tasks
-            ]
-            results = []
-            for future in futures:
-                result = future.result()
-                if result is not None:
-                    results.append(result)
-            return results
+            max_workers = min(self._max_concurrent_routes, len(tasks))
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers,
+                thread_name_prefix="waltz-route",
+            ) as executor:
+                futures = [
+                    executor.submit(self._execute_route_wake, route_id, trigger, force_brief)
+                    for route_id, trigger, force_brief in tasks
+                ]
+                results = []
+                for future in futures:
+                    result = future.result()
+                    if result is not None:
+                        results.append(result)
+                return results
 
     async def run_scheduler_tick(self) -> list[WakeResult]:
         """Run one scheduler tick, executing all due wakes off the event loop thread."""
-        return await asyncio.to_thread(self.run_scheduler_tick_sync)
+        return await asyncio.to_thread(contextvars.Context().run, self.run_scheduler_tick_sync)
 
     def _run_scheduler_thread_loop(self) -> None:
         """Periodically check due wakes on a daemon thread until stopped."""
@@ -1165,7 +1201,10 @@ class WaltzPluginRuntime:
         """Periodically check due wakes until cancelled or closed."""
         try:
             while not self._stopped:
-                await self.run_scheduler_tick()
+                try:
+                    await self.run_scheduler_tick()
+                except Exception:
+                    logger.exception("Waltz background scheduler loop tick failed.")
                 await asyncio.sleep(self._tick_interval_sec)
         except asyncio.CancelledError:
             logger.debug("Waltz background scheduler loop cancelled.")
