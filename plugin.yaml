@@ -16,6 +16,9 @@ provides_tools:
   - waltz_record_triage
   - waltz_get_wake_payload
 requires_env: []
+capabilities:
+  - llm.model_override
+  - llm.provider_override
 skills:
   - skills/hermes-waltz
 config_schema:

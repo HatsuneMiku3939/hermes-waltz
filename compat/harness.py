@@ -743,7 +743,7 @@ def create_isolated_profile(
     extra_env: dict[str, str] | None = None,
 ) -> IsolatedHermesProfile:
     """Create a completely isolated Hermes profile with optional loopback Ollama wiring."""
-    import hermes_yaml as yaml
+    from hermes_yaml import safe_dump
 
     root.mkdir(parents=True, exist_ok=True)
     home_dir = root / "home"
@@ -835,7 +835,7 @@ def create_isolated_profile(
             cfg_data[k] = v
 
     config_path = hermes_home / "config.yaml"
-    config_path.write_text(yaml.safe_dump(cfg_data, sort_keys=False), encoding="utf-8")
+    config_path.write_text(safe_dump(cfg_data, sort_keys=False), encoding="utf-8")
 
     env = build_clean_env(
         home_dir=home_dir,

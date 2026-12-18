@@ -3227,6 +3227,22 @@ class TestDbPathHelper(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_plugin_yaml_declares_llm_override_capabilities(self) -> None:
+        plugin_yaml_text = (Path(__file__).resolve().parent.parent / "plugin.yaml").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r"^capabilities:\s*\n((?:[ \t]+-[ \t]+.+\n?)+)",
+            plugin_yaml_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "plugin.yaml must declare a capabilities list")
+        capabilities = [
+            line.strip().lstrip("-").strip() for line in match.group(1).splitlines() if line.strip()
+        ]
+        self.assertIn("llm.model_override", capabilities)
+        self.assertIn("llm.provider_override", capabilities)
+
 
 if __name__ == "__main__":
     unittest.main()
