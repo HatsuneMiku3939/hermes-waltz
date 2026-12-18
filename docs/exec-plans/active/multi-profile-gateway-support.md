@@ -1,0 +1,159 @@
+# Isolate Waltz profiles in a shared Hermes gateway
+
+This is a living ExecPlan for [GitHub issue #100](https://github.com/HatsuneMiku3939/hermes-waltz/issues/100). Maintain it under `.agents/PLANS.md`. Update Progress, Surprises & Discoveries, Decision Log, and Outcomes & Retrospective at every stopping point. Keep this file in `docs/exec-plans/active/` until merged and verified.
+
+## Purpose / Big Picture
+
+An operator should be able to leave personal and work profiles running in one gateway without a work wake reading personal mail, memory or credentials. Give both profiles a route with the same identifier. Request a wake in the work dashboard, then observe only the work database change and only the work tools run. A missing work credential must never silently select the personal account.
+
+## Progress
+
+As of 2026-12-18 06:36Z, implementation has not started on the clean base. Timestamp each completed item in UTC.
+
+- [ ] Start from clean `origin/master`, record the exact revision and reproduce the baseline in isolated homes.
+- [ ] Verify nested home and credential binding, including task-only multiplexing and missing APIs.
+- [ ] Align runtime storage, pointer publication and dashboard request resolution.
+- [ ] Verify connector and device dispatch under overlapping calls.
+- [ ] Verify scheduler entry, parallel route execution, cancellation and unload.
+- [ ] Verify light triage, full chat and cleanup with synthetic credentials and real child processes.
+- [ ] Exercise two registered runtimes and hosted dashboard routing, compare validation warnings and record final results.
+
+## Surprises & Discoveries
+
+Research on 2026-12-18 used `origin/master` at `4db634594f353d486679bc6b3a421557acad2ced` and Hermes v1.0.6 (`bfc3c81caa28`). The clean unit suite passed 231 tests. A disposable prototype passed 240, yet probes using the installed Hermes modules and temporary homes gave these results. No prototype files are prerequisites or accepted implementation.
+
+    Child dictionary contains a synthetic launch-only variable: True
+    Implicit foreign override reads launch sentinel with process multiplexing off: True
+    Explicit foreign owner reads launch sentinel in the same setup: False
+    Outer foreign owner, inner launch owner: home switched, secret stamp still foreign
+
+`hermes_constants.apply_subprocess_home_env` adjusts home and temporary directories, not credentials. `agent.secret_scope.is_multiplex_active()` combines a process flag and a task flag. A new thread can miss the latter. `launch_body()` registers a fallback for a transition into multiplexing; it does not replace an existing foreign secret mapping. Restoring tokens on exit alone does not prove correct reads inside a nested call.
+
+Hermes `hermes_cli/plugins.py` caches managers by home. `hermes_cli/web_server_plugin_profiles.py` forwards secondary user dashboard plugins to their own plugin host even when the launch router runs in process. The host is a separate interpreter, not another task sharing gateway context. The prototype simulated a request override in a test server and substituted one synthetic connector authorization value. Neither proves actual host routing or credential selection.
+
+Inspection of `hermes_cli/main.py::_apply_profile_override()` and `hermes_cli/profiles.py::resolve_profile_env()` also revealed a sticky-profile hazard for child CLI invocations. When a caller passes `HERMES_HOME` pointing at the Hermes root (`default` profile) without `-p`/`--profile`, Hermes still reads `<root>/active_profile` (written by `hermes profile use <other>`) and silently re-homes the child to the sticky profile. Public `hermes_constants.profile_name_for_home(owner_home)` returns `"default"` for the root home, `"<name>"` for `<root>/profiles/<name>`, and `None` for standalone custom or temporary paths outside a profile tree. Pairing `-p <name>` (when non-`None`) with the allowlisted child `HERMES_HOME` prevents sticky-profile hijacking while preserving custom roots and standalone test homes.
+
+## Decision Log
+
+Decision: Begin from the clean branch and deliver each milestone as an independently reviewable change with its own regression tests. Rationale: a passing prototype masked credential failures. Date/Author: 2026-12-18, Waltz review.
+
+Decision: Bind a trusted owner, not the caller's entire context. Use public APIs first and isolate existing private launch-policy dependencies without adding private symbols. Rationale: request identity must not become scheduler authority, and rebuilding launch credentials from files alone loses environment-only keys. Date/Author: 2026-12-18, Waltz review.
+
+Decision: Construct child environments from permitted inputs, never by subtracting known secrets from a copy. Pair that allowlisted `HERMES_HOME` with `-p <name>` whenever public `hermes_constants.profile_name_for_home(owner_home)` returns a profile name (`"default"` or a named profile), and omit `-p` when it returns `None`. Rationale: arbitrary plugin credentials have no predictable names, `-p` alone does not scrub inherited process variables, and omitting `-p` for the `default` root allows `<root>/active_profile` to hijack the child process. Separate the in-process connector contract from dashboard host compatibility; neither implies the other. Date/Author: 2026-12-18, Waltz review.
+
+## Outcomes & Retrospective
+
+Planning only. No implementation milestone is complete. Record each milestone's revision, failing test before the fix, passing command afterward, and remaining unsupported cases here. A successful validator exit is not proof of isolation. Do not mark the issue complete if a required integration path is untested.
+
+## Context and Orientation
+
+Run from the repository root. A profile is a Hermes configuration and state directory. With `gateway.multiplex_profiles: true`, the launch profile A owns the process environment while profile B can be selected for one request. `hermes_constants.get_hermes_home()` reads the active override. A Python context variable stores a value local to an execution context, not the whole process. A secret scope is a credential mapping stamped with the home it represents. Hermes `get_secret` uses that mapping for profile credentials; explicitly global variables are not profile credentials. These mechanisms do not sandbox code running as the same operating system user.
+
+At the base, `waltz/hermes_adapter/plugin.py` registers one `WaltzPluginRuntime` per plugin context, opens `ctx.state.data_dir/waltz.db`, registers tools, starts a periodic scheduler and closes on unload. A wake polls sources for one route, a stored delivery destination. The scheduler may run as an asynchronous task or a background thread and may distribute wakes to a thread pool. `waltz/hermes_adapter/connector_port.py` temporarily changes the process home; an instance lock cannot protect another runtime. `waltz/hermes_adapter/device_port.py` already binds local state around tool calls. `waltz/hermes_adapter/filter_port.py` either calls the model in process with memory or runs a separate chat command and deletes its temporary session.
+
+`dashboard/plugin_api.py` already calls a resolver per operation. `waltz/hermes_adapter/db_path.py` reads `plugin-data/hermes-waltz-db-path.txt`, then looks for a hashed plugin directory or the direct plugin directory. Selecting the correct pointer is necessary but insufficient if its contents point elsewhere. Keep Hermes imports inside `waltz/hermes_adapter/`. Do not change `waltz/kernel/`, the database schema, route authorization, source permissions or plugin capabilities.
+
+## Plan of Work
+
+### Milestone 1: Establish the owner scope contract
+
+Create `waltz/hermes_adapter/profile_scope.py` and `tests/test_profile_scope.py`. Resolve a nonblank trusted explicit owner first, then the active Hermes home. Only when Hermes is genuinely absent in standalone use may resolution read the environment and then the user default. Do not convert a failing installed resolver or a missing binding function into permission to dispatch unscoped. Treat an implicit foreign override exactly like an explicit foreign owner.
+
+Bind the home override before any profile-dependent lookup. Compare canonical home identities using `hermes_home_key` and `get_routing_process_hermes_home`. Preserve an already correct same-owner scope, including an empty mapping. For a different owner install a fresh mapping stamped with `profile_home`; never inherit a foreign mapping when returning to A. Use the existing launch policy for launch-only credentials and startup transitions. Restrict the standalone launch-body shortcut to an unconflicted launch context. Use `build_profile_secret_scope` for a foreign profile when necessary; if correct credentials cannot be established, refuse the operation without invoking the target. Restore each successful binding in reverse order even if a later step fails.
+
+Run `python -m pytest -q tests/test_profile_scope.py`. Make `test_nested_foreign_launch_foreign` assert both the effective home and the credential at each depth, including after an exception. Cover A to B to A, implicit B with multiplexing off, a missing B key, a failing scope builder, and two overlapping tasks. Verify no caller mapping is modified. This milestone can pass before any consumer changes.
+
+### Milestone 2: Keep storage and dashboard requests with their owner
+
+In `WaltzPluginRuntime.__init__` resolve the owner once before opening storage and pass it to every adapter. Keep `ctx.state.data_dir` authoritative for storage. Validate that a multiplexed context, owner and plugin data directory agree before creating a database or publishing a pointer in `_maybe_record_active_db_path`. A configured path is not authority to repoint another profile. Compare canonical plugin-data roots, not just ancestry: B may live under A's `profiles/` directory. Reject mismatches without touching either database.
+
+Use the common resolver in `waltz/hermes_adapter/db_path.py`. Preserve atomic pointer replacement. For automatic dashboard discovery accept only the selected profile's plugin data, rejecting relative paths, escaping links, and stale cross-profile pointers, including scan candidates. Keep explicitly trusted standalone custom database resolution separate from automatic request resolution; preserve the existing custom pointer regression. Keep `WaltzDashboardService._resolve_db_path` lazy and its default service stateless. Never derive authority from a client header, URL string or request body.
+
+Run `python -m pytest -q tests/test_dashboard_api.py tests/test_hermes_adapter.py`. Add `test_profile_request_read_write` with one shared service, simultaneous requests, identical route IDs and distinct labels. Expect `GET /api/plugins/hermes-waltz/overview` to return only the selected label and `POST /api/plugins/hermes-waltz/routes/shared/wake` to set only that database's manual wake. Verify both databases independently. Missing B storage must not expose A; test a foreign pointer, a symlink and conflicting configuration.
+
+### Milestone 3: Remove process-global dispatch switching
+
+Replace `_dispatch_with_env` and its lock in `waltz/hermes_adapter/connector_port.py`; move the existing local binding from `waltz/hermes_adapter/device_port.py` into the shared helper. Enter scope before resolving the dispatcher, importing any lazy dependencies or invoking `ctx.dispatch_tool`. Keep allowlists and structured failures. Do not replace a missing session binding with an environment-derived identity.
+
+In `tests/test_hermes_adapter.py` add `test_overlapping_profile_dispatch` using a barrier with a timeout so both dispatchers pause inside their calls. Check effective home, synthetic credentials, results and unchanged process home during success and failure. In `compat/test_02_connector_dispatch.py` expect the ambient process home and the resolved owner home separately. Replace a shared fixed test token with distinct synthetic owner values and verify selection before the fake network boundary. Run `python -m pytest -q tests/test_hermes_adapter.py` and the compatibility command below. The former process switch must fail the in-call assertion even if restored afterward.
+
+### Milestone 4: Bind every scheduler execution boundary
+
+In `waltz/hermes_adapter/plugin.py` capture whether the owner requires task-local multiplexing while registering. At execution combine that requirement with current Hermes multiplexing; never disable an active process policy. Bind independently in `run_scheduler_tick_sync` before pruning or consuming work and in `_execute_route_wake` before synchronizing sources. Both the daemon loop and asynchronous `asyncio.to_thread` path must reach that tick. Avoid redundant loop-level binding, shared entered contexts, and retaining the registering request's session credentials. Start background work with a clean context plus the required owner state. Preserve cancellation, per-route error handling and unload behavior.
+
+Run `python -m pytest -q tests/test_hermes_adapter.py -k 'scheduler or profile'`. Add `test_profile_scheduler_boundaries` with a task-only multiplex flag, a plain thread, an asynchronous tick, serial execution and at least two simultaneous route workers per runtime. Check a second tick after credential rotation, worker exceptions, restoration on a reused thread and shutdown of A while B still processes work. A failed bind must not dispatch or consume pending work at tick entry. Use events and bounded joins, not sleeps.
+
+### Milestone 5: Isolate both triage modes and cleanup
+
+In `waltz/hermes_adapter/filter_port.py` resolve and bind one owner for the entire triage operation. `_load_hermes_memory_context` and `_triage_light` must read that owner's memory and call `complete_structured` under the same identity. In `_triage_full`, prepare one safe environment snapshot and resolve any CLI profile flag (`-p <name>` from `profile_name_for_home(owner_home)`, omitted when `None`) before running `hermes chat --oneshot`. Give independent copies of that environment and the same `-p <name>` prefix (when present) to both `hermes [-p <name>] chat --oneshot` and `_cleanup_ephemeral_session` for `hermes [-p <name>] sessions delete --yes`, including timeout and parse-error paths. Delete only a valid captured session ID, never rebuild the owner or profile flag from ambient state in cleanup.
+
+In the shared helper start from an empty dictionary. Use a trusted executable path, required platform and locale settings, explicit owner `HERMES_HOME` and owner-safe home and scratch directories. Apply Hermes home handling and verify its result under the owner. Exclude launch tokens, arbitrary environment keys, profile selectors, gateway and session identity, Python import overrides and plugin-host markers. Let the child load its owner's configuration. Where launch-only credentials are needed, forward only required named credentials from a verified matching scope. Never export a whole mapping. Verify that missing B credentials do not fall back via shell startup, a default account or a workspace configuration, and that a sticky `active_profile` naming B cannot redirect an A (`default`) child. Refuse unsafe execution instead of inheriting implicitly. Preserve the configured workspace behavior without accepting it as a credential source.
+
+Run `python -m pytest -q tests/test_profile_scope.py tests/test_hermes_adapter.py`. Add `test_profile_triage_children` using a temporary executable that reports only boolean sentinel checks, received argv flags and a synthetic session ID. Test a nonstandard launch-only variable, a provider key present only in A, different A and B values, a valid B memory marker, identical session IDs in separate homes, `-p default` / `-p <name>` pinning (including a sticky `active_profile` file pointing elsewhere), and a standalone custom home where `profile_name_for_home` returns `None` (no `-p` flag). Check both real child invocations, failure cleanup, and unchanged parent environment. Also confirm a standalone launch profile can still authenticate with its approved environment-only key. Never print prompts, mappings or credentials.
+
+### Milestone 6: Prove the complete path and document support
+
+Add `test_two_registered_profiles` to `tests/test_hermes_adapter.py` and extend `compat/test_01_plugin_lifecycle.py` to exercise distinct profile managers and lifecycle callbacks under one interpreter. Use temporary A and B, start both via `register`, overlap manual and scheduled wakes, and check route state, connector and device values, memory, child identity and delivery destination together. Verify no duplicate scheduler after reload. Test a missing session key fails closed for protected payload access.
+
+Extend `compat/test_06_webapp_gate.py` to send authenticated loopback requests through Hermes profile routing, not a test-only header. Exercise the launch router and the secondary user plugin host via the profile-selected dashboard API, including the `/p/<profile>/` Webapp entry where supported. Verify the actual host home, successful B-only update and denial for disabled or unknown profiles. Do not assume a gateway context variable crosses the process boundary. Run both compatibility suites below. Document observed versions and limitations in `README.md`: connector-backed sources still require `plugins.isolation: in_process` where the host lacks an equivalent connector facility. Dashboard success does not certify hosted connector or session dispatch.
+
+## Concrete Steps
+
+From a clean checkout based on `origin/master`, before implementation, run the following in a disposable development shell with Python 3.12, Git and the Hermes CLI on PATH. Stop on unexpected changes or a different base and record the actual revision. Use a fresh temporary directory outside the repository. Repeat the test commands from the repository root after each change.
+
+    git status --short
+    git rev-parse HEAD origin/master
+    lab=$(mktemp -d)
+    python3.12 -m venv "$lab/venv"
+    . "$lab/venv/bin/activate"
+    python -m pip install pytest ruff fastapi httpx
+    mkdir -p "$lab/home" "$lab/home/.hermes"
+    export HOME="$lab/home" HERMES_HOME="$lab/home/.hermes"
+    python -m pytest -o addopts= -q tests
+    ruff check .
+    ruff format --check .
+    git diff --check
+    env -i PATH="$PATH" HOME="$HOME" HERMES_HOME="$HERMES_HOME" hermes plugins validate .
+
+Use a clean lab without real credentials, not an operator shell with only its home changed. Save the baseline validator output separately. For compatibility use a full clean Hermes release checkout, not sparse documentation, and its matching Hermes-managed test Python with pytest and pytest-asyncio. Set `HERMES_SRC` and `HERMES_PY` to their absolute paths and `HERMES_TAG` to the checked-out release tag. Supply a local Ollama installation and preloaded test model for the vertical suite. Run from the Waltz root:
+
+    python compat/run.py --hermes-src "$HERMES_SRC" --hermes-python "$HERMES_PY" --hermes-tag "$HERMES_TAG" --suite vertical --preflight-only
+    python compat/run.py --hermes-src "$HERMES_SRC" --hermes-python "$HERMES_PY" --hermes-tag "$HERMES_TAG" --suite vertical --skip-pull
+    python compat/run.py --hermes-src "$HERMES_SRC" --hermes-python "$HERMES_PY" --hermes-tag "$HERMES_TAG" --suite webapp
+
+A missing prerequisite, skipped integration scenario or preflight-only result is not a pass. Record the blocker and rerun with the matching isolated inputs. Do not point compatibility tests at production accounts.
+
+## Validation and Acceptance
+
+Run `python -m pytest -o addopts= -q tests` and expect all 231 baseline tests plus the new regressions to pass on the recorded base, with no hidden dashboard skips. Record the actual total. Run the focused concurrency tests repeatedly, for example `for n in 1 2 3 4 5; do python -m pytest -q tests -k profile || break; done`, and require five successful rounds. Verify the two registration, worker and host scenarios above with synthetic values. Any cross-read, foreign write, wrong delivery, inherited launch marker in B or leaked context fails the gate.
+
+Inspect `git grep -n -E 'environ|putenv|unsetenv|HERMES_HOME' -- waltz/hermes_adapter` and test environment writes during dispatch, not only before and after it. No adapter may assign, update, remove or temporarily swap the process home. Child dictionary assignments are allowed. Require clean Ruff and whitespace checks, successful compatibility results, `Validation passed.` and no new private imports by symbol, not merely by count.
+
+## Idempotence and Recovery
+
+All examples use disposable homes and synthetic data. Close runtimes in `finally`, join threads, await cancelled tasks, reap children and stop only lab listeners. Retry with fresh homes after a timeout. Preserve sanitized evidence and remove only the known lab directory after shutdown. No migration or production configuration change is required. If ownership cannot be proven, leave the affected route inactive and report the cause without secrets; do not redirect it to A. Revert only the affected implementation change in a review branch if necessary. This plan grants no publication, deployment or merge permission.
+
+## Artifacts and Notes
+
+Baseline validation on Hermes v1.0.6 passed with these existing Rule 9 private core references. Compare normalized module and symbol names even when a helper moves. Keep short redacted transcripts and exact revisions here as work proceeds.
+
+    tools.connectors.dispatch.dispatch_connector_call
+    hermes_cli.profile_env.is_process_home
+    tui_gateway.launch_profile_policy.launch_body
+    tui_gateway.launch_profile_policy.owner_secret_scope
+    gateway.session_context.bound_session_key
+    Validation passed.
+
+## Interfaces and Dependencies
+
+Use the standard library `contextlib`, `contextvars`, `pathlib` and `subprocess`. Define these internal interfaces in `waltz/hermes_adapter/profile_scope.py`; the context manager yields no value and unwinds tokens on exit. Keep helper imports lazy so standalone tests can load Waltz without Hermes.
+
+    resolve_hermes_home(owner_home: Path | str | None = None) -> Path
+    bind_profile_scope(owner_home: Path | str | None = None, *, multiplex: bool = False) -> ContextManager[None]
+    build_subprocess_env(owner_home: Path) -> dict[str, str]
+
+The public module entries `hermes_constants` and `agent.secret_scope` in Hermes `hermes_cli/data/plugin_api.json` cover their non-private helpers. Pair `set_hermes_home_override`, `set_secret_scope` and, where required, `set_multiplex_context` with their matching resets. Inspect `current_secret_scope` and `current_secret_scope_home` before reuse. Preserve launch policy where needed; do not import the host's private child-environment builder or use dynamic imports to hide a warning. `get_session_env` may fall back to process environment and is not a replacement for a bound session authorization check. Keep the manifest's supported Hermes range under test; unsupported binding must be explicit rather than silently bypassed.
+
+Revision note (2026-12-18): Initial plan from clean `origin/master` for issue #100. Separate storage, credentials, execution boundaries and host verification because a correct home path alone did not prevent credential leakage.
+
+Revision note (2026-12-18): Added `-p <name>` CLI profile pinning (via public `hermes_constants.profile_name_for_home`) alongside allowlisted `HERMES_HOME` for full triage and session cleanup subprocesses, after confirming `hermes_cli/main.py::_apply_profile_override()` reads `<root>/active_profile` when `HERMES_HOME` points at the `default` root without `-p`. Companion design document added at `docs/design/003-multi-profile-isolation.md`.
