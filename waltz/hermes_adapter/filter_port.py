@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from waltz.hermes_adapter.profile_scope import (
+    bind_profile_scope,
+    build_subprocess_env,
+    resolve_cli_profile_args,
+    resolve_hermes_home,
+)
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     InboxItem,
@@ -33,6 +38,31 @@ _VALID_FULL_URGENCIES = frozenset({"high", "medium", "normal", "low"})
 _DEFAULT_MEMORY_MAX_CHARS = 2500
 _MEMORY_FILES = ("USER.md", "MEMORY.md")
 _SESSION_CLEANUP_TIMEOUT_SEC = 15.0
+# Standard inference provider API keys that may be injected via process env
+# (e.g. systemd Environment=, Docker -e, op run) rather than .env.
+# build_subprocess_env forwards these strictly for a verified launch/process home.
+_FULL_TRIAGE_LAUNCH_CREDENTIAL_NAMES: tuple[str, ...] = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "XAI_API_KEY",
+    "GROQ_API_KEY",
+    "MISTRAL_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "HERMES_MODEL_API_KEY",
+    "NOUS_API_KEY",
+    "ZAI_API_KEY",
+    "MOONSHOT_API_KEY",
+    "KIMI_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "COHERE_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "CEREBRAS_API_KEY",
+)
 _SESSION_ID_LINE_RE = re.compile(r"(?im)^\s*session_id:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _SECRET_TOKEN_RE = re.compile(
@@ -167,18 +197,14 @@ def _sanitize_error_detail(detail: str, *, max_chars: int = 300) -> str:
 
 
 def _load_hermes_memory_context(
-    hermes_home: Path | None = None,
+    hermes_home: Path | str | None = None,
     max_chars: int = _DEFAULT_MEMORY_MAX_CHARS,
 ) -> str:
     """Load a compact excerpt of USER.md and MEMORY.md from Hermes memories dir."""
     if max_chars <= 0:
         return ""
 
-    if hermes_home is not None:
-        base_home = Path(hermes_home)
-    else:
-        env_home = os.environ.get("HERMES_HOME")
-        base_home = Path(env_home) if env_home else Path.home() / ".hermes"
+    base_home = resolve_hermes_home(hermes_home)
 
     memories_dir = base_home / "memories"
     sections: list[str] = []
@@ -318,38 +344,42 @@ class HermesTriageFilter:
         triage_token = f"{route_id}:{uuid.uuid4().hex[:16]}"
         trimmed_model = (model or "").strip()
         trimmed_provider = (provider or "").strip()
-        if mode == "full":
-            decision = self._triage_full(
-                route_id,
-                items,
-                context_summary,
-                triage_token=triage_token,
-                triage_instructions=triage_instructions,
-                workspace_dir=workspace_dir,
-                triage_timeout_sec=triage_timeout_sec,
-                model=trimmed_model,
-                provider=trimmed_provider,
-            )
-        else:
-            decision = self._triage_light(
-                route_id,
-                items,
-                context_summary,
-                triage_token=triage_token,
-                triage_instructions=triage_instructions,
-                triage_timeout_sec=triage_timeout_sec,
-                model=trimmed_model,
-                provider=trimmed_provider,
-            )
-
-        if self._store is not None:
-            stored = self._store.get_triage_result(triage_token)
-            if stored is None:
-                raise RuntimeError(
-                    f"triage decision missing from SQLite ledger for token {triage_token}"
+        owner_home = resolve_hermes_home(self._hermes_home)
+        with bind_profile_scope(owner_home):
+            if mode == "full":
+                decision = self._triage_full(
+                    route_id,
+                    items,
+                    context_summary,
+                    owner_home=owner_home,
+                    triage_token=triage_token,
+                    triage_instructions=triage_instructions,
+                    workspace_dir=workspace_dir,
+                    triage_timeout_sec=triage_timeout_sec,
+                    model=trimmed_model,
+                    provider=trimmed_provider,
                 )
-            return stored
-        return decision
+            else:
+                decision = self._triage_light(
+                    route_id,
+                    items,
+                    context_summary,
+                    owner_home=owner_home,
+                    triage_token=triage_token,
+                    triage_instructions=triage_instructions,
+                    triage_timeout_sec=triage_timeout_sec,
+                    model=trimmed_model,
+                    provider=trimmed_provider,
+                )
+
+            if self._store is not None:
+                stored = self._store.get_triage_result(triage_token)
+                if stored is None:
+                    raise RuntimeError(
+                        f"triage decision missing from SQLite ledger for token {triage_token}"
+                    )
+                return stored
+            return decision
 
     def _triage_light(
         self,
@@ -357,6 +387,7 @@ class HermesTriageFilter:
         items: list[InboxItem],
         context_summary: str,
         *,
+        owner_home: Path | None = None,
         triage_token: str,
         triage_instructions: str = "",
         triage_timeout_sec: int | float | None = None,
@@ -367,7 +398,10 @@ class HermesTriageFilter:
             logger.warning("HermesTriageFilter light mode has no LLM client for route %s", route_id)
             raise RuntimeError("light mode has no LLM client")
 
-        memory_context = _load_hermes_memory_context(self._hermes_home)
+        resolved_home = (
+            owner_home if owner_home is not None else resolve_hermes_home(self._hermes_home)
+        )
+        memory_context = _load_hermes_memory_context(resolved_home)
         user_content = self._build_prompt(
             route_id,
             items,
@@ -429,6 +463,7 @@ class HermesTriageFilter:
         items: list[InboxItem],
         context_summary: str,
         *,
+        owner_home: Path | None = None,
         triage_token: str,
         triage_instructions: str = "",
         workspace_dir: str = "",
@@ -436,6 +471,15 @@ class HermesTriageFilter:
         model: str = "",
         provider: str = "",
     ) -> TriageDecision:
+        resolved_home = (
+            owner_home if owner_home is not None else resolve_hermes_home(self._hermes_home)
+        )
+        child_env = build_subprocess_env(
+            resolved_home,
+            launch_credential_names=_FULL_TRIAGE_LAUNCH_CREDENTIAL_NAMES,
+        )
+        profile_args = tuple(resolve_cli_profile_args(resolved_home))
+
         effective_timeout = (
             float(triage_timeout_sec) if triage_timeout_sec is not None else self._full_timeout_sec
         )
@@ -449,7 +493,7 @@ class HermesTriageFilter:
         trimmed_workspace = (workspace_dir or "").strip()
         trimmed_model = (model or "").strip()
         trimmed_provider = (provider or "").strip()
-        cmd = [self._hermes_bin, "chat", "--oneshot", "-Q"]
+        cmd = [self._hermes_bin, *profile_args, "chat", "--oneshot", "-Q"]
         if trimmed_workspace:
             cmd.extend(["--in", trimmed_workspace])
         if trimmed_model:
@@ -468,6 +512,7 @@ class HermesTriageFilter:
                     timeout=effective_timeout,
                     check=False,
                     cwd=cwd,
+                    env=dict(child_env),
                 )
             except subprocess.TimeoutExpired as exc:
                 captured_stderr = getattr(exc, "stderr", None)
@@ -542,20 +587,52 @@ class HermesTriageFilter:
                 self._store.save_triage_result(triage_token, route_id, "full", decision, now_iso)
             return decision
         finally:
-            self._cleanup_ephemeral_session(route_id, captured_stderr)
+            self._cleanup_ephemeral_session(
+                route_id,
+                captured_stderr,
+                child_env=child_env,
+                profile_args=profile_args,
+            )
 
-    def _cleanup_ephemeral_session(self, route_id: str, stderr: str | bytes | None) -> None:
+    def _cleanup_ephemeral_session(
+        self,
+        route_id: str,
+        stderr: str | bytes | None,
+        *,
+        child_env: Mapping[str, str] | None = None,
+        profile_args: Sequence[str] = (),
+    ) -> None:
         """Best-effort delete of the ephemeral `hermes chat --oneshot -Q` session."""
         session_id = _extract_session_id(stderr)
         if session_id is None:
             return
+        if child_env is None:
+            owner_home = resolve_hermes_home(self._hermes_home)
+            effective_env = build_subprocess_env(
+                owner_home,
+                launch_credential_names=_FULL_TRIAGE_LAUNCH_CREDENTIAL_NAMES,
+            )
+            effective_profile_args = (
+                tuple(profile_args) if profile_args else tuple(resolve_cli_profile_args(owner_home))
+            )
+        else:
+            effective_env = dict(child_env)
+            effective_profile_args = tuple(profile_args)
         try:
             proc = self._subprocess_runner(
-                [self._hermes_bin, "sessions", "delete", "--yes", session_id],
+                [
+                    self._hermes_bin,
+                    *effective_profile_args,
+                    "sessions",
+                    "delete",
+                    "--yes",
+                    session_id,
+                ],
                 capture_output=True,
                 text=True,
                 timeout=_SESSION_CLEANUP_TIMEOUT_SEC,
                 check=False,
+                env=effective_env,
             )
         except Exception as exc:
             detail = _sanitize_error_detail(
