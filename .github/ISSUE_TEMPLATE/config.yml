@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Getting started and usage documentation
+    url: https://github.com/HatsuneMiku3939/hermes-waltz#installation--quick-start
+    about: Check installation, supported features, and configuration before reporting a problem.
+  - name: Contribution guidelines
+    url: https://github.com/HatsuneMiku3939/hermes-waltz/blob/master/CONTRIBUTING.md
+    about: Decide whether a feature belongs in Waltz or can be implemented as a Hermes skill or configuration recipe.

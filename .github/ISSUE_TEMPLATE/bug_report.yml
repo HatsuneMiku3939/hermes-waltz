@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible problem with existing Waltz behavior.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. Do not include tokens, credentials, personal email/calendar contents, raw databases, or exploitable security details. For security concerns, follow the private-reporting guidance in CONTRIBUTING.md.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include Waltz version or commit, Hermes Agent version, OS, Python version, relevant channel, and profile/isolation mode if applicable.
+      placeholder: |
+        Waltz:
+        Hermes:
+        OS / Python:
+        Channel / profile / plugin isolation:
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reproducible setup, with sanitized route settings and synthetic inputs if possible.
+      placeholder: |
+        1. Configure ...
+        2. Trigger ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: What should happen, what actually happens, and how often?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics
+      description: Relevant run status, source errors, trace excerpts, or screenshots. Remove personal data, credentials, and sensitive paths before posting.
+    validations:
+      required: false
