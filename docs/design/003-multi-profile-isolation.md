@@ -65,6 +65,7 @@ build_subprocess_env(owner_home: Path) -> dict[str, str]
 `build_subprocess_env` starts with an empty dictionary, not `os.environ.copy()` minus known tokens. A plugin can use an arbitrary credential name.
 
 - Supply a trusted executable search path, required platform and locale settings, explicit owner `HERMES_HOME` and owner-safe home and scratch directories. Apply `apply_subprocess_home_env` under the bound owner and verify the resulting paths. This helper adjusts paths; it does not sanitize credentials.
+- Pin the CLI profile flag when the owner has a profile name: `hermes_cli/main.py::_apply_profile_override()` still consults `<root>/active_profile` (the sticky profile set by `hermes profile use`) whenever `HERMES_HOME` points at the root (`default`) home without an explicit `-p`/`--profile` flag. Pass `-p <name>` (from public `hermes_constants.profile_name_for_home(owner_home)`) to both `hermes chat --oneshot` and `hermes sessions delete --yes` whenever a profile name (`"default"` or a named `<name>`) is returned; omit `-p` and rely on `HERMES_HOME` alone when `profile_name_for_home` returns `None` (standalone custom or temporary homes outside any profile tree). Because `-p` does not scrub inherited process variables, the allowlisted child `env` remains mandatory in all cases.
 - Let the child load the owner's configuration. Forward only individually required launch-only credentials from a verified matching scope, never the entire mapping.
 - Omit ambient profile selectors, gateway and session identity, Python import overrides, plugin-host markers and all other unapproved variables. The configured workspace selects a working directory, not a credential source. Refuse execution if shell startup, workspace configuration or a default account could silently supply A's credential when B's is missing.
 
@@ -102,7 +103,7 @@ Enter the owner scope **before** lazy imports, dispatcher resolution and invocat
 
 **Light triage** reads memory through `_load_hermes_memory_context` and calls `complete_structured` under the same owner scope. A B prompt must never include A's memory.
 
-**Full triage** builds one safe environment snapshot before `hermes chat --oneshot`. Pass independent copies to chat and to `_cleanup_ephemeral_session` for `hermes sessions delete --yes`. On success, timeout, nonzero exit or parse failure, delete only a valid captured session ID under the original owner. Never recompute the home from ambient state during cleanup: A and B can have identical session IDs.
+**Full triage** builds one safe environment snapshot before `hermes chat --oneshot` and resolves any CLI profile selector (`-p <name>` via `profile_name_for_home(owner_home)`, omitted when `None`) for the same owner. Pass independent copies of that environment snapshot and the same profile selector to chat and to `_cleanup_ephemeral_session` for `hermes sessions delete --yes`. On success, timeout, nonzero exit or parse failure, delete only a valid captured session ID under the original owner. Never recompute the home or profile flag from ambient state during cleanup: A and B can have identical session IDs, and a sticky `active_profile` file must never hijack a `default`-profile child.
 
 ---
 
@@ -126,7 +127,7 @@ Use disposable A and B homes, identical route and session IDs, distinct syntheti
 | Binding & dispatch | Nested calls in both directions, implicit B with process multiplexing off, empty scopes and setup failures preserve the correct stamp and credential. Barrier-synchronized calls observe unchanged process state and owner-specific authorization before the fake network boundary. |
 | Storage & dashboard | Concurrent `GET /api/plugins/hermes-waltz/overview` calls return distinct labels. `POST /api/plugins/hermes-waltz/routes/shared/wake` for B changes only B's database. Foreign pointers, symlinks and mismatched roots never expose A. |
 | Scheduler & lifecycle | Two registered runtimes overlap manual and scheduled wakes with task-only multiplexing, parallel workers, rotation, errors, cancellation and reload. Verify owner-specific delivery, thread restoration and denial of unbound payload access. |
-| Triage | Check memory and model identity together. Run real child processes for chat and cleanup, including failure paths. Check synthetic sentinels without logging secrets; B cannot inherit A's keys or delete A's session. |
+| Triage | Check memory and model identity together. Run real child processes for chat and cleanup, including failure paths. Check synthetic sentinels without logging secrets; B cannot inherit A's keys or delete A's session, and a sticky `active_profile` naming B cannot redirect an A (`default`) child. |
 | Hermes compatibility | Run the [vertical and Webapp suites](../runbooks/hermes-compatibility.md) against the target release. Exercise authenticated Hermes routing to the actual secondary host and denial for unknown or disabled profiles. Compare validator warnings by private symbol, not count. |
 
 A validator pass, a simulated request override or a skipped host scenario is not evidence of end-to-end isolation.
