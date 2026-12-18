@@ -300,6 +300,26 @@ In your chosen channel, ask Hermes to bind a route (for example, *"Bind this cha
 
 ---
 
+## Multi-Profile (Multiplexed Gateway) Support
+
+Hermes Waltz supports running alongside multiple profiles in a multiplexed Hermes gateway (`gateway.multiplex_profiles: true`). Every operation resolves and binds **one trusted owner profile** via `waltz/hermes_adapter/profile_scope.py` without mutating process-global `os.environ["HERMES_HOME"]` — see [Multi-Profile Isolation (`docs/design/003-multi-profile-isolation.md`)](docs/design/003-multi-profile-isolation.md) for the full design and security invariants:
+
+- **SQLite storage & pointers:** Each profile's `WaltzPluginRuntime` validates storage ownership against canonical `<owner_home>/plugin-data`, opens its own `waltz.db`, and atomically writes its own `<owner_home>/plugin-data/hermes-waltz-db-path.txt` pointer. Cross-profile paths, symlink escapes, and conflicting configurations are rejected before touching either database.
+- **Connector & device dispatch:** `HermesConnectorAdapter` and `HermesDeviceAdapter` enter the owner's context-local home and secret scope before lazy imports or tool dispatch. Missing credentials in a secondary profile fail closed rather than falling back to the launch profile.
+- **Schedulers & route workers:** Each profile runtime captures its owner and multiplexing requirement at registration, runs periodic ticks in a clean execution context, and binds the owner scope independently for every serial or parallel route worker. Unloading one profile stops only its own scheduler.
+- **Light & full triage:** Light triage reads `$HERMES_HOME/memories/{USER.md, MEMORY.md}` and invokes `complete_structured` under the owner scope. Full triage builds an allowlisted child environment from an empty dictionary (never copying `os.environ`), pins `-p <profile>` (when applicable) to prevent sticky `active_profile` hijacking, and reuses the same isolated identity for both `hermes chat --oneshot` and ephemeral session cleanup.
+- **Dashboard & Webapp API:** `dashboard/plugin_api.py` resolves the database lazily per request against the profile home established by Hermes routing (in-process for the launch profile and via Hermes's per-profile plugin host for secondary profiles), never trusting client-supplied paths or falling back across profiles.
+- **Protected wake payloads:** `waltz_get_wake_payload` enforces fail-closed session ownership via `gateway.session_context.bound_session_key` and never trusts stale process environment session keys.
+
+### Verified Versions & Current Limitations
+
+- **Verified against:** Hermes Agent `v1.0.5` (`e84079c39520`) live runtime compatibility tests (`compat/test_01_plugin_lifecycle.py`, `compat/test_02_connector_dispatch.py`, and `compat/test_06_webapp_gate.py` for lifecycle, connector dispatch, and authenticated loopback Webapp/plugin-host multi-profile routing) and Hermes Agent `v1.0.6` (`bfc3c81caa28`) CLI validation (`hermes plugins validate`) and unit/profile-scope verification.
+- **Connector isolation mode:** Connector-backed sources (`gmail`, `googlecalendar`, and Custom Connectors) currently require `plugins.isolation: in_process` where `plugins.isolation: host` lacks an equivalent connector dispatch facility.
+- **Dashboard host boundary:** Passing per-profile dashboard routing through Hermes's secondary plugin host verifies dashboard API isolation only — it does **not** certify hosted connector dispatch or session-context propagation across a plugin-host process boundary.
+- **Scope boundary:** Multi-profile isolation prevents accidental cross-profile reads, writes, credential leaks, and deliveries within Waltz; it is not an OS-user sandbox.
+
+---
+
 ## Tools & Bundled Skill
 
 Hermes Waltz registers **6 tools** and **1 bundled operator skill** (`hermes-waltz:operator` from [`skills/hermes-waltz/SKILL.md`](skills/hermes-waltz/SKILL.md)):
@@ -342,6 +362,7 @@ hermes-waltz/
 - [Sources, Triage & Post-Triage Automation (`docs/prd/003-sources-triage-automation.md`)](docs/prd/003-sources-triage-automation.md)
 - [Design Principles (`docs/design/000-principles.md`)](docs/design/000-principles.md)
 - [Kernel & Plugin Architecture (`docs/design/001-architecture.md`)](docs/design/001-architecture.md)
+- [Multi-Profile Isolation (`docs/design/003-multi-profile-isolation.md`)](docs/design/003-multi-profile-isolation.md)
 - [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
 
 ---

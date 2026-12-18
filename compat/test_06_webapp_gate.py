@@ -20,8 +20,12 @@ is explicitly NOT exercised by this gate and is recorded as uncovered in test ev
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import threading
+import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +36,7 @@ from compat.harness import (
     CompatConfig,
     EvidenceRecorder,
     create_isolated_profile,
+    find_free_loopback_port,
     reset_hermes_inprocess_state,
 )
 from waltz.hermes_adapter.db_path import record_active_db_path
@@ -58,9 +63,16 @@ class _StaticSource:
         return list(self._items), None
 
 
-def _seed_isolated_waltz_db(hermes_home: Path) -> tuple[Path, int]:
+def _seed_isolated_waltz_db(
+    hermes_home: Path,
+    *,
+    route_id: str = "personal",
+    session_key: str = "agent:main:discord:dm:42",
+    triage_instructions: str = "",
+    data_subdir: str = "agent-plugin-hermes-waltz-compat",
+) -> tuple[Path, int]:
     """Create a real Waltz SQLite DB with one bound route and one recorded wake run."""
-    data_dir = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-compat"
+    data_dir = hermes_home / "plugin-data" / data_subdir
     data_dir.mkdir(parents=True, exist_ok=True)
     db_path = data_dir / "waltz.db"
     clock = _FixedClock(datetime(2026, 12, 17, 2, 0, 0, tzinfo=UTC))
@@ -82,21 +94,25 @@ def _seed_isolated_waltz_db(hermes_home: Path) -> tuple[Path, int]:
         ]
     )
 
+    settings: dict[str, Any] = {"triage_mode": "light"}
+    if triage_instructions:
+        settings["triage_instructions"] = triage_instructions
+
     with WaltzStore(db_path) as store:
-        kernel = WaltzKernel(store, sources_by_route={"personal": [source]}, clock=clock)
+        kernel = WaltzKernel(store, sources_by_route={route_id: [source]}, clock=clock)
         kernel.bind_route(
             RouteConfig(
-                route_id="personal",
-                session_key="agent:main:discord:dm:42",
+                route_id=route_id,
+                session_key=session_key,
                 sources=("gmail",),
                 poll_interval_sec=600,
                 daily_brief_time=None,
                 timezone="UTC",
-                settings={"triage_mode": "light"},
+                settings=settings,
             ),
             seed=True,
         )
-        runs, total = store.list_runs("personal", limit=5, offset=0)
+        runs, total = store.list_runs(route_id, limit=5, offset=0)
         assert total >= 1 and runs, "Expected at least one recorded run after bind_route"
         run_id = int(runs[0]["id"])
 
@@ -399,3 +415,320 @@ def test_06_webapp_sidebar_desktop_plugin_discovery_and_read(
         )
     finally:
         client.close()
+
+
+def _create_secondary_profile(
+    root_hermes_home: Path,
+    name: str,
+    *,
+    waltz_repo: Path,
+    launcher_path: Path,
+    enable_waltz: bool,
+) -> Path:
+    """Create a named Hermes profile directory under ``<root>/profiles/<name>``."""
+    from hermes_yaml import safe_dump
+
+    profile_home = root_hermes_home / "profiles" / name
+    for d in (
+        profile_home,
+        profile_home / "sessions",
+        profile_home / "cron",
+        profile_home / "memories",
+        profile_home / "skills",
+        profile_home / "plugins",
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    plugin_dir = profile_home / "plugins" / "hermes-waltz"
+    if plugin_dir.exists() or plugin_dir.is_symlink():
+        if plugin_dir.is_symlink():
+            plugin_dir.unlink()
+        else:
+            shutil.rmtree(plugin_dir)
+    plugin_dir.symlink_to(waltz_repo, target_is_directory=True)
+
+    cfg: dict[str, Any] = {
+        "security": {"allow_lazy_installs": False},
+        "plugins": {
+            "isolation": "in_process",
+            "enabled": ["hermes-waltz"] if enable_waltz else [],
+            "disabled": [] if enable_waltz else ["hermes-waltz"],
+            "entries": {
+                "hermes-waltz": {
+                    "enabled": bool(enable_waltz),
+                    "allow_gateway_injection": True,
+                    "config": {
+                        "tick_interval_sec": 3600.0,
+                        "hermes_bin": str(launcher_path),
+                    },
+                }
+            },
+        },
+        "tools": {"connectors": {"enabled": False}},
+    }
+    (profile_home / "config.yaml").write_text(safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return profile_home
+
+
+def _shutdown_all_plugin_hosts() -> None:
+    """Stop any per-profile plugin host subprocesses and clear cached profile plugin state."""
+    import hermes_cli.plugins as plugins_mod
+
+    known = getattr(plugins_mod, "_known_plugin_managers", None)
+    managers = list(known()) if callable(known) else []
+    for mgr in managers:
+        host = getattr(mgr, "_plugin_host_instance", None)
+        if host is not None:
+            with suppress(Exception):
+                host.shutdown()
+    reset_managers = getattr(plugins_mod, "_reset_plugin_managers_for_tests", None)
+    if callable(reset_managers):
+        with suppress(Exception):
+            reset_managers()
+
+    try:
+        from hermes_cli import web_server_plugin_profiles as wspp
+    except ImportError:
+        return
+    with wspp._profile_plugins_lock:
+        wspp._profile_plugins.clear()
+        wspp._unknown_plugins.clear()
+
+
+@pytest.mark.webapp
+def test_06_webapp_multi_profile_routing_and_host_isolation(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """Authenticated loopback requests route A in-process and B via its own plugin host."""
+    import httpx
+    import uvicorn
+
+    profile_a = create_isolated_profile(
+        tmp_path / "webapp-multi-profile",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+        allow_gateway_injection=True,
+    )
+    profile_b_home = _create_secondary_profile(
+        profile_a.hermes_home,
+        "work",
+        waltz_repo=compat_config.waltz_repo,
+        launcher_path=profile_a.launcher_path,
+        enable_waltz=True,
+    )
+    _create_secondary_profile(
+        profile_a.hermes_home,
+        "disabled-prof",
+        waltz_repo=compat_config.waltz_repo,
+        launcher_path=profile_a.launcher_path,
+        enable_waltz=False,
+    )
+
+    monkeypatch.chdir(profile_a.home_dir)
+    reset_hermes_inprocess_state(profile_a.hermes_home, profile_a.home_dir)
+    _shutdown_all_plugin_hosts()
+
+    db_a, _ = _seed_isolated_waltz_db(
+        profile_a.hermes_home,
+        route_id="shared",
+        session_key="agent:main:discord:dm:profile-a",
+        triage_instructions="PROFILE_A_INSTRUCTIONS",
+        data_subdir="agent-plugin-hermes-waltz-a",
+    )
+    db_b, _ = _seed_isolated_waltz_db(
+        profile_b_home,
+        route_id="shared",
+        session_key="agent:main:discord:dm:profile-b",
+        triage_instructions="PROFILE_B_INSTRUCTIONS",
+        data_subdir="agent-plugin-hermes-waltz-b",
+    )
+
+    from hermes_cli import plugins as plugins_mod
+    from hermes_cli import web_server
+
+    _clear_mounted_waltz_routes(web_server.app)
+    port = find_free_loopback_port()
+    for key, value in (
+        ("auth_required", False),
+        ("bound_host", "127.0.0.1"),
+        ("ui_surface", "webapp"),
+    ):
+        monkeypatch.setattr(web_server.app.state, key, value, raising=False)
+
+    uv_config = uvicorn.Config(
+        web_server.app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(uv_config)
+    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    server_thread = threading.Thread(target=server.run, name="compat-webapp-loopback", daemon=True)
+    server_thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 15.0
+    while not server.started:
+        assert server_thread.is_alive(), "Loopback uvicorn server exited before startup"
+        if time.monotonic() >= deadline:
+            server.should_exit = True
+            server_thread.join(timeout=5.0)
+            pytest.fail("Timed out waiting for loopback web_server.app startup")
+        time.sleep(0.05)
+
+    unauth_client = httpx.Client(base_url=base_url, timeout=30.0)
+    client = httpx.Client(
+        base_url=base_url,
+        headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN},
+        timeout=30.0,
+    )
+    try:
+        # 1. Negative control: unauthenticated loopback request is rejected with 401.
+        unauth_resp = unauth_client.get("/api/plugins/hermes-waltz/overview")
+        assert unauth_resp.status_code == 401, unauth_resp.text
+
+        # 2. Launch profile A (default) serves A's DB in-process.
+        resp_a = client.get("/api/plugins/hermes-waltz/overview")
+        assert resp_a.status_code == 200, resp_a.text
+        data_a = resp_a.json()
+        assert Path(data_a["db_path"]).resolve() == db_a.resolve()
+        assert len(data_a["routes"]) == 1
+        assert data_a["routes"][0]["route"]["route_id"] == "shared"
+        assert data_a["routes"][0]["route"]["session_key"] == "agent:main:discord:dm:profile-a"
+        assert (
+            data_a["routes"][0]["route"]["settings"]["triage_instructions"]
+            == "PROFILE_A_INSTRUCTIONS"
+        )
+
+        # 3. Secondary profile B ("work") routes through Hermes profile routing into B's
+        #    separate plugin-host subprocess and serves B's DB without relying on gateway ContextVars.
+        resp_b = client.get("/api/plugins/hermes-waltz/overview", params={"profile": "work"})
+        assert resp_b.status_code == 200, resp_b.text
+        data_b = resp_b.json()
+        assert Path(data_b["db_path"]).resolve() == db_b.resolve()
+        assert Path(data_b["db_path"]).resolve() != db_a.resolve()
+        assert len(data_b["routes"]) == 1
+        assert data_b["routes"][0]["route"]["route_id"] == "shared"
+        assert data_b["routes"][0]["route"]["session_key"] == "agent:main:discord:dm:profile-b"
+        assert (
+            data_b["routes"][0]["route"]["settings"]["triage_instructions"]
+            == "PROFILE_B_INSTRUCTIONS"
+        )
+
+        # Confirm B was actually served by a separate live plugin host pinned to B's home.
+        from hermes_constants import hermes_home_key
+
+        key_b = hermes_home_key(profile_b_home)
+        mgr_b = plugins_mod._plugin_managers_by_home.get(key_b)
+        assert mgr_b is not None, (
+            "Expected Hermes to create a dedicated PluginManager for profile B"
+        )
+        host_b = getattr(mgr_b, "_plugin_host_instance", None)
+        assert host_b is not None, "Expected secondary profile B to run in its own PluginHost"
+        assert host_b.alive, "Expected secondary profile B PluginHost subprocess to be alive"
+        assert host_b.home.resolve() == profile_b_home.resolve()
+        assert host_b.pid is not None and host_b.pid != os.getpid()
+
+        # 4. Probe /p/<profile>/ Webapp prefix if supported by the target Hermes version;
+        #    never allow it to fall back to A's DB.
+        p_prefix_resp = client.get("/p/work/api/plugins/hermes-waltz/overview")
+        p_prefix_supported = False
+        if p_prefix_resp.status_code == 200 and "application/json" in p_prefix_resp.headers.get(
+            "content-type", ""
+        ):
+            p_data = p_prefix_resp.json()
+            assert Path(p_data["db_path"]).resolve() == db_b.resolve()
+            p_prefix_supported = True
+        else:
+            assert str(db_a.resolve()) not in p_prefix_resp.text
+            assert "PROFILE_A_INSTRUCTIONS" not in p_prefix_resp.text
+
+        # 5. B-only route update and B-only manual wake mutate ONLY B's DB, leaving A untouched.
+        put_b = client.put(
+            "/api/plugins/hermes-waltz/routes/shared",
+            params={"profile": "work"},
+            json={
+                "poll_interval_sec": 333,
+                "triage_instructions": "UPDATED_ONLY_IN_B",
+            },
+        )
+        assert put_b.status_code == 200, put_b.text
+        assert put_b.json()["ok"] is True
+        assert put_b.json()["route"]["poll_interval_sec"] == 333
+
+        wake_b = client.post(
+            "/api/plugins/hermes-waltz/routes/shared/wake",
+            params={"profile": "work"},
+        )
+        assert wake_b.status_code == 200, wake_b.text
+        assert wake_b.json() == {"ok": True, "queued": True}
+
+        with WaltzStore(db_a) as store_a, WaltzStore(db_b) as store_b:
+            route_a = store_a.get_route("shared")
+            route_b = store_b.get_route("shared")
+            assert route_a is not None and route_b is not None
+            assert route_a.poll_interval_sec == 600
+            assert route_a.settings.get("triage_instructions") == "PROFILE_A_INSTRUCTIONS"
+            assert store_a.consume_manual_wake("shared") is False
+
+            assert route_b.poll_interval_sec == 333
+            assert route_b.settings.get("triage_instructions") == "UPDATED_ONLY_IN_B"
+            assert store_b.consume_manual_wake("shared") is True
+
+        # 6. Unknown profile is denied (404) and never falls back to A's DB.
+        unknown_get = client.get(
+            "/api/plugins/hermes-waltz/overview",
+            params={"profile": "does-not-exist"},
+        )
+        assert unknown_get.status_code == 404, unknown_get.text
+        assert str(db_a.resolve()) not in unknown_get.text
+
+        unknown_wake = client.post(
+            "/api/plugins/hermes-waltz/routes/shared/wake",
+            params={"profile": "does-not-exist"},
+        )
+        assert unknown_wake.status_code == 404, unknown_wake.text
+
+        # 7. Disabled profile is denied (403/404) and never falls back to A's DB.
+        disabled_get = client.get(
+            "/api/plugins/hermes-waltz/overview",
+            params={"profile": "disabled-prof"},
+        )
+        assert disabled_get.status_code in (403, 404), disabled_get.text
+        assert str(db_a.resolve()) not in disabled_get.text
+
+        disabled_wake = client.post(
+            "/api/plugins/hermes-waltz/routes/shared/wake",
+            params={"profile": "disabled-prof"},
+        )
+        assert disabled_wake.status_code in (403, 404), disabled_wake.text
+
+        with WaltzStore(db_a) as store_a:
+            assert store_a.consume_manual_wake("shared") is False
+
+        evidence_recorder.record(
+            "test_06_webapp_multi_profile_routing",
+            {
+                "db_a": str(db_a),
+                "db_b": str(db_b),
+                "secondary_host_home": str(host_b.home),
+                "secondary_host_pid_distinct": host_b.pid != os.getpid(),
+                "p_prefix_supported": p_prefix_supported,
+                "p_prefix_status": p_prefix_resp.status_code,
+                "b_only_mutation_isolated": True,
+                "unknown_profile_status": unknown_get.status_code,
+                "disabled_profile_status": disabled_get.status_code,
+            },
+        )
+    finally:
+        client.close()
+        unauth_client.close()
+        server.should_exit = True
+        server_thread.join(timeout=8.0)
+        _shutdown_all_plugin_hosts()
+        _clear_mounted_waltz_routes(web_server.app)
