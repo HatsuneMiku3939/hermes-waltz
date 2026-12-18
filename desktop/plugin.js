@@ -111,7 +111,14 @@ const CSS = `
 }
 
 .hw-db-badge {
-  max-width: 440px;
+  max-width: min(440px, 100%);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hw-db-badge-text {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -255,7 +262,7 @@ const CSS = `
 .hw-collapsible-trigger {
   width: 100%;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -285,6 +292,7 @@ const CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
   min-width: 0;
 }
 
@@ -314,6 +322,7 @@ const CSS = `
   border-radius: 999px;
   border: 1px solid var(--ui-stroke-secondary);
   background: var(--ui-surface-background);
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -327,6 +336,16 @@ const CSS = `
 .hw-collapsible-summary-warn {
   color: var(--ui-red, var(--ui-text-primary));
   border-color: var(--ui-red, var(--ui-stroke-secondary));
+}
+
+@media (max-width: 520px) {
+  .hw-collapsible-trigger {
+    flex-wrap: wrap;
+  }
+
+  .hw-collapsible-left {
+    flex-shrink: 1;
+  }
 }
 
 .hw-collapsible-body {
@@ -4969,12 +4988,17 @@ function WaltzPage({ ctx }) {
                   className: 'hw-title-row',
                   children: [
                     jsx('h1', { className: 'hw-title', children: 'Hermes Waltz' }),
-                    jsx(Badge, {
-                      variant: dbPath ? 'secondary' : 'outline',
-                      className: 'hw-mono hw-db-badge',
-                      title: dbPath || 'Database not initialized yet',
-                      children: dbPath ? `DB: ${dbPath}` : 'Not initialized yet',
-                    }),
+                    !overview
+                      ? null
+                      : jsx(Badge, {
+                          variant: dbPath ? 'secondary' : 'outline',
+                          className: 'hw-mono hw-db-badge',
+                          title: dbPath || 'Database not initialized yet',
+                          children: jsx('span', {
+                            className: 'hw-db-badge-text',
+                            children: dbPath ? `DB: ${dbPath}` : 'Not initialized yet',
+                          }),
+                        }),
                   ],
                 }),
                 jsx('p', {
