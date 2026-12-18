@@ -10,8 +10,8 @@ An operator should be able to leave personal and work profiles running in one ga
 
 As of 2026-12-18 06:36Z, implementation has not started on the clean base. Timestamp each completed item in UTC.
 
-- [ ] Start from clean `origin/master`, record the exact revision and reproduce the baseline in isolated homes.
-- [ ] Verify nested home and credential binding, including task-only multiplexing and missing APIs.
+- [x] (2026-12-18 07:28Z) Start from clean `origin/master` (`dd699687c55789db98c6f21fd01da2db689ccf2d`), record the exact revision and verify the clean baseline suite (231 passing tests, clean Ruff lint/format, baseline plugin validation).
+- [x] (2026-12-18 07:28Z) Verify nested home and credential binding, including task-only multiplexing, allowlisted subprocess environment construction, CLI profile pinning, and missing APIs (`waltz/hermes_adapter/profile_scope.py`, `tests/test_profile_scope.py`).
 - [ ] Align runtime storage, pointer publication and dashboard request resolution.
 - [ ] Verify connector and device dispatch under overlapping calls.
 - [ ] Verify scheduler entry, parallel route execution, cancellation and unload.
@@ -33,6 +33,8 @@ Hermes `hermes_cli/plugins.py` caches managers by home. `hermes_cli/web_server_p
 
 Inspection of `hermes_cli/main.py::_apply_profile_override()` and `hermes_cli/profiles.py::resolve_profile_env()` also revealed a sticky-profile hazard for child CLI invocations. When a caller passes `HERMES_HOME` pointing at the Hermes root (`default` profile) without `-p`/`--profile`, Hermes still reads `<root>/active_profile` (written by `hermes profile use <other>`) and silently re-homes the child to the sticky profile. Public `hermes_constants.profile_name_for_home(owner_home)` returns `"default"` for the root home, `"<name>"` for `<root>/profiles/<name>`, and `None` for standalone custom or temporary paths outside a profile tree. Pairing `-p <name>` (when non-`None`) with the allowlisted child `HERMES_HOME` prevents sticky-profile hijacking while preserving custom roots and standalone test homes.
 
+During Milestone 1 implementation against the installed Hermes runtime, two additional runtime behaviors surfaced. First, `hermes_constants.apply_subprocess_home_env(env)` calls `get_subprocess_home(env)` which reads `_env_get(env, "HOME")` with fallback to `os.getenv("HOME")`. When `env` starts empty (as required by the child allowlist), `apply_subprocess_home_env` sets `HERMES_REAL_HOME` and scratch temp vars (`TMPDIR`, `TMP`, `TEMP`, `HERMES_SCRATCH_DIR`) but can leave `HOME` unset in `env` if `os.environ["HOME"]` already equals `HERMES_REAL_HOME`. Filling `env["HOME"] = env["HERMES_REAL_HOME"]` only when `HOME` is absent after `apply_subprocess_home_env` supplies the owner-safe real home without ever copying a profile-polluted ambient `HOME`. Second, `hermes_constants.set_hermes_home_override` invokes `agent.runtime_scope.legacy_switch` if a `hermes_scope.Scope` is already active, which can replace secrets with unhydrated file-only secrets before `set_secret_scope` runs. Capturing `current_secret_scope()` and `current_secret_scope_home()` before applying the home override ensures a foreign-to-launch transition still installs `owner_secret_scope` and preserves launch-only environment credentials.
+
 ## Decision Log
 
 Decision: Begin from the clean branch and deliver each milestone as an independently reviewable change with its own regression tests. Rationale: a passing prototype masked credential failures. Date/Author: 2026-12-18, Waltz review.
@@ -41,9 +43,13 @@ Decision: Bind a trusted owner, not the caller's entire context. Use public APIs
 
 Decision: Construct child environments from permitted inputs, never by subtracting known secrets from a copy. Pair that allowlisted `HERMES_HOME` with `-p <name>` whenever public `hermes_constants.profile_name_for_home(owner_home)` returns a profile name (`"default"` or a named profile), and omit `-p` when it returns `None`. Rationale: arbitrary plugin credentials have no predictable names, `-p` alone does not scrub inherited process variables, and omitting `-p` for the `default` root allows `<root>/active_profile` to hijack the child process. Separate the in-process connector contract from dashboard host compatibility; neither implies the other. Date/Author: 2026-12-18, Waltz review.
 
+Decision: In `waltz/hermes_adapter/profile_scope.py`, inspect `current_secret_scope()` and `current_secret_scope_home()` prior to `set_hermes_home_override()`, and in `build_subprocess_env()` set `env["HOME"]` from `env["HERMES_REAL_HOME"]` when `apply_subprocess_home_env()` leaves `HOME` unset. Rationale: pre-override inspection prevents Hermes `legacy_switch` from masking a foreign-to-launch transition before `owner_secret_scope` runs, and copying `HERMES_REAL_HOME` into missing `HOME` gives child processes the verified non-profile real home even when starting from an empty dictionary. Date/Author: 2026-12-18, Milestone 1 implementation.
+
 ## Outcomes & Retrospective
 
-Planning only. No implementation milestone is complete. Record each milestone's revision, failing test before the fix, passing command afterward, and remaining unsupported cases here. A successful validator exit is not proof of isolation. Do not mark the issue complete if a required integration path is untested.
+Baseline verified on `origin/master` at `dd699687c55789db98c6f21fd01da2db689ccf2d` with 231 passing tests, clean Ruff check/format, and clean plugin validation.
+
+Milestone 1 is complete in `feat/m1-profile-scope` (not yet committed): created `waltz/hermes_adapter/profile_scope.py` (`resolve_hermes_home`, `bind_profile_scope`, `build_subprocess_env`, `resolve_cli_profile_args`), exported them from `waltz/hermes_adapter/__init__.py`, and added 17 unit tests in `tests/test_profile_scope.py`. All 248 unit tests pass under pytest, `tests/test_profile_scope.py` passes under the installed Hermes `python3` unittest runner, and an isolated `env -i` real-Hermes smoke check verified nested `B -> A -> B`, `A -> B -> A`, implicit foreign override with multiplexing off, barrier-synchronized threads, allowlisted `build_subprocess_env`, and `resolve_cli_profile_args` against real `hermes_constants`, `agent.secret_scope`, and `tui_gateway.launch_profile_policy`. `hermes plugins validate` passed with zero new Rule 9 private core symbols (only existing `tui_gateway.launch_profile_policy.owner_secret_scope` and `tui_gateway.launch_profile_policy.launch_body`). Milestones 2 through 6 remain pending.
 
 ## Context and Orientation
 
@@ -157,3 +163,5 @@ The public module entries `hermes_constants` and `agent.secret_scope` in Hermes 
 Revision note (2026-12-18): Initial plan from clean `origin/master` for issue #100. Separate storage, credentials, execution boundaries and host verification because a correct home path alone did not prevent credential leakage.
 
 Revision note (2026-12-18): Added `-p <name>` CLI profile pinning (via public `hermes_constants.profile_name_for_home`) alongside allowlisted `HERMES_HOME` for full triage and session cleanup subprocesses, after confirming `hermes_cli/main.py::_apply_profile_override()` reads `<root>/active_profile` when `HERMES_HOME` points at the `default` root without `-p`. Companion design document added at `docs/design/003-multi-profile-isolation.md`.
+
+Revision note (2026-12-18): Completed Milestone 1 (`waltz/hermes_adapter/profile_scope.py`, exports in `waltz/hermes_adapter/__init__.py`, and `tests/test_profile_scope.py`), updated `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` with real-Hermes verification findings.
