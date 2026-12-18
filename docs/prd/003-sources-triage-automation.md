@@ -12,6 +12,8 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 
 ### Built-In Sources (First-Class Options)
 
+See [004 — Built-In Inbox Connectors](004-built-in-connectors.md) for the complete specification of all first-class built-in connectors (currently implemented `googlecalendar` and `gmail`, plus planned `googletasks`, `linear`, and `notion`), their defaults, and their `v0.15.0` vanished-item refetch contracts.
+
 - **`googlecalendar`**: Queries upcoming events with `single_events: true` (`singleEvents: true`) and `order_by: "startTime"` (`orderBy: "startTime"`) by default, `calendar_id: "primary"`, `lookahead_hours: 24`, `max_results: 10`, and arbitrary `extra_params` JSON overrides.
 - **`gmail`**: Queries `in:inbox is:unread` by default (`max_results: 10`) with arbitrary `extra_params` JSON overrides. Snippets are capped (`MAX_SNIPPET_LENGTH = 200`) to control token cost and prompt-injection surface; full bodies are fetched lazily by Hermes using `item_id` only when needed.
 
