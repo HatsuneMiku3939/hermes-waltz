@@ -29,7 +29,6 @@ from waltz.sources.googlecalendar import (
 )
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.registry import SourceFactory, SourceRegistry
-from waltz.sources.weather import OpenMeteoWeatherSource
 
 __all__ = [
     "ConnectorPort",
@@ -44,7 +43,6 @@ __all__ = [
     "GenericConnectorSource",
     "GmailSource",
     "GoogleCalendarSource",
-    "OpenMeteoWeatherSource",
     "PhoneCalendarSource",
     "PhoneRemindersSource",
     "READONLY_ACTION_VERBS",

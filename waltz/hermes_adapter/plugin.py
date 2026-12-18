@@ -190,7 +190,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "Optional list of built-in Inbox source names "
-                "(e.g. ['googlecalendar', 'gmail', 'weather', 'phone_reminders'])."
+                "(e.g. ['googlecalendar', 'gmail', 'phone_reminders'])."
             ),
             "items": {"type": "string"},
         },
@@ -227,8 +227,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "(query, max_results, extra_params), googlecalendar (calendar_id, "
                 "lookahead_hours, max_results, single_events, order_by, extra_params), "
                 "phone_reminders (max_results, include_undated, wait_seconds, status), "
-                "phone_calendar (lookahead_hours, max_results, wait_seconds), "
-                "and weather (latitude, longitude, label)."
+                "and phone_calendar (lookahead_hours, max_results, wait_seconds)."
             ),
         },
         "custom_sources": {

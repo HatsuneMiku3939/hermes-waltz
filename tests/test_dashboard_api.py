@@ -174,7 +174,7 @@ class TestWaltzDashboardService(unittest.TestCase):
         updated = self.service.update_route(
             "personal",
             {
-                "sources": ["googlecalendar", "gmail", "weather"],
+                "sources": ["googlecalendar", "gmail", "phone_reminders"],
                 "poll_interval_sec": 300,
                 "daily_brief_time": "07:30",
                 "timezone": "America/New_York",
@@ -185,7 +185,7 @@ class TestWaltzDashboardService(unittest.TestCase):
         self.assertEqual(route["session_key"], "telegram:dm:12345")
         self.assertEqual(route["seeded_at"], "2026-12-14T00:01:00+00:00")
         self.assertEqual(route["last_daily_brief_date"], "2026-12-14")
-        self.assertEqual(route["sources"], ["googlecalendar", "gmail", "weather"])
+        self.assertEqual(route["sources"], ["googlecalendar", "gmail", "phone_reminders"])
         self.assertEqual(route["poll_interval_sec"], 300)
         self.assertEqual(route["daily_brief_time"], "07:30")
         self.assertEqual(route["timezone"], "America/New_York")
@@ -433,7 +433,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         resp = self.client.put(
             "/api/plugins/hermes-waltz/routes/personal",
             json={
-                "sources": ["gmail", "googlecalendar", "weather"],
+                "sources": ["gmail", "googlecalendar"],
                 "source_configs": {
                     "gmail": {"query": "is:unread label:important", "max_results": 15},
                     "googlecalendar": {
@@ -441,7 +441,6 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                         "lookahead_hours": 48,
                         "max_results": 25,
                     },
-                    "weather": {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"},
                 },
                 "quiet_hours": {"enabled": True, "start": "22:30", "end": "06:30"},
                 "daily_brief_enabled": False,
@@ -460,10 +459,6 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         self.assertEqual(
             settings["source_configs"]["googlecalendar"],
             {"calendar_id": "work@acme.com", "lookahead_hours": 48, "max_results": 25},
-        )
-        self.assertEqual(
-            settings["source_configs"]["weather"],
-            {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"},
         )
         self.assertEqual(
             settings["quiet_hours"],
@@ -544,8 +539,6 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             {"source_configs": {"googlecalendar": {"track_vanished": "no"}}},
             {"source_configs": {"googlecalendar": {"max_refetch_per_poll": 0}}},
             {"source_configs": {"googlecalendar": {"max_refetch_per_poll": 51}}},
-            {"source_configs": {"weather": {"latitude": 91.0}}},
-            {"source_configs": {"weather": {"longitude": -181.0}}},
             {"source_configs": {"unknown_src": {"foo": "bar"}}},
         ]
         for payload in bad_payloads:
@@ -998,17 +991,15 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                         RouteConfig(
                             route_id="shared",
                             session_key=session_key,
-                            sources=("weather",),
+                            sources=("gmail",),
                             poll_interval_sec=600,
                             daily_brief_time="08:00",
                             timezone=timezone,
                             settings={
                                 "brief_instructions": instructions,
                                 "source_configs": {
-                                    "weather": {
-                                        "latitude": 37.5665,
-                                        "longitude": 126.978,
-                                        "label": label,
+                                    "gmail": {
+                                        "query": f"label:{label}",
                                     }
                                 },
                             },
@@ -1099,10 +1090,10 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 self.assertEqual(route_a["settings"]["brief_instructions"], "PROFILE_A_BRIEF")
                 self.assertEqual(route_b["settings"]["brief_instructions"], "PROFILE_B_BRIEF")
                 self.assertEqual(
-                    route_a["settings"]["source_configs"]["weather"]["label"], "Profile-A"
+                    route_a["settings"]["source_configs"]["gmail"]["query"], "label:Profile-A"
                 )
                 self.assertEqual(
-                    route_b["settings"]["source_configs"]["weather"]["label"], "Profile-B"
+                    route_b["settings"]["source_configs"]["gmail"]["query"], "label:Profile-B"
                 )
                 self.assertEqual(os.environ.get("HERMES_HOME"), ambient_home)
 

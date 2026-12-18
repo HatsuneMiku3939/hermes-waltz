@@ -487,7 +487,7 @@ class TestWaltzKernel(unittest.TestCase):
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         healthy = FakeSource("googlecalendar", [])
         throwing = FakeSource("gmail", exc=RuntimeError("boom"))
-        soft_err = FakeSource("weather", error="PROVIDER_ERROR")
+        soft_err = FakeSource("phone_reminders", error="PROVIDER_ERROR")
         flt = FakeFilter(TriageDecision(should_notify=True))
         dlv = FakeDelivery(accept=True)
 
@@ -503,7 +503,7 @@ class TestWaltzKernel(unittest.TestCase):
                 RouteConfig(
                     route_id="personal",
                     session_key="discord:1",
-                    sources=("gmail", "weather", "googlecalendar"),
+                    sources=("gmail", "phone_reminders", "googlecalendar"),
                 ),
                 seed=True,
             )
@@ -516,7 +516,7 @@ class TestWaltzKernel(unittest.TestCase):
             self.assertEqual(len(res.source_errors), 2)
             self.assertEqual(res.source_errors[0].source, "gmail")
             self.assertIn("RuntimeError: boom", res.source_errors[0].error)
-            self.assertEqual(res.source_errors[1].source, "weather")
+            self.assertEqual(res.source_errors[1].source, "phone_reminders")
             self.assertEqual(res.source_errors[1].error, "PROVIDER_ERROR")
 
             status = kernel.route_status("personal")

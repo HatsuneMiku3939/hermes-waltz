@@ -36,7 +36,6 @@ Per-source configuration lives under `route.settings["source_configs"][<source>]
   - `googlecalendar`: default **`true`** (preserves and upgrades existing vanished-event detection so deleted/cancelled events and rescheduled events are distinguished accurately).
   - `gmail`: default **`false`** (bulk read/archive operations are common in email; operators opt in explicitly when they want read/archive/delete state transitions sent to triage).
   - Future first-class task/to-do sources (e.g., Google Tasks, Todoist, Linear): default **`true`** (task completion/cancellation is low-frequency and high-signal for triage and follow-up cleanup).
-  - `weather`: not applicable (stateless forecast snapshots; ignored/unsupported).
 - `max_refetch_per_poll` (`int`, optional, range `1..50`, default `10`): Maximum number of vanished items refetched from the external API in a single poll cycle for that source.
 
 Validation lives in `waltz/sources/validation.py` (`validate_source_configs`) and applies identically to `waltz_configure` and the Dashboard API.

@@ -2062,7 +2062,7 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
     ...(availableSources || []),
     ...(route.sources || []),
     ...draft.sources,
-  ]).filter((name) => name !== 'connector' && name !== 'weather')
+  ]).filter((name) => name !== 'connector')
 
   const updateCustomSource = (index, patch) => {
     setSaveFeedback(null)

@@ -3505,7 +3505,7 @@ class TestDbPathHelper(unittest.TestCase):
             clock = FakeClock(datetime(2026, 12, 14, 17, 0, 0, tzinfo=UTC))  # 02:00 JST
             ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
             built_configs: list[tuple[str, dict[str, Any]]] = []
-            items_by_source: dict[str, list[InboxItem]] = {"gmail": [], "weather": []}
+            items_by_source: dict[str, list[InboxItem]] = {"gmail": [], "googlecalendar": []}
 
             class RecordingSource:
                 def __init__(self, name: str) -> None:
@@ -3529,7 +3529,7 @@ class TestDbPathHelper(unittest.TestCase):
                 return _factory
 
             registry.register("gmail", _make_factory("gmail"))
-            registry.register("weather", _make_factory("weather"))
+            registry.register("googlecalendar", _make_factory("googlecalendar"))
 
             runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
             try:
@@ -3537,16 +3537,15 @@ class TestDbPathHelper(unittest.TestCase):
                     RouteConfig(
                         route_id="personal",
                         session_key="telegram:dm:1",
-                        sources=("gmail", "weather"),
+                        sources=("gmail", "googlecalendar"),
                         poll_interval_sec=600,
                         timezone="Asia/Tokyo",
                         settings={
                             "source_configs": {
                                 "gmail": {"query": "from:boss@acme.com", "max_results": 5},
-                                "weather": {
-                                    "latitude": 37.5665,
-                                    "longitude": 126.978,
-                                    "label": "Seoul",
+                                "googlecalendar": {
+                                    "calendar_id": "work",
+                                    "lookahead_hours": 12,
                                 },
                             },
                             "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00"},
@@ -3584,7 +3583,7 @@ class TestDbPathHelper(unittest.TestCase):
                     built_configs,
                 )
                 self.assertIn(
-                    ("weather", {"latitude": 37.5665, "longitude": 126.978, "label": "Seoul"}),
+                    ("googlecalendar", {"calendar_id": "work", "lookahead_hours": 12}),
                     built_configs,
                 )
 
@@ -3594,13 +3593,16 @@ class TestDbPathHelper(unittest.TestCase):
                     RouteConfig(
                         route_id="personal",
                         session_key="telegram:dm:1",
-                        sources=("gmail", "weather"),
+                        sources=("gmail", "googlecalendar"),
                         poll_interval_sec=600,
                         timezone="Asia/Tokyo",
                         settings={
                             "source_configs": {
                                 "gmail": {"query": "label:vip", "max_results": 20},
-                                "weather": {"latitude": 35.6762, "longitude": 139.6503},
+                                "googlecalendar": {
+                                    "calendar_id": "primary",
+                                    "lookahead_hours": 24,
+                                },
                             },
                         },
                     ),
@@ -3609,7 +3611,7 @@ class TestDbPathHelper(unittest.TestCase):
                 runtime.handle_wake_now({"route_id": "personal"})
                 self.assertIn(("gmail", {"query": "label:vip", "max_results": 20}), built_configs)
                 self.assertIn(
-                    ("weather", {"latitude": 35.6762, "longitude": 139.6503}),
+                    ("googlecalendar", {"calendar_id": "primary", "lookahead_hours": 24}),
                     built_configs,
                 )
             finally:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from typing import Any
 from uuid import uuid4
@@ -112,15 +111,6 @@ def _validate_int_bounds(raw: Any, field_name: str, *, minimum: int, maximum: in
     if raw < minimum or raw > maximum:
         raise ValueError(f"'{field_name}' must be between {minimum} and {maximum}.")
     return raw
-
-
-def _validate_float_bounds(raw: Any, field_name: str, *, minimum: float, maximum: float) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError(f"'{field_name}' must be a number between {minimum} and {maximum}.")
-    value = float(raw)
-    if math.isnan(value) or math.isinf(value) or value < minimum or value > maximum:
-        raise ValueError(f"'{field_name}' must be between {minimum} and {maximum}.")
-    return value
 
 
 def _validate_extra_params(raw: Any, field_name: str) -> dict[str, Any]:
@@ -521,25 +511,6 @@ def validate_source_configs(
                     minimum=0,
                     maximum=20,
                 )
-        elif source_name == "weather":
-            if "latitude" in cleaned:
-                cleaned["latitude"] = _validate_float_bounds(
-                    cleaned["latitude"],
-                    "source_configs.weather.latitude",
-                    minimum=-90.0,
-                    maximum=90.0,
-                )
-            if "longitude" in cleaned:
-                cleaned["longitude"] = _validate_float_bounds(
-                    cleaned["longitude"],
-                    "source_configs.weather.longitude",
-                    minimum=-180.0,
-                    maximum=180.0,
-                )
-            if "label" in cleaned:
-                raw_label = cleaned["label"]
-                if raw_label is not None and not isinstance(raw_label, str):
-                    raise ValueError("'source_configs.weather.label' must be a string or null.")
 
         validated[source_name] = cleaned
 
