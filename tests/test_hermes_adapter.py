@@ -2423,18 +2423,42 @@ class TestDbPathHelper(unittest.TestCase):
             os.utime(newer_db, (1_700_000_500, 1_700_000_500))
             self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), newer_db)
 
-            # Explicit pointer file takes top precedence.
+            # In-profile pointer file takes top precedence for automatic discovery.
+            in_profile_db = hermes_home / "plugin-data" / "custom-in-profile" / "waltz.db"
+            in_profile_db.parent.mkdir(parents=True, exist_ok=True)
+            in_profile_db.write_bytes(b"")
+            record_active_db_path(in_profile_db, hermes_home=hermes_home)
+            ptr = pointer_file_path(hermes_home=hermes_home)
+            self.assertTrue(ptr.is_file())
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=hermes_home),
+                in_profile_db.resolve(),
+            )
+
+            # If in-profile pointed DB disappears, fall back to scan.
+            in_profile_db.unlink()
+            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), newer_db)
+
+            # Custom pointer outside plugin-data is ignored by automatic discovery
+            # (allow_custom_pointer=False) and accepted only for explicitly trusted
+            # standalone resolution (allow_custom_pointer=True).
             pointed_db = Path(tmpdir) / "custom" / "waltz.db"
             pointed_db.parent.mkdir(parents=True, exist_ok=True)
             pointed_db.write_bytes(b"")
             record_active_db_path(pointed_db, hermes_home=hermes_home)
-            ptr = pointer_file_path(hermes_home=hermes_home)
             self.assertTrue(ptr.is_file())
-            self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), pointed_db.resolve())
-
-            # If pointed DB disappears, fall back to scan.
-            pointed_db.unlink()
             self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), newer_db)
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=hermes_home, allow_custom_pointer=True),
+                pointed_db.resolve(),
+            )
+
+            # If custom pointed DB disappears, fall back to scan.
+            pointed_db.unlink()
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=hermes_home, allow_custom_pointer=True),
+                newer_db,
+            )
 
     def test_runtime_records_pointer_only_when_owner_home_or_under_hermes_home(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2449,7 +2473,14 @@ class TestDbPathHelper(unittest.TestCase):
                 rt_external.close()
                 self.assertFalse(pointer_file_path(hermes_home).exists())
 
-                # data_dir under HERMES_HOME -> pointer written.
+                # data_dir under HERMES_HOME but outside plugin-data -> no pointer written.
+                non_plugin_data = hermes_home / "custom-subdir"
+                ctx_non_plugin = StubPluginContext(non_plugin_data)
+                rt_non_plugin = WaltzPluginRuntime(ctx_non_plugin)
+                rt_non_plugin.close()
+                self.assertFalse(pointer_file_path(hermes_home).exists())
+
+                # data_dir canonically inside HERMES_HOME/plugin-data -> pointer written.
                 under_home_data = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-1234"
                 ctx_under = StubPluginContext(under_home_data)
                 rt_under = WaltzPluginRuntime(ctx_under)
@@ -2459,18 +2490,453 @@ class TestDbPathHelper(unittest.TestCase):
                     (under_home_data / "waltz.db").resolve(),
                 )
 
-                # Explicit owner_home -> pointer written under that owner_home.
+                # Explicit owner_home with external data_dir outside <owner_home>/plugin-data
+                # opens data_dir/waltz.db normally in non-multiplexed mode but MUST NOT write
+                # a pointer into owner_home/plugin-data.
                 owner_home = root / "explicit-owner"
-                ctx_owner = StubPluginContext(
+                ctx_owner_external = StubPluginContext(
                     external_data / "sub",
                     config={"owner_home": str(owner_home)},
                 )
-                rt_owner = WaltzPluginRuntime(ctx_owner)
-                rt_owner.close()
+                rt_owner_external = WaltzPluginRuntime(ctx_owner_external)
+                rt_owner_external.close()
+                self.assertTrue((external_data / "sub" / "waltz.db").is_file())
+                self.assertFalse(pointer_file_path(owner_home).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=owner_home))
+
+                # Explicit owner_home with data_dir canonically inside <owner_home>/plugin-data
+                # writes the pointer under owner_home.
+                owner_plugin_data = owner_home / "plugin-data" / "agent-plugin-hermes-waltz-5678"
+                ctx_owner_valid = StubPluginContext(
+                    owner_plugin_data,
+                    config={"owner_home": str(owner_home)},
+                )
+                rt_owner_valid = WaltzPluginRuntime(ctx_owner_valid)
+                rt_owner_valid.close()
                 self.assertEqual(
                     resolve_active_db_path(hermes_home=owner_home),
-                    (external_data / "sub" / "waltz.db").resolve(),
+                    (owner_plugin_data / "waltz.db").resolve(),
                 )
+
+    def test_runtime_rejects_conflicting_owner_home_and_storage_without_touching_dbs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            profile_a = root / "profile-a"
+            profile_b = profile_a / "profiles" / "work"
+            sibling_b = root / "profile-b-sibling"
+
+            # Seed an existing DB in A so we can verify rejected B registrations never touch A.
+            a_data = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-aaa"
+            a_db = a_data / "waltz.db"
+            with WaltzStore(a_db) as store:
+                store.upsert_route(
+                    RouteConfig(
+                        route_id="shared",
+                        session_key="telegram:dm:a",
+                        sources=(),
+                        poll_interval_sec=600,
+                        timezone="UTC",
+                    ),
+                    "2026-12-18T00:00:00+00:00",
+                )
+            a_db_before = a_db.read_bytes()
+
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(profile_a)}, clear=False):
+                # 1. Nested profile B data_dir with owner_home=A must be rejected
+                #    (even though A/profiles/B/plugin-data is under A!).
+                b_data = profile_b / "plugin-data" / "agent-plugin-hermes-waltz-bbb"
+                with self.assertRaisesRegex(ValueError, "nested profile|conflicts|outside"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(b_data, config={"owner_home": str(profile_a)})
+                    )
+                self.assertFalse(b_data.exists())
+                self.assertFalse(pointer_file_path(profile_a).exists())
+                self.assertFalse(pointer_file_path(profile_b).exists())
+
+                # 2. Sibling profile data_dir with owner_home=A must be rejected.
+                sib_data = sibling_b / "plugin-data" / "hermes-waltz"
+                with self.assertRaisesRegex(ValueError, "conflicts|outside"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(sib_data, config={"owner_home": str(profile_a)})
+                    )
+                self.assertFalse(sib_data.exists())
+                self.assertFalse(pointer_file_path(profile_a).exists())
+                self.assertFalse(pointer_file_path(sibling_b).exists())
+
+                # 3. Symlinked data_dir under B/plugin-data redirecting into A/plugin-data.
+                b_plugin_data = profile_b / "plugin-data"
+                b_plugin_data.mkdir(parents=True, exist_ok=True)
+                b_link_data = b_plugin_data / "hermes-waltz"
+                b_link_data.symlink_to(a_data, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "outside|conflicts"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(b_link_data, config={"owner_home": str(profile_b)})
+                    )
+                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertEqual(a_db.read_bytes(), a_db_before)
+                b_link_data.unlink()
+
+                # 4. Symlinked data_dir under B/plugin-data escaping to an unrelated directory.
+                outside_dir = root / "outside-target"
+                outside_dir.mkdir(parents=True, exist_ok=True)
+                b_link_outside = b_plugin_data / "hermes-waltz"
+                b_link_outside.symlink_to(outside_dir, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(b_link_outside, config={"owner_home": str(profile_b)})
+                    )
+                self.assertFalse((outside_dir / "waltz.db").exists())
+                self.assertFalse(pointer_file_path(profile_b).exists())
+                b_link_outside.unlink()
+
+                # 5. Real data_dir under B/plugin-data with waltz.db symlinked to A's waltz.db.
+                b_real_data = b_plugin_data / "hermes-waltz"
+                b_real_data.mkdir(parents=True, exist_ok=True)
+                (b_real_data / "waltz.db").symlink_to(a_db)
+                with self.assertRaisesRegex(ValueError, "outside|conflicts"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(b_real_data, config={"owner_home": str(profile_b)})
+                    )
+                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertEqual(a_db.read_bytes(), a_db_before)
+                (b_real_data / "waltz.db").unlink()
+                b_real_data.rmdir()
+
+                # 6. Symlinked <profile>/plugin-data directory itself pointing to A/plugin-data.
+                linked_profile = root / "profile-c"
+                linked_profile.mkdir(parents=True, exist_ok=True)
+                (linked_profile / "plugin-data").symlink_to(
+                    profile_a / "plugin-data", target_is_directory=True
+                )
+                with self.assertRaisesRegex(ValueError, "outside|conflicts"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(
+                            linked_profile / "plugin-data" / "hermes-waltz",
+                            config={"owner_home": str(linked_profile)},
+                        )
+                    )
+                self.assertFalse((profile_a / "plugin-data" / "hermes-waltz").exists())
+                self.assertFalse(pointer_file_path(profile_a).exists())
+
+            # 7. Active multiplexed Hermes context naming B rejects conflicting explicit
+            #    owner_home=A and rejects external data_dir outside B/plugin-data.
+            hermes_constants = types.ModuleType("hermes_constants")
+            hermes_constants.get_hermes_home = lambda: str(profile_b)
+            hermes_constants.get_routing_process_hermes_home = lambda: str(profile_a)
+            hermes_constants.hermes_home_key = lambda p: str(Path(p).resolve())
+
+            agent_mod = types.ModuleType("agent")
+            secret_scope = types.ModuleType("agent.secret_scope")
+            secret_scope.is_multiplex_active = lambda: True
+            agent_mod.secret_scope = secret_scope
+
+            fakes = {
+                "hermes_constants": hermes_constants,
+                "agent": agent_mod,
+                "agent.secret_scope": secret_scope,
+            }
+            with mock.patch.dict(sys.modules, fakes):
+                with self.assertRaisesRegex(ValueError, "conflicts with active Hermes profile"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(a_data, config={"owner_home": str(profile_a)})
+                    )
+                self.assertFalse(pointer_file_path(profile_a).exists())
+                self.assertFalse(pointer_file_path(profile_b).exists())
+
+                ext_dir = root / "multiplex-external"
+                with self.assertRaisesRegex(ValueError, "multiplexed"):
+                    WaltzPluginRuntime(StubPluginContext(ext_dir))
+                self.assertFalse(ext_dir.exists())
+                self.assertFalse(pointer_file_path(profile_b).exists())
+
+                # Valid registration for active profile B succeeds, wires owner_home into all
+                # adapters, and publishes pointer strictly under B/plugin-data.
+                valid_b_data = profile_b / "plugin-data" / "agent-plugin-hermes-waltz-valid"
+                runtime_b = WaltzPluginRuntime(StubPluginContext(valid_b_data))
+                try:
+                    self.assertEqual(runtime_b._owner_home, profile_b)
+                    self.assertEqual(runtime_b.connector._owner_home, profile_b)
+                    self.assertEqual(runtime_b.device._owner_home, profile_b)
+                    assert runtime_b.filter_port is not None
+                    self.assertEqual(runtime_b.filter_port._hermes_home, profile_b)
+                    self.assertEqual(
+                        resolve_active_db_path(hermes_home=profile_b),
+                        (valid_b_data / "waltz.db").resolve(),
+                    )
+                    self.assertFalse(pointer_file_path(profile_a).exists())
+                finally:
+                    runtime_b.close()
+
+    def test_resolve_active_db_path_uses_profile_scope_and_rejects_escapes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            profile_a = root / "profile-a"
+            profile_b = profile_a / "profiles" / "b"
+
+            a_db = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-aaa" / "waltz.db"
+            a_db.parent.mkdir(parents=True, exist_ok=True)
+            a_db.write_bytes(b"")
+            record_active_db_path(a_db, hermes_home=profile_a)
+
+            b_plugin_data = profile_b / "plugin-data"
+            b_plugin_data.mkdir(parents=True, exist_ok=True)
+
+            # Relative pointer target is rejected in both automatic and custom modes.
+            b_ptr = pointer_file_path(profile_b)
+            b_ptr.write_text("../../plugin-data/agent-plugin-hermes-waltz-aaa/waltz.db\n")
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+            self.assertIsNone(
+                resolve_active_db_path(hermes_home=profile_b, allow_custom_pointer=True)
+            )
+
+            # Absolute path traversal escaping B/plugin-data into A is rejected.
+            traversal_target = (
+                f"{b_plugin_data}/../../../plugin-data/agent-plugin-hermes-waltz-aaa/waltz.db"
+            )
+            b_ptr.write_text(traversal_target + "\n")
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+
+            # Symlinked pointer file pointing to A's pointer file is rejected.
+            b_ptr.unlink()
+            b_ptr.symlink_to(pointer_file_path(profile_a))
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+            b_ptr.unlink()
+
+            # Symlinked pointer target inside B/plugin-data escaping to A is rejected.
+            escape_dir = b_plugin_data / "escape-link"
+            escape_dir.symlink_to(a_db.parent, target_is_directory=True)
+            b_ptr.write_text(str(escape_dir / "waltz.db") + "\n")
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+            b_ptr.unlink()
+            escape_dir.unlink()
+
+            # Symlinked hashed and direct scan candidates escaping to A are rejected.
+            evil_hashed = b_plugin_data / "agent-plugin-hermes-waltz-evil"
+            evil_hashed.symlink_to(a_db.parent, target_is_directory=True)
+            evil_direct_dir = b_plugin_data / "hermes-waltz"
+            evil_direct_dir.mkdir(parents=True, exist_ok=True)
+            (evil_direct_dir / "waltz.db").symlink_to(a_db)
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+            evil_hashed.unlink()
+            (evil_direct_dir / "waltz.db").unlink()
+            evil_direct_dir.rmdir()
+
+            # Symlinked plugin-data directory itself escaping to A/plugin-data is rejected.
+            profile_c = root / "profile-c"
+            profile_c.mkdir(parents=True, exist_ok=True)
+            (profile_c / "plugin-data").symlink_to(
+                profile_a / "plugin-data", target_is_directory=True
+            )
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_c))
+
+            # Delegation to hermes_constants.get_hermes_home via profile_scope:
+            # 1) respects active ContextVar override instead of os.environ["HERMES_HOME"];
+            # 2) propagates resolver exceptions instead of falling back to A.
+            home_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+                "test_db_path_home", default=str(profile_a)
+            )
+            hermes_constants = types.ModuleType("hermes_constants")
+            hermes_constants.get_hermes_home = lambda: home_var.get()
+
+            with (
+                mock.patch.dict(sys.modules, {"hermes_constants": hermes_constants}),
+                mock.patch.dict(os.environ, {"HERMES_HOME": str(profile_a)}, clear=False),
+            ):
+                self.assertEqual(resolve_active_db_path(), a_db.resolve())
+                tok = home_var.set(str(profile_b))
+                try:
+                    self.assertIsNone(resolve_active_db_path())
+                finally:
+                    home_var.reset(tok)
+
+                hermes_constants.get_hermes_home = mock.Mock(
+                    side_effect=RuntimeError("profile routing failed")
+                )
+                with self.assertRaisesRegex(RuntimeError, "profile routing failed"):
+                    resolve_active_db_path()
+
+    def test_runtime_fails_closed_when_hermes_cannot_confirm_owner_or_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            profile_a = root / "profile-a"
+            profile_b = profile_a / "profiles" / "work"
+
+            agent_mod = types.ModuleType("agent")
+            secret_scope = types.ModuleType("agent.secret_scope")
+            agent_mod.secret_scope = secret_scope
+
+            # 1a. Multiplexing active + hermes_constants absent -> fail closed before mkdir/store/pointer.
+            secret_scope.is_multiplex_active = lambda: True
+            a_mux_data = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-mux-missing"
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "agent": agent_mod,
+                        "agent.secret_scope": secret_scope,
+                        "hermes_constants": None,
+                    },
+                ),
+                mock.patch("waltz.hermes_adapter.plugin.WaltzStore") as store_cls,
+            ):
+                with self.assertRaisesRegex(ValueError, "get_hermes_home"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(a_mux_data, config={"owner_home": str(profile_a)})
+                    )
+                store_cls.assert_not_called()
+            self.assertFalse(a_mux_data.exists())
+            self.assertFalse(pointer_file_path(profile_a).exists())
+
+            # 1b. Multiplexing active + hermes_constants present without get_hermes_home -> fail closed.
+            hc_no_getter = types.ModuleType("hermes_constants")
+            a_mux_data_2 = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-mux-nogetter"
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "agent": agent_mod,
+                        "agent.secret_scope": secret_scope,
+                        "hermes_constants": hc_no_getter,
+                    },
+                ),
+                mock.patch("waltz.hermes_adapter.plugin.WaltzStore") as store_cls,
+            ):
+                with self.assertRaisesRegex(ValueError, "get_hermes_home"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(a_mux_data_2, config={"owner_home": str(profile_a)})
+                    )
+                store_cls.assert_not_called()
+            self.assertFalse(a_mux_data_2.exists())
+            self.assertFalse(pointer_file_path(profile_a).exists())
+
+            # 2. Hermes installed, multiplexing off, active home B known, routing-home API
+            #    unavailable -> reject explicit owner_home=A + A's storage before mkdir/store/pointer.
+            secret_scope.is_multiplex_active = lambda: False
+            hc_no_routing = types.ModuleType("hermes_constants")
+            hc_no_routing.get_hermes_home = lambda: str(profile_b)
+            a_conflict_data = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-conflict"
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "agent": agent_mod,
+                        "agent.secret_scope": secret_scope,
+                        "hermes_constants": hc_no_routing,
+                    },
+                ),
+                mock.patch("waltz.hermes_adapter.plugin.WaltzStore") as store_cls,
+            ):
+                with self.assertRaisesRegex(ValueError, "conflicts with active Hermes profile"):
+                    WaltzPluginRuntime(
+                        StubPluginContext(a_conflict_data, config={"owner_home": str(profile_a)})
+                    )
+                store_cls.assert_not_called()
+            self.assertFalse(a_conflict_data.exists())
+            self.assertFalse(pointer_file_path(profile_a).exists())
+            self.assertFalse(pointer_file_path(profile_b).exists())
+
+            # 3. Standalone mode (hermes_constants absent, multiplexing off) remains preserved.
+            standalone_data = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-standalone"
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "agent": agent_mod,
+                    "agent.secret_scope": secret_scope,
+                    "hermes_constants": None,
+                },
+            ):
+                rt = WaltzPluginRuntime(
+                    StubPluginContext(standalone_data, config={"owner_home": str(profile_a)})
+                )
+                try:
+                    self.assertTrue((standalone_data / "waltz.db").is_file())
+                    self.assertEqual(
+                        resolve_active_db_path(hermes_home=profile_a),
+                        (standalone_data / "waltz.db").resolve(),
+                    )
+                finally:
+                    rt.close()
+
+    def test_resolve_active_db_path_handles_symlink_loops_and_returns_canonical_paths(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+
+            # 1. Circular symlink pointer file falls back to a valid DB under plugin-data.
+            profile_a = root / "profile-a"
+            a_plugin_data = profile_a / "plugin-data"
+            a_valid_db = a_plugin_data / "agent-plugin-hermes-waltz-good" / "waltz.db"
+            a_valid_db.parent.mkdir(parents=True, exist_ok=True)
+            a_valid_db.write_bytes(b"")
+
+            a_ptr = pointer_file_path(profile_a)
+            ptr_loop_b = a_plugin_data / "ptr-loop-b"
+            a_ptr.symlink_to(ptr_loop_b)
+            ptr_loop_b.symlink_to(a_ptr)
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=profile_a),
+                a_valid_db.resolve(),
+            )
+
+            # Circular symlink pointer target also falls back to a valid DB.
+            a_ptr.unlink()
+            target_loop_a = a_plugin_data / "target-loop-a"
+            target_loop_b = a_plugin_data / "target-loop-b"
+            target_loop_a.symlink_to(target_loop_b)
+            target_loop_b.symlink_to(target_loop_a)
+            a_ptr.write_text(str(target_loop_a) + "\n", encoding="utf-8")
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=profile_a),
+                a_valid_db.resolve(),
+            )
+
+            # 2. Circular symlink scan candidates with no valid DB return None cleanly.
+            profile_b = root / "profile-b"
+            b_plugin_data = profile_b / "plugin-data"
+            hashed_loop_dir = b_plugin_data / "agent-plugin-hermes-waltz-loop"
+            hashed_loop_dir.mkdir(parents=True, exist_ok=True)
+            hashed_loop_a = hashed_loop_dir / "waltz.db"
+            hashed_loop_b = hashed_loop_dir / "waltz-loop.db"
+            hashed_loop_a.symlink_to(hashed_loop_b)
+            hashed_loop_b.symlink_to(hashed_loop_a)
+
+            direct_loop_dir = b_plugin_data / "hermes-waltz"
+            direct_loop_dir.mkdir(parents=True, exist_ok=True)
+            direct_loop_a = direct_loop_dir / "waltz.db"
+            direct_loop_b = direct_loop_dir / "waltz-loop.db"
+            direct_loop_a.symlink_to(direct_loop_b)
+            direct_loop_b.symlink_to(direct_loop_a)
+
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
+
+            # 3. Valid intra-profile symlink inside <owner_home>/plugin-data returns the
+            #    canonical resolved target for both hashed and direct scans.
+            profile_c = root / "profile-c"
+            c_plugin_data = profile_c / "plugin-data"
+            real_direct_db = c_plugin_data / "real-direct-store" / "waltz.db"
+            real_direct_db.parent.mkdir(parents=True, exist_ok=True)
+            real_direct_db.write_bytes(b"")
+            direct_alias_dir = c_plugin_data / "hermes-waltz"
+            direct_alias_dir.mkdir(parents=True, exist_ok=True)
+            (direct_alias_dir / "waltz.db").symlink_to(real_direct_db)
+
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=profile_c),
+                real_direct_db.resolve(),
+            )
+
+            real_hashed_dir = c_plugin_data / "real-hashed-store"
+            real_hashed_dir.mkdir(parents=True, exist_ok=True)
+            real_hashed_db = real_hashed_dir / "waltz.db"
+            real_hashed_db.write_bytes(b"")
+            hashed_alias_dir = c_plugin_data / "agent-plugin-hermes-waltz-alias"
+            hashed_alias_dir.symlink_to(real_hashed_dir, target_is_directory=True)
+
+            self.assertEqual(
+                resolve_active_db_path(hermes_home=profile_c),
+                real_hashed_db.resolve(),
+            )
 
     def test_register_calls_register_skill_when_available(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
