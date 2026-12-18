@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from waltz.hermes_adapter.profile_scope import bind_profile_scope
 from waltz.sources.device_port import enforce_device_allowlist
 
 DispatchFn = Callable[..., Any]
+_DISPATCH_UNAVAILABLE = object()
 
 
 def _failed(message: str) -> dict[str, Any]:
@@ -40,13 +41,12 @@ class HermesDeviceAdapter:
         denied = enforce_device_allowlist(tool_name)
         if denied is not None:
             return denied
-        dispatch_fn = self._resolve_dispatch_fn()
-        if dispatch_fn is None:
-            return _failed("Device tool dispatch unavailable: ctx.dispatch_tool is not available")
         try:
-            raw_result = self._dispatch_in_scope(dispatch_fn, tool_name, arguments, call_id)
+            raw_result = self._dispatch_in_scope(tool_name, arguments, call_id)
         except Exception as exc:
             return _failed(f"{type(exc).__name__}: {exc}")
+        if raw_result is _DISPATCH_UNAVAILABLE:
+            return _failed("Device tool dispatch unavailable: ctx.dispatch_tool is not available")
         return self._normalize(raw_result)
 
     def _normalize(self, raw_result: Any) -> dict[str, Any]:
@@ -80,46 +80,14 @@ class HermesDeviceAdapter:
 
     def _dispatch_in_scope(
         self,
-        dispatch_fn: DispatchFn,
         tool_name: str,
         arguments: dict[str, Any],
         call_id: str,
     ) -> Any:
-        # Background ticks have no per-turn secret scope; bind the owner home
-        # context-locally (never mutating process env) and bind the profile secret
-        # scope when multiplexing or using a foreign owner home, so get_secret does
-        # not fail closed.
-        try:
-            from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
-            from hermes_cli.profile_env import is_process_home
-            from hermes_constants import (
-                get_hermes_home,
-                reset_hermes_home_override,
-                set_hermes_home_override,
-            )
-            from tui_gateway.launch_profile_policy import launch_body, owner_secret_scope
-        except ImportError:
-            return dispatch_fn(tool_name, arguments, call_id)
-
-        with contextlib.ExitStack() as stack:
-            if self._owner_home is not None:
-                stack.callback(
-                    reset_hermes_home_override,
-                    set_hermes_home_override(str(self._owner_home)),
-                )
-            home = Path(self._owner_home if self._owner_home is not None else get_hermes_home())
-            # launch_body resolves the process home, not the context override, so only use it
-            # when not multiplexing and the owner home is absent or is the process home; a
-            # foreign owner profile needs its own secret scope bound.
-            if not is_multiplex_active() and (
-                self._owner_home is None or is_process_home(self._owner_home)
-            ):
-                stack.enter_context(launch_body())
-            else:
-                stack.callback(
-                    reset_secret_scope,
-                    set_secret_scope(owner_secret_scope(home), profile_home=str(home)),
-                )
+        with bind_profile_scope(self._owner_home):
+            dispatch_fn = self._resolve_dispatch_fn()
+            if dispatch_fn is None:
+                return _DISPATCH_UNAVAILABLE
             return dispatch_fn(tool_name, arguments, call_id)
 
     def _resolve_dispatch_fn(self) -> DispatchFn | None:

@@ -76,6 +76,7 @@ class _RecordingExternalBoundaryTransport:
                     "method": method,
                     "url": url,
                     "tools": requested_tools,
+                    "authorization": (headers or {}).get("Authorization"),
                     "env_hermes_home": os.environ.get("HERMES_HOME", ""),
                     "resolved_hermes_home": str(get_hermes_home()),
                     "thread_name": threading.current_thread().name,
@@ -112,6 +113,7 @@ class _RecordingExternalBoundaryTransport:
                 "connector": call.get("connector") if isinstance(call, dict) else None,
                 "tool": call.get("tool") if isinstance(call, dict) else None,
                 "arguments": call.get("arguments") if isinstance(call, dict) else None,
+                "authorization": (headers or {}).get("Authorization"),
                 "env_hermes_home": os.environ.get("HERMES_HOME", ""),
                 "resolved_hermes_home": str(get_hermes_home()),
                 "thread_name": threading.current_thread().name,
@@ -192,10 +194,22 @@ def _wire_external_boundary(
         "_default_endpoint_resolver",
         lambda: "http://127.0.0.1:1",
     )
+
+    def _owner_header_provider(_url: str) -> dict[str, str]:
+        from agent.secret_scope import get_secret
+        from hermes_constants import get_hermes_home
+
+        token = get_secret("COMPAT_CONNECTOR_AUTH_TOKEN")
+        if not token:
+            raise RuntimeError(
+                f"Missing COMPAT_CONNECTOR_AUTH_TOKEN for active owner {get_hermes_home()}"
+            )
+        return {"Authorization": f"Bearer {token}"}
+
     monkeypatch.setattr(
         client_mod,
         "_default_header_provider",
-        lambda _url: {"Authorization": "Bearer synthetic-compat-token"},
+        _owner_header_provider,
     )
     monkeypatch.setattr(cfg_mod, "managed_tools_rolled_out", lambda: True)
     monkeypatch.setattr(cfg_mod, "guest_identity_pending", lambda: False)
@@ -229,7 +243,18 @@ def test_02_connector_dispatch_background_thread_owner_home_and_structured_error
         enable_plugin=False,
         connectors_enabled=False,
     )
+    owner_token = "synthetic-owner-compat-token"
+    ambient_token = "synthetic-ambient-compat-token"
+    (owner_profile.hermes_home / ".env").write_text(
+        f"COMPAT_CONNECTOR_AUTH_TOKEN={owner_token}\n",
+        encoding="utf-8",
+    )
+    (ambient_profile.hermes_home / ".env").write_text(
+        f"COMPAT_CONNECTOR_AUTH_TOKEN={ambient_token}\n",
+        encoding="utf-8",
+    )
     reset_hermes_inprocess_state(ambient_profile.hermes_home, ambient_profile.home_dir)
+    monkeypatch.setenv("COMPAT_CONNECTOR_AUTH_TOKEN", ambient_token)
 
     transport = _RecordingExternalBoundaryTransport()
     _wire_external_boundary(monkeypatch, transport)
@@ -267,18 +292,25 @@ def test_02_connector_dispatch_background_thread_owner_home_and_structured_error
 
     assert len(transport.schema_requests) == 2
     assert len(transport.execute_requests) == 2
+    for schema_req in transport.schema_requests:
+        assert schema_req["env_hermes_home"] == str(ambient_profile.hermes_home)
+        assert schema_req["resolved_hermes_home"] == str(owner_profile.hermes_home)
+        assert schema_req["authorization"] == f"Bearer {owner_token}"
+
     gmail_req, cal_req = transport.execute_requests[0], transport.execute_requests[1]
     assert gmail_req["thread_ident"] != main_ident
     assert gmail_req["thread_name"] == "compat-connector-bg"
     assert gmail_req["connector"] == "gmail"
     assert gmail_req["tool"] == "GMAIL_FETCH_EMAILS"
-    assert gmail_req["env_hermes_home"] == str(owner_profile.hermes_home)
+    assert gmail_req["env_hermes_home"] == str(ambient_profile.hermes_home)
     assert gmail_req["resolved_hermes_home"] == str(owner_profile.hermes_home)
+    assert gmail_req["authorization"] == f"Bearer {owner_token}"
 
     assert cal_req["connector"] == "googlecalendar"
     assert cal_req["tool"] == "GOOGLECALENDAR_EVENTS_LIST"
-    assert cal_req["env_hermes_home"] == str(owner_profile.hermes_home)
+    assert cal_req["env_hermes_home"] == str(ambient_profile.hermes_home)
     assert cal_req["resolved_hermes_home"] == str(owner_profile.hermes_home)
+    assert cal_req["authorization"] == f"Bearer {owner_token}"
 
     # 2. Structured error propagation from external HTTP boundary through real dispatch_connector_call.
     transport.mode = "error"
@@ -348,7 +380,13 @@ async def test_02_connector_dispatch_via_asyncio_to_thread(
         enable_plugin=False,
         connectors_enabled=True,
     )
+    async_owner_token = "synthetic-async-owner-compat-token"
+    (owner_profile.hermes_home / ".env").write_text(
+        f"COMPAT_CONNECTOR_AUTH_TOKEN={async_owner_token}\n",
+        encoding="utf-8",
+    )
     reset_hermes_inprocess_state(owner_profile.hermes_home, owner_profile.home_dir)
+    monkeypatch.setenv("COMPAT_CONNECTOR_AUTH_TOKEN", async_owner_token)
 
     transport = _RecordingExternalBoundaryTransport()
     _wire_external_boundary(monkeypatch, transport)
@@ -383,8 +421,16 @@ async def test_02_connector_dispatch_via_asyncio_to_thread(
         "GOOGLECALENDAR_EVENTS_LIST",
     ]
     assert all(
+        req["env_hermes_home"] == str(owner_profile.hermes_home)
+        for req in transport.execute_requests
+    )
+    assert all(
         req["resolved_hermes_home"] == str(owner_profile.hermes_home)
         for req in transport.execute_requests
+    )
+    assert all(
+        req["authorization"] == f"Bearer {async_owner_token}"
+        for req in (*transport.schema_requests, *transport.execute_requests)
     )
 
     evidence_recorder.record(
