@@ -1,0 +1,37 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        What have you got Waltz and Hermes doing together? We'd love to see your setup, even if it's still an experiment. A few sentences are enough — no code or screenshots required. Please leave out passwords, tokens, and personal information.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you automate?
+      description: Tell us what you wanted your assistant to do and what starts the automation.
+      placeholder: |
+        When a restaurant booking email arrives, I'd like Hermes to add the reservation to my calendar.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How does it work?
+      description: In your own words, what does Waltz notice, and what does Hermes do next?
+      placeholder: |
+        Waltz watches my inbox. If an email confirms a booking, Hermes checks my calendar and adds it if it isn't already there.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Want to share your setup?
+      description: Share any rules, instructions, skills, tools, or screenshots that might help someone try it themselves. Only include what you're comfortable sharing.
+    validations:
+      required: false
+  - type: textarea
+    id: result
+    attributes:
+      label: How's it going?
+      description: Is this part of your daily routine, an experiment, or just an idea? What works well, and when do you prefer Hermes to ask first or leave things alone?
+    validations:
+      required: false

@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a concrete improvement to Waltz that addresses a runtime or product capability gap.
+title: "[Enhancement]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the operator's problem. Read CONTRIBUTING.md and search existing issues and PRs before proposing a change. If existing features can solve your problem, share the workflow in [Recipes & Setups](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/recipes-setups) instead. If you are unsure whether Waltz needs to change, discuss your idea in [Ideas](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/ideas).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and desired outcome
+      description: Who needs this, in what situation, and what should the assistant do?
+    validations:
+      required: true
+  - type: dropdown
+    id: existing
+    attributes:
+      label: Can existing Hermes or Waltz features solve this?
+      description: Consider Hermes tools, connectors, skills, brief instructions, triage rules, Auto-Actions, and Custom Connectors.
+      options:
+        - Yes — existing features are sufficient
+        - Partly — there is a specific missing capability
+        - No — there is a runtime capability gap
+        - Not sure — discuss the idea in Discussions first
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Existing approaches and the remaining gap
+      description: Describe what you tried or considered, why it is insufficient, and the remaining gap. Link a related discussion if available.
+    validations:
+      required: true
+  - type: textarea
+    id: trigger
+    attributes:
+      label: Trigger and timing
+      description: If this needs background polling, what change should trigger work, why is timely detection important, and why is on-demand or scheduled retrieval insufficient? Otherwise, describe the intended trigger.
+    validations:
+      required: false
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach and success criteria
+      description: Optional implementation idea, observable outcomes, necessary permissions, and when automation should stop. Prefer a reusable approach where appropriate.
+    validations:
+      required: false
