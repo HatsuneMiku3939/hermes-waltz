@@ -185,14 +185,23 @@ def _format_untrusted_item(item: InboxItem) -> str:
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted(payload)}\n{_UNTRUSTED_CLOSE}"
 
 
-def _sanitize_error_detail(detail: str, *, max_chars: int = 300) -> str:
+def _sanitize_error_detail(
+    detail: str,
+    *,
+    max_chars: int = 300,
+    keep_tail: bool = False,
+) -> str:
     """Collapse an error message to a single line, redact obvious tokens, and cap length."""
+    if max_chars <= 0:
+        return ""
     collapsed = " ".join(str(detail or "").split())
     redacted = _SECRET_TOKEN_RE.sub("[REDACTED]", collapsed)
     if len(redacted) <= max_chars:
         return redacted
     if max_chars <= 3:
-        return redacted[:max_chars]
+        return redacted[-max_chars:] if keep_tail else redacted[:max_chars]
+    if keep_tail:
+        return "..." + redacted[-(max_chars - 3) :].lstrip()
     return redacted[: max_chars - 3].rstrip() + "..."
 
 
@@ -538,12 +547,17 @@ class HermesTriageFilter:
             captured_stderr = getattr(proc, "stderr", None)
             returncode = getattr(proc, "returncode", None)
             if returncode != 0:
-                stderr = _sanitize_error_detail(str(captured_stderr or ""))
-                detail = _sanitize_error_detail(
-                    f"hermes chat exited with code {returncode}: {stderr}"
-                    if stderr
-                    else f"hermes chat exited with code {returncode}"
+                prefix = f"hermes chat exited with code {returncode}"
+                raw_output = str(captured_stderr or "")
+                if not raw_output.strip():
+                    raw_output = str(getattr(proc, "stdout", "") or "")
+                detail_budget = max(20, 300 - len(prefix) - 2)
+                stderr = _sanitize_error_detail(
+                    raw_output,
+                    max_chars=detail_budget,
+                    keep_tail=True,
                 )
+                detail = f"{prefix}: {stderr}" if stderr else prefix
                 logger.warning(
                     "HermesTriageFilter full mode exited with code %s for route %s: %s",
                     returncode,
@@ -648,7 +662,10 @@ class HermesTriageFilter:
 
         returncode = getattr(proc, "returncode", None)
         if returncode != 0:
-            err_detail = _sanitize_error_detail(str(getattr(proc, "stderr", "") or ""))
+            err_detail = _sanitize_error_detail(
+                str(getattr(proc, "stderr", "") or ""),
+                keep_tail=True,
+            )
             if err_detail:
                 logger.warning(
                     "HermesTriageFilter ephemeral session delete exited with code %s "

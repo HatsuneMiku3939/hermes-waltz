@@ -1315,6 +1315,50 @@ class TestHermesTriageFilter(unittest.TestCase):
         self.assertIn("exited with code 1", str(ctx_nonzero.exception))
         self.assertIn("auth failed line2", str(ctx_nonzero.exception))
 
+        # 1b. Non-zero exit with long startup banner preserves trailing error detail
+        long_banner = (
+            "[hermes-otel] otellocal at http://127.0.0.1:24320/v1/traces\n" * 8
+            + "Error: provider google-ai-ultra failed with Bearer secret-token-12345\n"
+        )
+        triage_banner = HermesTriageFilter(
+            subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=long_banner
+            )
+        )
+        with self.assertRaises(RuntimeError) as ctx_banner:
+            triage_banner.triage("personal", [item], "ctx", triage_mode="full")
+        banner_msg = str(ctx_banner.exception)
+        self.assertLessEqual(len(banner_msg), 300)
+        self.assertTrue(banner_msg.startswith("hermes chat exited with code 1: ..."))
+        self.assertIn("provider google-ai-ultra failed with [REDACTED]", banner_msg)
+        self.assertNotIn("secret-token-12345", banner_msg)
+
+        # 1c. Non-zero exit with empty stderr falls back to stdout tail
+        triage_stdout_err = HermesTriageFilter(
+            subprocess_runner=lambda _cmd, **_kw: subprocess.CompletedProcess(
+                args=[], returncode=2, stdout="banner\n" * 60 + "fatal stdout failure", stderr=""
+            )
+        )
+        with self.assertRaises(RuntimeError) as ctx_stdout_err:
+            triage_stdout_err.triage("personal", [item], "ctx", triage_mode="full")
+        self.assertIn("exited with code 2", str(ctx_stdout_err.exception))
+        self.assertIn("fatal stdout failure", str(ctx_stdout_err.exception))
+
+        # 1d. Direct _sanitize_error_detail tail edge cases
+        from waltz.hermes_adapter.filter_port import _sanitize_error_detail
+
+        self.assertEqual(_sanitize_error_detail("abc", max_chars=0, keep_tail=True), "")
+        self.assertEqual(_sanitize_error_detail("abc", max_chars=-5, keep_tail=True), "")
+        self.assertEqual(_sanitize_error_detail("abcdef", max_chars=3, keep_tail=True), "def")
+        self.assertEqual(_sanitize_error_detail("  short  ", max_chars=20, keep_tail=True), "short")
+        redacted_tail = _sanitize_error_detail(
+            "prefix " + "x" * 20 + " sk-supersecretkey123456 end",
+            max_chars=22,
+            keep_tail=True,
+        )
+        self.assertIn("[REDACTED]", redacted_tail)
+        self.assertNotIn("123456", redacted_tail)
+
         # 2. Subprocess timeout
         def timeout_runner(cmd: list[str], **_kw: Any) -> Any:
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=90.0)
