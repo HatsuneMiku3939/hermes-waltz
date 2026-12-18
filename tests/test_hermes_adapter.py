@@ -26,6 +26,7 @@ from unittest import mock
 from waltz.hermes_adapter import (
     HermesConnectorAdapter,
     HermesDeliveryAdapter,
+    HermesDeviceAdapter,
     HermesTriageFilter,
     WaltzPluginRuntime,
     pointer_file_path,
@@ -316,6 +317,593 @@ class TestHermesConnectorAdapter(unittest.TestCase):
         adapter = HermesConnectorAdapter(dispatch_fn=lambda *_args: "not-json")
         result = adapter.call_readonly("connectors__gmail__FETCH_EMAILS", {}, "call-4")
         self.assertEqual(result["error"]["code"], "INVALID_RESPONSE")
+
+
+class TestHermesDeviceAdapter(unittest.TestCase):
+    def test_blocks_non_allowlisted_tools_before_dispatch(self) -> None:
+        dispatched: list[tuple[str, dict[str, Any], str]] = []
+
+        def fake_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
+            dispatched.append((name, arguments, call_id))
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        adapter = HermesDeviceAdapter(dispatch_fn=fake_dispatch)
+        for blocked in (
+            "mobile_reminder_create",
+            "mobile_reminder_update",
+            "mobile_reminder_complete",
+            "mobile_calendar_create",
+            "mobile_alarm_list",
+        ):
+            res = adapter.call_readonly(blocked, {"title": "x"}, "call-bad")
+            self.assertEqual(res["error"]["code"], "POLICY_DENIED")
+        self.assertEqual(dispatched, [])
+
+        ok = adapter.call_readonly("mobile_reminders_list", {"status": "incomplete"}, "call-1")
+        self.assertEqual(ok["status"], "succeeded")
+        self.assertEqual(len(dispatched), 1)
+
+    def test_normalizes_json_string_and_nested_result_envelope(self) -> None:
+        envelope = {
+            "status": "succeeded",
+            "result": {"status": "succeeded", "reminders": [{"id": "r1", "title": "Pay rent"}]},
+        }
+        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: json.dumps(envelope))
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["reminders"][0]["id"], "r1")
+
+        calendar_envelope = {
+            "status": "succeeded",
+            "result": {"status": "succeeded", "events": [{"id": "e1", "summary": "Standup"}]},
+        }
+        adapter2 = HermesDeviceAdapter(dispatch_fn=lambda *_a: calendar_envelope)
+        res2 = adapter2.call_readonly("mobile_calendar_events", {}, "call-2")
+        self.assertEqual(res2["events"][0]["id"], "e1")
+
+    def test_normalizes_real_result_data_envelope(self) -> None:
+        reminders_envelope = {
+            "status": "succeeded",
+            "result": {
+                "status": "succeeded",
+                "data": {"reminders": [{"id": "r1", "title": "Pay rent"}]},
+            },
+        }
+        res = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(reminders_envelope)
+        ).call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["reminders"][0]["id"], "r1")
+
+        calendar_envelope = {
+            "status": "succeeded",
+            "result": {
+                "status": "succeeded",
+                "data": {"events": [{"id": "e1", "summary": "Standup"}]},
+            },
+        }
+        res2 = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(calendar_envelope)
+        ).call_readonly("mobile_calendar_events", {}, "call-2")
+        self.assertEqual(res2["status"], "succeeded")
+        self.assertEqual(res2["events"][0]["id"], "e1")
+
+    def test_normalizes_pending_and_failed_outer_status(self) -> None:
+        adapter = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps({"status": "pending", "result": None})
+        )
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "pending")
+
+        adapter_failed = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(
+                {"status": "failed", "error": "device locked", "result": None}
+            )
+        )
+        res_failed = adapter_failed.call_readonly("mobile_reminders_list", {}, "call-2")
+        self.assertEqual(res_failed["status"], "failed")
+        self.assertEqual(res_failed["error"], "device locked")
+
+        adapter_inner_err = HermesDeviceAdapter(
+            dispatch_fn=lambda *_a: json.dumps(
+                {"status": "unavailable", "result": {"error": "offline"}}
+            )
+        )
+        res_inner = adapter_inner_err.call_readonly("mobile_reminders_list", {}, "call-3")
+        self.assertEqual(res_inner["status"], "unavailable")
+        self.assertEqual(res_inner["error"], "offline")
+
+    def test_non_json_exception_and_missing_ctx_return_failed_dict(self) -> None:
+        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: "not-json")
+        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("INVALID_RESPONSE", res["error"])
+
+        def boom(*_a: Any) -> Any:
+            raise RuntimeError("dispatch exploded")
+
+        res2 = HermesDeviceAdapter(dispatch_fn=boom).call_readonly(
+            "mobile_calendar_events", {}, "call-2"
+        )
+        self.assertEqual(res2["status"], "failed")
+        self.assertIn("RuntimeError: dispatch exploded", res2["error"])
+
+        res3 = HermesDeviceAdapter().call_readonly("mobile_reminders_list", {}, "call-3")
+        self.assertEqual(res3["status"], "failed")
+        self.assertIn("dispatch unavailable", res3["error"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            res4 = HermesDeviceAdapter(ctx=ctx).call_readonly("mobile_reminders_list", {}, "call-4")
+            self.assertEqual(res4["status"], "failed")
+
+    def test_uses_ctx_dispatch_tool_with_context_home_override(self) -> None:
+        import contextlib
+
+        observed: list[tuple[str, dict[str, Any], str | None, str | None]] = []
+        overrides: list[str] = []
+        home_state: dict[str, str | None] = {"override": None}
+
+        agent_mod = types.ModuleType("agent")
+        secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
+        hermes_constants = types.ModuleType("hermes_constants")
+        tui_gateway = types.ModuleType("tui_gateway")
+        policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+        @contextlib.contextmanager
+        def launch_body():
+            yield
+
+        def set_hermes_home_override(path: str) -> str:
+            home_state["override"] = path
+            return "home-tok"
+
+        def reset_hermes_home_override(token: str) -> None:
+            home_state["override"] = None
+            overrides.append(f"reset:{token}")
+
+        secret_scope.is_multiplex_active = lambda: False
+        secret_scope.set_secret_scope = lambda scope, *, profile_home: "tok"
+        secret_scope.reset_secret_scope = lambda token: None
+        agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = lambda home: True
+        hermes_cli.profile_env = profile_env
+        hermes_constants.get_hermes_home = lambda: home_state["override"] or "/hermes/home"
+        hermes_constants.set_hermes_home_override = set_hermes_home_override
+        hermes_constants.reset_hermes_home_override = reset_hermes_home_override
+        policy.launch_body = launch_body
+        policy.owner_secret_scope = lambda home: f"owner:{home}"
+        tui_gateway.launch_profile_policy = policy
+        fakes = {
+            "agent": agent_mod,
+            "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
+            "hermes_constants": hermes_constants,
+            "tui_gateway": tui_gateway,
+            "tui_gateway.launch_profile_policy": policy,
+        }
+
+        class CtxWithDispatch:
+            def dispatch_tool(self, tool_name: str, args: dict[str, Any]) -> str:
+                observed.append(
+                    (
+                        tool_name,
+                        args,
+                        hermes_constants.get_hermes_home(),
+                        os.environ.get("HERMES_HOME"),
+                    )
+                )
+                return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            owner_home = Path(tmpdir) / "owner-home"
+            prior_home = "/tmp/prior-hermes-home"
+            with mock.patch.dict(sys.modules, fakes):
+                with mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False):
+                    adapter = HermesDeviceAdapter(ctx=CtxWithDispatch(), owner_home=owner_home)
+                    res = adapter.call_readonly("mobile_reminders_list", {"limit": 5}, "call-1")
+                    self.assertEqual(res["status"], "succeeded")
+                    self.assertEqual(
+                        observed,
+                        [
+                            (
+                                "mobile_reminders_list",
+                                {"limit": 5},
+                                str(owner_home),
+                                prior_home,
+                            )
+                        ],
+                    )
+                    self.assertEqual(os.environ.get("HERMES_HOME"), prior_home)
+                self.assertEqual(overrides, ["reset:home-tok"])
+
+                overrides.clear()
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("HERMES_HOME", None)
+
+                    def failing_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
+                        del name, arguments, call_id
+                        raise RuntimeError("boom")
+
+                    adapter_fail = HermesDeviceAdapter(
+                        owner_home=owner_home, dispatch_fn=failing_dispatch
+                    )
+                    res_fail = adapter_fail.call_readonly("mobile_calendar_events", {}, "call-2")
+                    self.assertEqual(res_fail["status"], "failed")
+                    self.assertIn("RuntimeError: boom", res_fail["error"])
+                    self.assertNotIn("HERMES_HOME", os.environ)
+                self.assertEqual(overrides, ["reset:home-tok"])
+                self.assertIsNone(home_state["override"])
+
+    def test_dispatch_wraps_dispatch_in_profile_secret_scope(self) -> None:
+        import contextlib
+
+        def run(
+            multiplex: bool, dispatch_raises: bool
+        ) -> tuple[dict[str, Any], list[str], list[str | None], str | None]:
+            events: list[str] = []
+            observed_env: list[str | None] = []
+            agent_mod = types.ModuleType("agent")
+            secret_scope = types.ModuleType("agent.secret_scope")
+            hermes_cli = types.ModuleType("hermes_cli")
+            profile_env = types.ModuleType("hermes_cli.profile_env")
+            hermes_constants = types.ModuleType("hermes_constants")
+            tui_gateway = types.ModuleType("tui_gateway")
+            policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+            def set_secret_scope(scope: Any, *, profile_home: str) -> str:
+                events.append(f"set:{scope}:{profile_home}")
+                return "tok"
+
+            def reset_secret_scope(token: str) -> None:
+                events.append(f"reset:{token}")
+
+            def set_hermes_home_override(path: str) -> str:
+                events.append(f"set_home:{path}")
+                return "home-tok"
+
+            def reset_hermes_home_override(token: str) -> None:
+                events.append(f"reset_home:{token}")
+
+            @contextlib.contextmanager
+            def launch_body():
+                events.append("enter")
+                try:
+                    yield
+                finally:
+                    events.append("exit")
+
+            secret_scope.is_multiplex_active = lambda: multiplex
+            secret_scope.set_secret_scope = set_secret_scope
+            secret_scope.reset_secret_scope = reset_secret_scope
+            agent_mod.secret_scope = secret_scope
+            profile_env.is_process_home = lambda home: True
+            hermes_cli.profile_env = profile_env
+            hermes_constants.get_hermes_home = lambda: "/hermes/home"
+            hermes_constants.set_hermes_home_override = set_hermes_home_override
+            hermes_constants.reset_hermes_home_override = reset_hermes_home_override
+            policy.launch_body = launch_body
+            policy.owner_secret_scope = lambda home: f"owner:{home}"
+            tui_gateway.launch_profile_policy = policy
+            fakes = {
+                "agent": agent_mod,
+                "agent.secret_scope": secret_scope,
+                "hermes_cli": hermes_cli,
+                "hermes_cli.profile_env": profile_env,
+                "hermes_constants": hermes_constants,
+                "tui_gateway": tui_gateway,
+                "tui_gateway.launch_profile_policy": policy,
+            }
+
+            def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+                del name, args, call_id
+                events.append("dispatch")
+                observed_env.append(os.environ.get("HERMES_HOME"))
+                if dispatch_raises:
+                    raise RuntimeError("boom")
+                return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+            prior_home = "/tmp/prior-hermes-home"
+            with (
+                mock.patch.dict(sys.modules, fakes),
+                mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False),
+            ):
+                adapter = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+                result = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+                after_env = os.environ.get("HERMES_HOME")
+            return result, events, observed_env, after_env
+
+        res, events, observed_env, after_env = run(multiplex=True, dispatch_raises=False)
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(
+            events,
+            [
+                "set_home:/owner/home",
+                "set:owner:/owner/home:/owner/home",
+                "dispatch",
+                "reset:tok",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(observed_env, ["/tmp/prior-hermes-home"])
+        self.assertEqual(after_env, "/tmp/prior-hermes-home")
+
+        failed, failed_events, failed_env, failed_after_env = run(
+            multiplex=True, dispatch_raises=True
+        )
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("RuntimeError: boom", failed["error"])
+        self.assertEqual(
+            failed_events,
+            [
+                "set_home:/owner/home",
+                "set:owner:/owner/home:/owner/home",
+                "dispatch",
+                "reset:tok",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(failed_env, ["/tmp/prior-hermes-home"])
+        self.assertEqual(failed_after_env, "/tmp/prior-hermes-home")
+
+        res_plain, plain_events, plain_env, plain_after_env = run(
+            multiplex=False, dispatch_raises=False
+        )
+        self.assertEqual(res_plain["status"], "succeeded")
+        self.assertEqual(
+            plain_events,
+            [
+                "set_home:/owner/home",
+                "enter",
+                "dispatch",
+                "exit",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(plain_env, ["/tmp/prior-hermes-home"])
+        self.assertEqual(plain_after_env, "/tmp/prior-hermes-home")
+
+        plain_failed, plain_failed_events, plain_failed_env, plain_failed_after_env = run(
+            multiplex=False, dispatch_raises=True
+        )
+        self.assertEqual(plain_failed["status"], "failed")
+        self.assertIn("RuntimeError: boom", plain_failed["error"])
+        self.assertEqual(
+            plain_failed_events,
+            [
+                "set_home:/owner/home",
+                "enter",
+                "dispatch",
+                "exit",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(plain_failed_env, ["/tmp/prior-hermes-home"])
+        self.assertEqual(plain_failed_after_env, "/tmp/prior-hermes-home")
+
+    def test_cleans_up_home_override_when_secret_scope_setup_fails(self) -> None:
+        import contextlib
+
+        events: list[str] = []
+        agent_mod = types.ModuleType("agent")
+        secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
+        hermes_constants = types.ModuleType("hermes_constants")
+        tui_gateway = types.ModuleType("tui_gateway")
+        policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+        def set_secret_scope(scope: Any, *, profile_home: str) -> str:
+            del scope, profile_home
+            raise RuntimeError("scope boom")
+
+        @contextlib.contextmanager
+        def launch_body():
+            yield
+
+        secret_scope.is_multiplex_active = lambda: True
+        secret_scope.set_secret_scope = set_secret_scope
+        secret_scope.reset_secret_scope = lambda token: None
+        agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = lambda home: True
+        hermes_cli.profile_env = profile_env
+        hermes_constants.get_hermes_home = lambda: "/hermes/home"
+
+        def set_hermes_home_override(path: str) -> str:
+            events.append(f"set_home:{path}")
+            return "home-tok"
+
+        def reset_hermes_home_override(token: str) -> None:
+            events.append(f"reset_home:{token}")
+
+        hermes_constants.set_hermes_home_override = set_hermes_home_override
+        hermes_constants.reset_hermes_home_override = reset_hermes_home_override
+        policy.launch_body = launch_body
+        policy.owner_secret_scope = lambda home: f"owner:{home}"
+        tui_gateway.launch_profile_policy = policy
+        fakes = {
+            "agent": agent_mod,
+            "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
+            "hermes_constants": hermes_constants,
+            "tui_gateway": tui_gateway,
+            "tui_gateway.launch_profile_policy": policy,
+        }
+
+        def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+            events.append("dispatch")
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        with (
+            mock.patch.dict(sys.modules, fakes),
+            mock.patch.dict(os.environ, {"HERMES_HOME": "/tmp/prior-hermes-home"}, clear=False),
+        ):
+            adapter = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+            res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+            self.assertEqual(os.environ.get("HERMES_HOME"), "/tmp/prior-hermes-home")
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("RuntimeError: scope boom", res["error"])
+        self.assertEqual(events, ["set_home:/owner/home", "reset_home:home-tok"])
+
+    def test_foreign_owner_home_binds_profile_secret_scope_when_not_multiplexed(self) -> None:
+        import contextlib
+
+        events: list[str] = []
+        state: dict[str, str | None] = {"override": None}
+        process_home_checks: list[Path] = []
+        agent_mod = types.ModuleType("agent")
+        secret_scope = types.ModuleType("agent.secret_scope")
+        hermes_cli = types.ModuleType("hermes_cli")
+        profile_env = types.ModuleType("hermes_cli.profile_env")
+        hermes_constants = types.ModuleType("hermes_constants")
+        tui_gateway = types.ModuleType("tui_gateway")
+        policy = types.ModuleType("tui_gateway.launch_profile_policy")
+
+        def is_process_home(home: Path) -> bool:
+            process_home_checks.append(home)
+            return home == Path("/process/home")
+
+        def set_hermes_home_override(path: str) -> str:
+            events.append(f"set_home:{path}")
+            state["override"] = path
+            return "home-tok"
+
+        def reset_hermes_home_override(token: str) -> None:
+            events.append(f"reset_home:{token}")
+            state["override"] = None
+
+        @contextlib.contextmanager
+        def launch_body():
+            events.append("enter")
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+        def set_secret_scope(scope: str, *, profile_home: str) -> str:
+            events.append(f"set:{scope}:{profile_home}")
+            return "tok"
+
+        def reset_secret_scope(token: str) -> None:
+            events.append(f"reset:{token}")
+
+        secret_scope.is_multiplex_active = lambda: False
+        secret_scope.set_secret_scope = set_secret_scope
+        secret_scope.reset_secret_scope = reset_secret_scope
+        agent_mod.secret_scope = secret_scope
+        profile_env.is_process_home = is_process_home
+        hermes_cli.profile_env = profile_env
+        hermes_constants.get_hermes_home = lambda: state["override"] or "/process/home"
+        hermes_constants.set_hermes_home_override = set_hermes_home_override
+        hermes_constants.reset_hermes_home_override = reset_hermes_home_override
+        policy.launch_body = launch_body
+        policy.owner_secret_scope = lambda home: f"owner:{home}"
+        tui_gateway.launch_profile_policy = policy
+        fakes = {
+            "agent": agent_mod,
+            "agent.secret_scope": secret_scope,
+            "hermes_cli": hermes_cli,
+            "hermes_cli.profile_env": profile_env,
+            "hermes_constants": hermes_constants,
+            "tui_gateway": tui_gateway,
+            "tui_gateway.launch_profile_policy": policy,
+        }
+
+        observed: list[tuple[str | None, str | None]] = []
+
+        def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+            del name, args, call_id
+            events.append("dispatch")
+            observed.append((state["override"], os.environ.get("HERMES_HOME")))
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        owner_home = Path("/foreign/home")
+        prior_home = "/tmp/prior-hermes-home"
+        with (
+            mock.patch.dict(sys.modules, fakes),
+            mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False),
+        ):
+            adapter = HermesDeviceAdapter(owner_home=owner_home, dispatch_fn=dispatch)
+            res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
+            after_env = os.environ.get("HERMES_HOME")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(
+            events,
+            [
+                "set_home:/foreign/home",
+                "set:owner:/foreign/home:/foreign/home",
+                "dispatch",
+                "reset:tok",
+                "reset_home:home-tok",
+            ],
+        )
+        self.assertEqual(observed, [("/foreign/home", prior_home)])
+        self.assertEqual(after_env, prior_home)
+        self.assertEqual(process_home_checks, [owner_home])
+        self.assertIsNone(state["override"])
+
+    def test_import_error_falls_back_to_bare_dispatch(self) -> None:
+        fakes = {
+            "agent": types.ModuleType("agent"),
+            "agent.secret_scope": types.ModuleType("agent.secret_scope"),
+        }
+        dispatched: list[tuple[str, dict[str, Any]]] = []
+
+        def dispatch(name: str, args: dict[str, Any], call_id: str) -> str:
+            dispatched.append((name, args))
+            return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
+
+        with (
+            mock.patch.dict(sys.modules, fakes),
+            mock.patch.dict(os.environ, {"HERMES_HOME": "/tmp/prior-hermes-home"}, clear=False),
+        ):
+            adapter = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+            res = adapter.call_readonly("mobile_reminders_list", {"limit": 1}, "call-1")
+            self.assertEqual(os.environ.get("HERMES_HOME"), "/tmp/prior-hermes-home")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(dispatched, [("mobile_reminders_list", {"limit": 1})])
+
+    def test_plugin_runtime_accepts_fake_device_for_phone_sources(self) -> None:
+        class FakeDevice:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict[str, Any], str]] = []
+
+            def call_readonly(
+                self, tool_name: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                self.calls.append((tool_name, arguments, call_id))
+                return {
+                    "status": "succeeded",
+                    "reminders": [{"id": "r1", "title": "Pay rent", "list": "Home"}],
+                }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 16, 9, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            device = FakeDevice()
+            runtime = WaltzPluginRuntime(ctx, clock=clock, device=device)
+            runtime.register_tools()
+            try:
+                resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:7",
+                            "sources": ["phone_reminders"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(resp["ok"])
+                self.assertEqual(resp["sources"], ["phone_reminders"])
+                self.assertEqual(resp["wake"]["source_errors"], [])
+                self.assertEqual(device.calls[0][0], "mobile_reminders_list")
+            finally:
+                runtime.close()
 
 
 class TestHermesTriageFilter(unittest.TestCase):

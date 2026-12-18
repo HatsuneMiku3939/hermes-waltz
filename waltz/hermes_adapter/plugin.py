@@ -17,6 +17,7 @@ from typing import Any
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
 from waltz.hermes_adapter.db_path import record_active_db_path
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
+from waltz.hermes_adapter.device_port import HermesDeviceAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
@@ -35,6 +36,7 @@ from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
+from waltz.sources.device_port import DevicePort
 from waltz.sources.registry import SourceRegistry
 from waltz.sources.validation import (
     apply_route_update,
@@ -182,7 +184,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "Optional list of built-in Inbox source names "
-                "(e.g. ['googlecalendar', 'gmail', 'weather'])."
+                "(e.g. ['googlecalendar', 'gmail', 'weather', 'phone_reminders'])."
             ),
             "items": {"type": "string"},
         },
@@ -218,6 +220,8 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "Per-source config overrides (deep-merged per source). Supports gmail "
                 "(query, max_results, extra_params), googlecalendar (calendar_id, "
                 "lookahead_hours, max_results, single_events, order_by, extra_params), "
+                "phone_reminders (max_results, include_undated, wait_seconds, status), "
+                "phone_calendar (lookahead_hours, max_results, wait_seconds), "
                 "and weather (latitude, longitude, label)."
             ),
         },
@@ -588,6 +592,7 @@ class WaltzPluginRuntime:
         *,
         clock: Clock | None = None,
         connector: ConnectorPort | None = None,
+        device: DevicePort | None = None,
         registry: SourceRegistry | None = None,
         max_concurrent_routes: int | None = None,
         retention_days: int | None = None,
@@ -610,6 +615,10 @@ class WaltzPluginRuntime:
             env_hermes_home=env_hermes_home,
         )
         self.connector: ConnectorPort = connector or HermesConnectorAdapter(
+            owner_home=owner_home,
+        )
+        self.device: DevicePort = device or HermesDeviceAdapter(
+            ctx=self.ctx,
             owner_home=owner_home,
         )
         self.registry = registry or SourceRegistry()
@@ -729,6 +738,7 @@ class WaltzPluginRuntime:
             source_specs,
             connector=self.connector,
             clock=self.clock,
+            device=self.device,
         )
         custom_specs = [
             {**entry, "type": "connector"}
@@ -740,6 +750,7 @@ class WaltzPluginRuntime:
                 custom_specs,
                 connector=self.connector,
                 clock=self.clock,
+                device=self.device,
             )
             if custom_specs
             else []
