@@ -190,7 +190,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "Optional list of built-in Inbox source names "
-                "(e.g. ['googlecalendar', 'gmail', 'weather', 'phone_reminders'])."
+                "(e.g. ['googlecalendar', 'gmail', 'phone_reminders'])."
             ),
             "items": {"type": "string"},
         },
@@ -227,8 +227,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "(query, max_results, extra_params), googlecalendar (calendar_id, "
                 "lookahead_hours, max_results, single_events, order_by, extra_params), "
                 "phone_reminders (max_results, include_undated, wait_seconds, status), "
-                "phone_calendar (lookahead_hours, max_results, wait_seconds), "
-                "and weather (latitude, longitude, label)."
+                "and phone_calendar (lookahead_hours, max_results, wait_seconds)."
             ),
         },
         "custom_sources": {
@@ -877,6 +876,7 @@ class WaltzPluginRuntime:
                     source_configs=source_configs,
                     custom_sources=custom_sources,
                     route_sources=route.sources,
+                    skip_unknown=True,
                 )
                 configured_ids.add(route.route_id)
             except Exception as exc:
@@ -908,7 +908,29 @@ class WaltzPluginRuntime:
         source_configs: dict[str, Any] | None = None,
         custom_sources: list[dict[str, Any]] | None = None,
         route_sources: tuple[str, ...] | None = None,
+        skip_unknown: bool = False,
     ) -> tuple[str, ...]:
+        if skip_unknown:
+            available = set(self.registry.available_types())
+            filtered_specs: list[Any] = []
+            for spec in source_specs:
+                raw_type = (
+                    spec
+                    if isinstance(spec, str)
+                    else spec.get("type")
+                    if isinstance(spec, dict)
+                    else None
+                )
+                src_type = raw_type.strip().lower() if isinstance(raw_type, str) else ""
+                if src_type and src_type not in available:
+                    logger.warning(
+                        "Skipping unknown persisted source %r for route %s",
+                        src_type,
+                        route_id,
+                    )
+                    continue
+                filtered_specs.append(spec)
+            source_specs = filtered_specs
         builtin_adapters = self.registry.build_many(
             source_specs,
             connector=self.connector,
@@ -960,6 +982,7 @@ class WaltzPluginRuntime:
                 source_configs=source_configs,
                 custom_sources=custom_sources,
                 route_sources=route.sources,
+                skip_unknown=True,
             )
         except Exception as exc:
             logger.warning(

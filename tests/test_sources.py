@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import unittest
-import urllib.error
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,7 +21,6 @@ from waltz.sources import (
     GenericConnectorSource,
     GmailSource,
     GoogleCalendarSource,
-    OpenMeteoWeatherSource,
     PhoneCalendarSource,
     PhoneRemindersSource,
     SourceRegistry,
@@ -727,74 +725,6 @@ class TestGmailSource(unittest.TestCase):
         self.assertEqual(items[1].metadata["participants"], [])
 
 
-class TestOpenMeteoWeatherSource(unittest.TestCase):
-    def test_condition_bucketing_suppresses_jitter_and_detects_precipitation(self) -> None:
-        captured_urls: list[str] = []
-
-        def make_stub(payload: dict[str, Any]):
-            def _stub(url: str) -> dict[str, Any]:
-                captured_urls.append(url)
-                return payload
-
-            return _stub
-
-        clear_a = {
-            "current": {"temperature_2m": 21.1, "precipitation": 0.0, "weather_code": 1},
-            "hourly": {"precipitation_probability": [5, 12, 14, 10, 8, 5]},
-        }
-        clear_b_minor_jitter = {
-            "current": {"temperature_2m": 21.4, "precipitation": 0.0, "weather_code": 1},
-            "hourly": {"precipitation_probability": [8, 15, 19, 11, 9, 4]},
-        }
-        rain_starting = {
-            "current": {"temperature_2m": 21.2, "precipitation": 1.4, "weather_code": 61},
-            "hourly": {"precipitation_probability": [80, 75, 60, 40, 20, 10]},
-        }
-
-        src_a = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(clear_a))
-        src_b = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(clear_b_minor_jitter))
-        src_rain = OpenMeteoWeatherSource(35.6762, 139.6503, http_get=make_stub(rain_starting))
-
-        items_a, err_a = src_a.poll()
-        items_b, err_b = src_b.poll()
-        items_rain, err_rain = src_rain.poll()
-
-        self.assertIsNone(err_a)
-        self.assertIsNone(err_b)
-        self.assertIsNone(err_rain)
-        self.assertEqual(len(items_a), 1)
-        self.assertEqual(items_a[0].item_id, "35.68,139.65")
-        self.assertEqual(items_a[0].kind, "weather_forecast")
-        self.assertIn("forecast_hours=6", captured_urls[0])
-        self.assertIn("timezone=UTC", captured_urls[0])
-
-        # Minor temperature/probability jitter within the same buckets keeps the same hash.
-        self.assertEqual(items_a[0].snapshot_hash, items_b[0].snapshot_hash)
-        # Precipitation change produces a new hash.
-        self.assertNotEqual(items_a[0].snapshot_hash, items_rain[0].snapshot_hash)
-        self.assertFalse(items_a[0].metadata["is_precipitating"])
-        self.assertTrue(items_rain[0].metadata["is_precipitating"])
-        self.assertEqual(items_rain[0].metadata["max_precip_prob_bucket"], 80)
-
-    def test_handles_http_and_parse_errors_cleanly(self) -> None:
-        def failing_http(_url: str) -> dict[str, Any]:
-            raise urllib.error.URLError("connection refused")
-
-        items, err = OpenMeteoWeatherSource(35.68, 139.77, http_get=failing_http).poll()
-        self.assertEqual(items, [])
-        self.assertIsNotNone(err)
-        assert err is not None
-        self.assertIn("URLError", err)
-
-        items_bad, err_bad = OpenMeteoWeatherSource(
-            35.68, 139.77, http_get=lambda _url: {"unexpected": True}
-        ).poll()
-        self.assertEqual(items_bad, [])
-        self.assertIsNotNone(err_bad)
-        assert err_bad is not None
-        self.assertIn("INVALID_RESPONSE", err_bad)
-
-
 class TestGenericConnectorSource(unittest.TestCase):
     def test_blocks_write_tools_before_calling_connector(self) -> None:
         conn = StubConnector({"response": {"data": {"items": []}}})
@@ -973,7 +903,6 @@ class TestSourceRegistry(unittest.TestCase):
                 "googlecalendar",
                 "phone_calendar",
                 "phone_reminders",
-                "weather",
             ),
         )
         self.assertEqual(registry.build_many([]), [])
@@ -987,15 +916,13 @@ class TestSourceRegistry(unittest.TestCase):
             [
                 "googlecalendar",
                 {"type": "gmail", "name": "work-mail", "query": "is:unread", "max_results": 5},
-                {"type": "weather", "latitude": 37.77, "longitude": -122.42, "label": "SF"},
             ],
             connector=conn,
             clock=clock,
         )
-        self.assertEqual([s.name for s in sources], ["googlecalendar", "work-mail", "weather"])
+        self.assertEqual([s.name for s in sources], ["googlecalendar", "work-mail"])
         self.assertIsInstance(sources[0], GoogleCalendarSource)
         self.assertIsInstance(sources[1], GmailSource)
-        self.assertIsInstance(sources[2], OpenMeteoWeatherSource)
 
     def test_raises_clear_errors_for_missing_connector_or_unknown_type(self) -> None:
         registry = SourceRegistry()

@@ -13,7 +13,6 @@ from waltz.sources.generic_connector import GenericConnectorSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
-from waltz.sources.weather import OpenMeteoWeatherSource
 
 SourceFactory = Callable[..., SourceAdapter]
 
@@ -111,23 +110,6 @@ def _build_connector(
     )
 
 
-def _build_weather(
-    config: dict[str, Any],
-    connector: ConnectorPort | None,
-    clock: Clock | None,
-) -> SourceAdapter:
-    del connector, clock
-    label = config.get("label")
-    return OpenMeteoWeatherSource(
-        latitude=float(config.get("latitude", 0.0)),
-        longitude=float(config.get("longitude", 0.0)),
-        name=str(config.get("name", "weather")),
-        label=str(label) if label is not None else None,
-        timeout_sec=float(config.get("timeout_sec", 10.0)),
-        http_get=config.get("http_get"),
-    )
-
-
 def _build_phone_reminders(
     config: dict[str, Any],
     connector: ConnectorPort | None,
@@ -176,7 +158,6 @@ class SourceRegistry:
         if register_builtins:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
-            self.register("weather", _build_weather)
             self.register("connector", _build_connector)
             self.register("phone_reminders", _build_phone_reminders, needs_device=True)
             self.register("phone_calendar", _build_phone_calendar, needs_device=True)
