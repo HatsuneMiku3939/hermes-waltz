@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +63,24 @@ class _SyntheticInboxSource:
         return list(self.items), None
 
 
+_WAKE_POINTER_RE = re.compile(
+    r"^\[hermes-waltz\] route=(?P<route>\S+) trigger=(?P<trigger>\S+) outbox_id=(?P<outbox_id>\d+)"
+)
+
+
+def _match_wake_pointer(turn: str, *, route_id: str, trigger: str) -> int | None:
+    """Return outbox_id if ``turn`` is a two-step wake pointer for ``(route_id, trigger)``."""
+    match = _WAKE_POINTER_RE.match(turn)
+    if match is None:
+        return None
+    if match.group("route") != route_id or match.group("trigger") != trigger:
+        return None
+    outbox_id = int(match.group("outbox_id"))
+    if f"waltz_get_wake_payload(outbox_id={outbox_id})" not in turn:
+        return None
+    return outbox_id
+
+
 @pytest.mark.asyncio
 async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
     compat_config: CompatConfig,
@@ -82,6 +101,7 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
 
     import hermes_cli.plugins as plugins_mod
     from gateway.platforms.event import MessageEvent
+    from gateway.session_context import clear_session_vars, set_session_vars
 
     plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile.hermes_home))
     plugins_mod.discover_plugins(force=True)
@@ -227,11 +247,27 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
             timeout=10.0,
             what="gateway drain after synthetic inbox change wake",
         )
-        wake_turns = [t for t in executed_turns if "Flight OZ102 gate changed to B12" in t]
+        wake_turns = [
+            (t, oid)
+            for t in executed_turns
+            if (oid := _match_wake_pointer(t, route_id="personal", trigger="poll")) is not None
+        ]
         assert len(wake_turns) == 1, (
-            f"Expected one wake turn for gate change, got: {executed_turns}"
+            f"Expected one two-step wake pointer turn for gate change, got: {executed_turns}"
         )
-        assert _plugin_admission_rows(authority, owner_id, wake_turns[0]), (
+        wake_turn_text, change_outbox_id = wake_turns[0]
+        tokens = set_session_vars(session_key=session_key, cwd=str(profile.home_dir))
+        try:
+            change_payload_resp = json.loads(
+                runtime1.handle_get_wake_payload({"outbox_id": change_outbox_id})
+            )
+        finally:
+            clear_session_vars(tokens)
+        assert change_payload_resp["ok"] is True, change_payload_resp
+        assert "Flight OZ102 gate changed to B12" in change_payload_resp["payload"], (
+            change_payload_resp
+        )
+        assert _plugin_admission_rows(authority, owner_id, wake_turn_text), (
             "Synthetic change wake must be durably admitted in SessionAuthority FIFO"
         )
         sent_after_change = len(sent_messages)
@@ -306,9 +342,25 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
             timeout=10.0,
             what="gateway drain after persisted follow-up timer wake",
         )
-        timer_turns = [t for t in executed_turns if followup_title in t]
-        assert len(timer_turns) == 1, f"Expected single follow-up turn, got: {executed_turns}"
-        assert _plugin_admission_rows(authority, owner_id, timer_turns[0]), (
+        timer_turns = [
+            (t, oid)
+            for t in executed_turns
+            if (oid := _match_wake_pointer(t, route_id="personal", trigger="followup")) is not None
+        ]
+        assert len(timer_turns) == 1, (
+            f"Expected single two-step follow-up pointer turn, got: {executed_turns}"
+        )
+        timer_turn_text, timer_outbox_id = timer_turns[0]
+        tokens = set_session_vars(session_key=session_key, cwd=str(profile.home_dir))
+        try:
+            timer_payload_resp = json.loads(
+                runtime2.handle_get_wake_payload({"outbox_id": timer_outbox_id})
+            )
+        finally:
+            clear_session_vars(tokens)
+        assert timer_payload_resp["ok"] is True, timer_payload_resp
+        assert followup_title in timer_payload_resp["payload"], timer_payload_resp
+        assert _plugin_admission_rows(authority, owner_id, timer_turn_text), (
             "Persisted timer wake must be durably admitted in SessionAuthority FIFO"
         )
         sent_after_timer = len(sent_messages)
@@ -320,7 +372,16 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
         assert len(triage_calls) == 1
         await asyncio.sleep(0.15)
         assert len(sent_messages) == sent_after_timer
-        assert len([t for t in executed_turns if followup_title in t]) == 1
+        assert (
+            len(
+                [
+                    t
+                    for t in executed_turns
+                    if _match_wake_pointer(t, route_id="personal", trigger="followup") is not None
+                ]
+            )
+            == 1
+        )
 
         evidence_recorder.record(
             "test_04_wake_silence_timers",
