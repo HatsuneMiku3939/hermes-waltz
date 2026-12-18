@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import contextvars
 import os
@@ -23,6 +24,19 @@ from waltz.hermes_adapter import (
     resolve_hermes_home,
 )
 from waltz.hermes_adapter.profile_scope import _is_process_home
+
+
+def _real_hermes_available() -> bool:
+    try:
+        import agent.runtime_scope  # noqa: F401
+        import agent.secret_scope  # noqa: F401
+        import hermes_cli.secret_snapshot  # noqa: F401
+        import hermes_constants  # noqa: F401
+        import hermes_yaml  # noqa: F401
+        import tui_gateway.launch_profile_policy  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 class FakeHermesRuntime:
@@ -48,6 +62,9 @@ class FakeHermesRuntime:
         self._home_override: contextvars.ContextVar[str | None] = contextvars.ContextVar(
             "fake_hermes_home_override", default=None
         )
+        self._runtime_scope_agent: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+            "fake_runtime_scope_agent", default=None
+        )
         self._multiplex_ctx: contextvars.ContextVar[bool] = contextvars.ContextVar(
             "fake_multiplex_ctx", default=False
         )
@@ -65,12 +82,16 @@ class FakeHermesRuntime:
         self.build_calls: list[Path] = []
         self.owner_scope_calls: list[Path] = []
         self.launch_body_enters: int = 0
+        self.legacy_switches: list[str] = []
         self.apply_env_observed_homes: list[Path] = []
 
         self.fail_build_secret_scope: Exception | None = None
         self.fail_owner_secret_scope: Exception | None = None
         self.bad_scope_return: Any = None
         self.tamper_subprocess_hermes_home: str | None = None
+        self.tamper_subprocess_home: str | None = None
+        self.tamper_subprocess_real_home: str | None = None
+        self.tamper_subprocess_tmpdir: str | None = None
 
     @staticmethod
     def _key(path: Path | str) -> str:
@@ -78,6 +99,13 @@ class FakeHermesRuntime:
 
     def get_routing_process_hermes_home(self) -> Path:
         return self.process_home
+
+    def get_default_hermes_root(self) -> Path:
+        return self.default_root
+
+    def profile_layout_root(self, env_path: Path) -> Path:
+        candidate = Path(os.path.normpath(str(env_path))) if ".." in env_path.parts else env_path
+        return candidate.parent.parent if candidate.parent.name == "profiles" else env_path
 
     def hermes_home_key(self, path: str | Path | None = None) -> str:
         candidate = Path(path) if path is not None else self.get_hermes_home()
@@ -89,13 +117,95 @@ class FakeHermesRuntime:
             return Path(override)
         return self.process_home
 
-    def set_hermes_home_override(self, path: str | Path | None) -> contextvars.Token[str | None]:
-        self.events.append(f"set_home:{path}")
-        return self._home_override.set(None if path is None else str(path))
+    def current_runtime_scope_agent(self) -> str | None:
+        return self._runtime_scope_agent.get()
 
-    def reset_hermes_home_override(self, token: contextvars.Token[str | None]) -> None:
+    def _legacy_switch(
+        self,
+        target_home: Path | str | None,
+        *,
+        secrets: Mapping[str, str] | None = None,
+    ) -> tuple[str, tuple[Any, ...]] | None:
+        """Model Hermes's agent.runtime_scope.legacy_switch when a runtime scope is open."""
+        current_agent = self._runtime_scope_agent.get()
+        if current_agent is None:
+            return None
+        target = Path(target_home) if target_home is not None else self.process_home
+        if self._key(current_agent) == self._key(target):
+            return None
+        self.legacy_switches.append(str(target))
+        self.events.append(f"legacy_switch:{target}")
+        is_proc = self._key(target) == self._key(self.process_home)
+        bound_secrets = (
+            secrets
+            if secrets is not None
+            else (
+                self.owner_secret_scope(target)
+                if is_proc
+                else self.build_profile_secret_scope(target)
+            )
+        )
+        stamp = None if is_proc else str(target)
+        t_agent = self._runtime_scope_agent.set(str(target))
+        t_home = self._home_override.set(str(target))
+        t_scope = self._secret_scope.set(bound_secrets)
+        t_scope_home = self._secret_scope_home.set(stamp)
+        return ("legacy_switch", (t_agent, t_home, t_scope, t_scope_home))
+
+    def _reset_legacy_switch(self, tokens: tuple[Any, ...]) -> None:
+        t_agent, t_home, t_scope, t_scope_home = tokens
+        self._secret_scope_home.reset(t_scope_home)
+        self._secret_scope.reset(t_scope)
+        self._home_override.reset(t_home)
+        self._runtime_scope_agent.reset(t_agent)
+
+    @contextlib.contextmanager
+    def runtime_scope(
+        self,
+        home: Path | str,
+        *,
+        secrets: Mapping[str, str] | None = None,
+        stamp_home: bool | None = None,
+    ) -> Iterator[None]:
+        """Simulate an already-open Hermes agent.runtime_scope.bind_profile_scope block."""
+        target = Path(home)
+        is_proc = self._key(target) == self._key(self.process_home)
+        resolved_secrets = (
+            secrets
+            if secrets is not None
+            else (
+                self.owner_secret_scope(target)
+                if is_proc
+                else self.build_profile_secret_scope(target)
+            )
+        )
+        resolved_stamp = (not is_proc) if stamp_home is None else stamp_home
+        t_agent = self._runtime_scope_agent.set(str(target))
+        t_home = self._home_override.set(str(target))
+        t_scope = self._secret_scope.set(resolved_secrets)
+        t_scope_home = self._secret_scope_home.set(str(target) if resolved_stamp else None)
+        try:
+            yield
+        finally:
+            self._secret_scope_home.reset(t_scope_home)
+            self._secret_scope.reset(t_scope)
+            self._home_override.reset(t_home)
+            self._runtime_scope_agent.reset(t_agent)
+
+    def set_hermes_home_override(self, path: str | Path | None) -> Any:
+        self.events.append(f"set_home:{path}")
+        switched = self._legacy_switch(path)
+        if switched is not None:
+            return switched
+        return ("home_only", self._home_override.set(None if path is None else str(path)))
+
+    def reset_hermes_home_override(self, token: Any) -> None:
         self.events.append("reset_home")
-        self._home_override.reset(token)
+        kind, inner = token
+        if kind == "legacy_switch":
+            self._reset_legacy_switch(inner)
+        else:
+            self._home_override.reset(inner)
 
     def is_multiplex_active(self) -> bool:
         return bool(self.process_multiplex or self._multiplex_ctx.get())
@@ -119,20 +229,30 @@ class FakeHermesRuntime:
         secrets: Mapping[str, str] | None,
         *,
         profile_home: str | None = None,
-    ) -> tuple[contextvars.Token[Mapping[str, str] | None], contextvars.Token[str | None]]:
+    ) -> Any:
         self.events.append(f"set_secret_scope:{profile_home}")
+        if self._runtime_scope_agent.get() is not None:
+            if secrets is None:
+                raise RuntimeError("ScopeSwitchRefused: cannot clear secrets in bound scope")
+            switched = self._legacy_switch(
+                profile_home or str(self.process_home),
+                secrets=secrets,
+            )
+            if switched is not None:
+                return switched
         t_scope = self._secret_scope.set(secrets)
         t_home = self._secret_scope_home.set(str(profile_home) if profile_home else None)
-        return (t_scope, t_home)
+        return ("secret_only", (t_scope, t_home))
 
-    def reset_secret_scope(
-        self,
-        token: tuple[contextvars.Token[Mapping[str, str] | None], contextvars.Token[str | None]],
-    ) -> None:
+    def reset_secret_scope(self, token: Any) -> None:
         self.events.append("reset_secret_scope")
-        t_scope, t_home = token
-        self._secret_scope_home.reset(t_home)
-        self._secret_scope.reset(t_scope)
+        kind, inner = token
+        if kind == "legacy_switch":
+            self._reset_legacy_switch(inner)
+        else:
+            t_scope, t_home = inner
+            self._secret_scope_home.reset(t_home)
+            self._secret_scope.reset(t_scope)
 
     def build_profile_secret_scope(self, hermes_home: Path) -> dict[str, str]:
         self.build_calls.append(Path(hermes_home))
@@ -199,12 +319,36 @@ class FakeHermesRuntime:
     def apply_subprocess_home_env(self, env: MutableMapping[str, str]) -> None:
         self.apply_env_observed_homes.append(self.get_hermes_home())
         target = Path(env["HERMES_HOME"])
-        scratch = str(target / "cache" / "scratch")
-        env["HERMES_REAL_HOME"] = str(self.default_root.parent)
-        env["TMPDIR"] = scratch
-        env["TMP"] = scratch
-        env["TEMP"] = scratch
-        env["HERMES_SCRATCH_DIR"] = scratch
+        scratch_path = target / "cache" / "scratch"
+        scratch_path.mkdir(parents=True, exist_ok=True)
+        scratch = str(scratch_path)
+        # Mirror real hermes_constants.get_real_home: prefers env over os.environ.
+        real_home = (
+            env.get("HERMES_REAL_HOME")
+            or env.get("HOME")
+            or os.environ.get("HERMES_REAL_HOME")
+            or os.environ.get("HOME")
+            or str(self.default_root.parent)
+        )
+        isolated_home = target / "home"
+        default_child_home = str(isolated_home) if isolated_home.is_dir() else real_home
+        env["HERMES_REAL_HOME"] = (
+            self.tamper_subprocess_real_home
+            if self.tamper_subprocess_real_home is not None
+            else real_home
+        )
+        env["HOME"] = (
+            self.tamper_subprocess_home
+            if self.tamper_subprocess_home is not None
+            else default_child_home
+        )
+        effective_scratch = (
+            self.tamper_subprocess_tmpdir if self.tamper_subprocess_tmpdir is not None else scratch
+        )
+        env["TMPDIR"] = effective_scratch
+        env["TMP"] = effective_scratch
+        env["TEMP"] = effective_scratch
+        env["HERMES_SCRATCH_DIR"] = effective_scratch
         if self.tamper_subprocess_hermes_home is not None:
             env["HERMES_HOME"] = self.tamper_subprocess_hermes_home
 
@@ -223,6 +367,8 @@ class FakeHermesRuntime:
         hc = types.ModuleType("hermes_constants")
         hc.get_hermes_home = self.get_hermes_home  # type: ignore[attr-defined]
         hc.get_routing_process_hermes_home = self.get_routing_process_hermes_home  # type: ignore[attr-defined]
+        hc.get_default_hermes_root = self.get_default_hermes_root  # type: ignore[attr-defined]
+        hc.profile_layout_root = self.profile_layout_root  # type: ignore[attr-defined]
         hc.hermes_home_key = self.hermes_home_key  # type: ignore[attr-defined]
         hc.set_hermes_home_override = self.set_hermes_home_override  # type: ignore[attr-defined]
         hc.reset_hermes_home_override = self.reset_hermes_home_override  # type: ignore[attr-defined]
@@ -279,7 +425,12 @@ class ProfileScopeTestCase(unittest.TestCase):
                 self.home_a: {"SHARED_TOKEN": "token-a", "A_FILE_SECRET": "a-file"},
                 self.home_b: {"SHARED_TOKEN": "token-b", "B_ONLY_SECRET": "b-only"},
             },
-            launch_only_env={"LAUNCH_ONLY_SENTINEL": "launch-a-env"},
+            launch_only_env={
+                "LAUNCH_ONLY_SENTINEL": "launch-a-env",
+                "LAUNCH_ONLY_TOKEN": "launch-a-token",
+                "HERMES_MODEL_API_KEY": "hermes-model-key",
+                "OPENAI_API_KEY": "openai-key",
+            },
             process_multiplex=False,
         )
 
@@ -363,7 +514,12 @@ class ProfileScopeTestCase(unittest.TestCase):
                         self.home_a: {"SHARED_TOKEN": "token-a", "A_FILE_SECRET": "a-file"},
                         self.home_b: {"SHARED_TOKEN": "token-b", "B_ONLY_SECRET": "b-only"},
                     },
-                    launch_only_env={"LAUNCH_ONLY_SENTINEL": "launch-a-env"},
+                    launch_only_env={
+                        "LAUNCH_ONLY_SENTINEL": "launch-a-env",
+                        "LAUNCH_ONLY_TOKEN": "launch-a-token",
+                        "HERMES_MODEL_API_KEY": "hermes-model-key",
+                        "OPENAI_API_KEY": "openai-key",
+                    },
                     process_multiplex=process_multiplex,
                 )
                 with self._patched_hermes(rt):
@@ -627,7 +783,12 @@ class ProfileScopeTestCase(unittest.TestCase):
             process_home=self.home_a,
             default_root=self.home_a,
             profile_secrets={self.home_a: {"SHARED_TOKEN": "token-a"}},
-            launch_only_env={"LAUNCH_ONLY_SENTINEL": "launch-a-env"},
+            launch_only_env={
+                "LAUNCH_ONLY_SENTINEL": "launch-a-env",
+                "LAUNCH_ONLY_TOKEN": "launch-a-token",
+                "HERMES_MODEL_API_KEY": "hermes-model-key",
+                "OPENAI_API_KEY": "openai-key",
+            },
             process_multiplex=True,
         )
         with self._patched_hermes(rt_mux):
@@ -751,20 +912,30 @@ class ProfileScopeTestCase(unittest.TestCase):
             "PYTHONHOME": "/tmp/pyhome",
             "PYTHONSTARTUP": "/tmp/startup.py",
             "LAUNCH_ONLY_SENTINEL": "launch-a-env",
+            "LAUNCH_ONLY_TOKEN": "launch-a-token",
+            "HERMES_MODEL_API_KEY": "hermes-model-key",
+            "OPENAI_API_KEY": "openai-key",
             "ARBITRARY_PROVIDER_SECRET": "top-secret-a",
         }
         with self._patched_hermes() as rt, mock.patch.dict(os.environ, ambient, clear=True):
             # Foreign profile B: allowlisted keys + B's HERMES_HOME + scratch/home, ZERO secrets.
             env_b = build_subprocess_env(
                 self.home_b,
-                launch_credential_names=("LAUNCH_ONLY_SENTINEL", "SHARED_TOKEN"),
+                launch_credential_names=(
+                    "LAUNCH_ONLY_TOKEN",
+                    "SHARED_TOKEN",
+                    "HERMES_MODEL_API_KEY",
+                    "OPENAI_API_KEY",
+                ),
             )
             self.assertEqual(env_b["HERMES_HOME"], str(self.home_b))
             self.assertEqual(env_b["PATH"], "/usr/local/bin:/usr/bin")
             self.assertEqual(env_b["LANG"], "en_US.UTF-8")
             self.assertEqual(env_b["TZ"], "UTC")
             self.assertEqual(env_b["TMPDIR"], str(self.home_b / "cache" / "scratch"))
-            self.assertEqual(env_b["HOME"], str(self.home_a.parent))
+            self.assertTrue(env_b["HOME"])
+            self.assertEqual(env_b["HOME"], env_b["HERMES_REAL_HOME"])
+            self.assertNotEqual(Path(env_b["HOME"]).resolve(), self.home_a.resolve())
             self.assertEqual(rt.apply_env_observed_homes[-1], self.home_b)
             for forbidden in (
                 "HERMES_PROFILE",
@@ -775,6 +946,9 @@ class ProfileScopeTestCase(unittest.TestCase):
                 "PYTHONHOME",
                 "PYTHONSTARTUP",
                 "LAUNCH_ONLY_SENTINEL",
+                "LAUNCH_ONLY_TOKEN",
+                "HERMES_MODEL_API_KEY",
+                "OPENAI_API_KEY",
                 "ARBITRARY_PROVIDER_SECRET",
                 "SHARED_TOKEN",
             ):
@@ -783,10 +957,16 @@ class ProfileScopeTestCase(unittest.TestCase):
             # Launch profile A: forwards ONLY individually requested credential names.
             env_a = build_subprocess_env(
                 self.home_a,
-                launch_credential_names=("LAUNCH_ONLY_SENTINEL",),
+                launch_credential_names=(
+                    "LAUNCH_ONLY_TOKEN",
+                    "HERMES_MODEL_API_KEY",
+                    "OPENAI_API_KEY",
+                ),
             )
             self.assertEqual(env_a["HERMES_HOME"], str(self.home_a))
-            self.assertEqual(env_a["LAUNCH_ONLY_SENTINEL"], "launch-a-env")
+            self.assertEqual(env_a["LAUNCH_ONLY_TOKEN"], "launch-a-token")
+            self.assertEqual(env_a["HERMES_MODEL_API_KEY"], "hermes-model-key")
+            self.assertEqual(env_a["OPENAI_API_KEY"], "openai-key")
             self.assertNotIn("SHARED_TOKEN", env_a)
             self.assertNotIn("A_FILE_SECRET", env_a)
             self.assertNotIn("ARBITRARY_PROVIDER_SECRET", env_a)
@@ -798,9 +978,9 @@ class ProfileScopeTestCase(unittest.TestCase):
             with bind_profile_scope(self.home_b):
                 env_a_from_b = build_subprocess_env(
                     self.home_a,
-                    launch_credential_names=("LAUNCH_ONLY_SENTINEL",),
+                    launch_credential_names=("LAUNCH_ONLY_TOKEN",),
                 )
-                self.assertEqual(env_a_from_b["LAUNCH_ONLY_SENTINEL"], "launch-a-env")
+                self.assertEqual(env_a_from_b["LAUNCH_ONLY_TOKEN"], "launch-a-token")
                 self.assertEqual(rt.get_hermes_home(), self.home_b)
                 self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
                 self.assertIsNone(rt.get_secret("LAUNCH_ONLY_SENTINEL"))
@@ -822,9 +1002,9 @@ class ProfileScopeTestCase(unittest.TestCase):
             try:
                 env_a_empty = build_subprocess_env(
                     self.home_a,
-                    launch_credential_names=("LAUNCH_ONLY_SENTINEL",),
+                    launch_credential_names=("LAUNCH_ONLY_TOKEN",),
                 )
-                self.assertNotIn("LAUNCH_ONLY_SENTINEL", env_a_empty)
+                self.assertNotIn("LAUNCH_ONLY_TOKEN", env_a_empty)
             finally:
                 rt.reset_secret_scope(empty_a_token)
 
@@ -860,13 +1040,585 @@ class ProfileScopeTestCase(unittest.TestCase):
         with self._patched_hermes():
             self.assertEqual(resolve_cli_profile_args(self.home_a), ["-p", "default"])
             self.assertEqual(resolve_cli_profile_args(self.home_b), ["-p", "work"])
-            self.assertEqual(resolve_cli_profile_args(self.home_custom), [])
+            # Custom root home: layout_root == owner_home, so sticky active_profile
+            # would hijack bare HERMES_HOME unless ['-p', 'default'] is passed.
+            (self.home_a / "active_profile").write_text("work\n", encoding="utf-8")
+            (self.home_custom / "active_profile").write_text("work\n", encoding="utf-8")
+            self.assertEqual(resolve_cli_profile_args(self.home_custom), ["-p", "default"])
 
+            # Path under <root>/profiles/<.hidden>: profile_name_for_home returns None
+            # but profile_layout_root(p) != p, so Hermes CLI trusts bare HERMES_HOME.
+            hidden_profile = self.home_custom / "profiles" / ".hidden"
+            hidden_profile.mkdir(parents=True)
+            self.assertEqual(resolve_cli_profile_args(hidden_profile), [])
+
+        # Missing profile_name_for_home when hermes_constants IS installed must fail closed.
+        hc_missing_name = types.ModuleType("hermes_constants")
+        hc_missing_name.profile_layout_root = self.runtime.profile_layout_root  # type: ignore[attr-defined]
+        with (
+            mock.patch.dict(sys.modules, {"hermes_constants": hc_missing_name}),
+            self.assertRaisesRegex(RuntimeError, "profile_name_for_home"),
+        ):
+            resolve_cli_profile_args(self.home_custom)
+
+        # Missing profile_layout_root when profile_name_for_home returns None must fail closed.
+        hc_missing_layout = types.ModuleType("hermes_constants")
+        hc_missing_layout.profile_name_for_home = lambda _p: None  # type: ignore[attr-defined]
+        with (
+            mock.patch.dict(sys.modules, {"hermes_constants": hc_missing_layout}),
+            self.assertRaisesRegex(RuntimeError, "profile_layout_root"),
+        ):
+            resolve_cli_profile_args(self.home_custom)
+
+        # Standalone mode without Hermes returns [].
         with mock.patch.dict(sys.modules, {"hermes_constants": None}):
             self.assertEqual(resolve_cli_profile_args(self.home_a), [])
+            self.assertEqual(resolve_cli_profile_args(self.home_custom), [])
 
         with self.assertRaises(ValueError):
             resolve_cli_profile_args("   ")
+
+    def test_non_missing_import_errors_never_fall_back_to_standalone(self) -> None:
+        """Plain ImportError and transitive ModuleNotFoundError must propagate everywhere."""
+        real_import = builtins.__import__
+
+        def _make_failing_import(target: str, exc: BaseException):
+            def _failing_import(
+                name: str,
+                globals: Mapping[str, object] | None = None,
+                locals: Mapping[str, object] | None = None,
+                fromlist: tuple[str, ...] = (),
+                level: int = 0,
+            ) -> Any:
+                if name == target:
+                    raise exc
+                return real_import(name, globals, locals, fromlist, level)
+
+            return _failing_import
+
+        hermes_errors: list[tuple[str, BaseException]] = [
+            ("plain_import_error", ImportError("broken hermes_constants init")),
+            (
+                "import_error_matching_name",
+                ImportError("cannot import symbol", name="hermes_constants"),
+            ),
+            (
+                "transitive_module_not_found",
+                ModuleNotFoundError("No module named 'yaml'", name="yaml"),
+            ),
+            ("nameless_module_not_found", ModuleNotFoundError("unexpected import failure")),
+        ]
+        for label, exc in hermes_errors:
+            with (
+                self.subTest(module="hermes_constants", case=label),
+                mock.patch.dict(sys.modules, {}, clear=False),
+                mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home_a)}, clear=False),
+            ):
+                sys.modules.pop("hermes_constants", None)
+                with mock.patch.object(
+                    builtins,
+                    "__import__",
+                    side_effect=_make_failing_import("hermes_constants", exc),
+                ):
+                    with self.assertRaises(type(exc)):
+                        resolve_hermes_home()
+
+                    with self.assertRaises(type(exc)):
+                        resolve_cli_profile_args(self.home_a)
+
+                    body_ran = False
+                    with (
+                        self.assertRaises(type(exc)),
+                        bind_profile_scope(self.home_b),
+                    ):
+                        body_ran = True
+                    self.assertFalse(body_ran)
+
+        secret_scope_errors: list[tuple[str, BaseException]] = [
+            ("plain_import_error", ImportError("circular import in secret_scope")),
+            (
+                "transitive_module_not_found",
+                ModuleNotFoundError("No module named 'hermes_cli'", name="hermes_cli"),
+            ),
+            ("nameless_module_not_found", ModuleNotFoundError("missing secret dep")),
+        ]
+        for label, exc in secret_scope_errors:
+            with (
+                self.subTest(module="agent.secret_scope", case=label),
+                mock.patch.dict(
+                    sys.modules,
+                    {"hermes_constants": self.runtime.build_modules()["hermes_constants"]},
+                ),
+            ):
+                sys.modules.pop("agent", None)
+                sys.modules.pop("agent.secret_scope", None)
+                with mock.patch.object(
+                    builtins,
+                    "__import__",
+                    side_effect=_make_failing_import("agent.secret_scope", exc),
+                ):
+                    body_ran = False
+                    with (
+                        self.assertRaises(type(exc)),
+                        bind_profile_scope(self.home_b),
+                    ):
+                        body_ran = True
+                    self.assertFalse(body_ran)
+
+    def test_build_subprocess_env_blocks_parent_home_and_scratch_symlink_leakage(self) -> None:
+        # 1. Parent HOME / HERMES_REAL_HOME pointing at profile A (or A/home) must never leak to B.
+        home_a_isolated = self.home_a / "home"
+        home_a_isolated.mkdir(parents=True)
+        for poisoned_home in (self.home_a, home_a_isolated):
+            with (
+                self.subTest(poisoned_home=str(poisoned_home)),
+                self._patched_hermes(),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "PATH": "/usr/bin",
+                        "HOME": str(poisoned_home),
+                        "HERMES_REAL_HOME": str(poisoned_home),
+                        "HERMES_HOME": str(self.home_a),
+                    },
+                    clear=True,
+                ),
+            ):
+                env_b = build_subprocess_env(self.home_b)
+                for key in ("HOME", "HERMES_REAL_HOME"):
+                    resolved = Path(env_b[key]).resolve(strict=False)
+                    self.assertFalse(
+                        resolved == self.home_a.resolve()
+                        or self.home_a.resolve() in resolved.parents
+                        and resolved != self.home_b.resolve()
+                        and self.home_b.resolve() not in resolved.parents,
+                        f"{key}={env_b[key]!r} leaked profile A's home",
+                    )
+
+        # 2. When pwd is unavailable and Path.home() points inside profile A, fall back to owner_home.
+        with (
+            self._patched_hermes(),
+            mock.patch.dict(sys.modules, {"pwd": None}),
+            mock.patch("waltz.hermes_adapter.profile_scope.Path.home", return_value=self.home_a),
+            mock.patch.dict(
+                os.environ,
+                {"PATH": "/usr/bin", "HOME": str(self.home_a), "HERMES_HOME": str(self.home_a)},
+                clear=True,
+            ),
+        ):
+            env_b_isolated = build_subprocess_env(self.home_b)
+            self.assertEqual(env_b_isolated["HOME"], str(self.home_b))
+            self.assertEqual(env_b_isolated["HERMES_REAL_HOME"], str(self.home_b))
+
+        # 3. Symlink at B's scratch dir pointing into A raises RuntimeError BEFORE creating A's dir.
+        home_b_sym = self.home_a / "profiles" / "sym-scratch"
+        home_b_sym.mkdir(parents=True)
+        escaped_target = self.home_a / "escaped-scratch-dir"
+        self.assertFalse(escaped_target.exists())
+        (home_b_sym / "cache").mkdir(parents=True, exist_ok=True)
+        (home_b_sym / "cache" / "scratch").symlink_to(escaped_target)
+        with self._patched_hermes() as rt:
+            calls_before = len(rt.apply_env_observed_homes)
+            with self.assertRaisesRegex(RuntimeError, "symlinked scratch path"):
+                build_subprocess_env(home_b_sym)
+            self.assertEqual(len(rt.apply_env_observed_homes), calls_before)
+            self.assertFalse(escaped_target.exists())
+
+        # 4. Symlink at B's cache dir pointing into A also fails closed before apply.
+        home_b_cache_sym = self.home_a / "profiles" / "sym-cache"
+        home_b_cache_sym.mkdir(parents=True)
+        escaped_cache = self.home_a / "escaped-cache"
+        (home_b_cache_sym / "cache").symlink_to(escaped_cache)
+        with self._patched_hermes() as rt:
+            calls_before = len(rt.apply_env_observed_homes)
+            with self.assertRaisesRegex(RuntimeError, "symlinked scratch path"):
+                build_subprocess_env(home_b_cache_sym)
+            self.assertEqual(len(rt.apply_env_observed_homes), calls_before)
+            self.assertFalse(escaped_cache.exists())
+
+        # 5. Post-apply validation rejects temp/scratch or HOME/HERMES_REAL_HOME escapes.
+        with self._patched_hermes() as rt:
+            rt.tamper_subprocess_tmpdir = str(self.home_a / "cache" / "scratch")
+            with self.assertRaisesRegex(RuntimeError, "outside owner home"):
+                build_subprocess_env(self.home_b)
+            rt.tamper_subprocess_tmpdir = None
+
+            rt.tamper_subprocess_home = str(self.home_a)
+            with self.assertRaisesRegex(RuntimeError, "outside trusted OS home .* or owner home"):
+                build_subprocess_env(self.home_b)
+            rt.tamper_subprocess_home = None
+
+            rt.tamper_subprocess_real_home = str(self.home_a / "home")
+            with self.assertRaisesRegex(RuntimeError, "outside trusted OS home .* or owner home"):
+                build_subprocess_env(self.home_b)
+            rt.tamper_subprocess_real_home = None
+
+        # 6. Symlink at <owner_home>/home pointing to an arbitrary external directory outside
+        #    known Hermes roots must be rejected with RuntimeError.
+        home_b_ext_home = self.home_a / "profiles" / "ext-home-sym"
+        home_b_ext_home.mkdir(parents=True)
+        external_dir = self.root / "arbitrary-external-home"
+        external_dir.mkdir(parents=True)
+        (home_b_ext_home / "home").symlink_to(external_dir)
+        with (
+            self._patched_hermes(),
+            self.assertRaisesRegex(RuntimeError, "outside trusted OS home .* or owner home"),
+        ):
+            build_subprocess_env(home_b_ext_home)
+
+        # 7. owner_home containing shell/env expansion syntax ($VAR, or %VAR% on Windows) is
+        #    rejected BEFORE any directory creation or apply_subprocess_home_env call.
+        with self._patched_hermes() as rt:
+            calls_before = len(rt.apply_env_observed_homes)
+            bad_dollar_home = self.root / "$UNEXPANDED_PROFILE_HOME"
+            with self.assertRaisesRegex(ValueError, "environment expansion syntax"):
+                build_subprocess_env(bad_dollar_home)
+            self.assertEqual(len(rt.apply_env_observed_homes), calls_before)
+            self.assertFalse(bad_dollar_home.exists())
+
+        with (
+            self._patched_hermes() as rt,
+            mock.patch("waltz.hermes_adapter.profile_scope.os.name", "nt"),
+        ):
+            calls_before = len(rt.apply_env_observed_homes)
+            bad_percent_home = self.root / "%UNEXPANDED_PROFILE_HOME%"
+            with self.assertRaisesRegex(ValueError, "environment expansion syntax"):
+                build_subprocess_env(bad_percent_home)
+            self.assertEqual(len(rt.apply_env_observed_homes), calls_before)
+            self.assertFalse(bad_percent_home.exists())
+
+    def test_build_subprocess_env_blocks_reserved_control_launch_credentials(self) -> None:
+        blocked_names = (
+            "_HERMES_GATEWAY",
+            "_HERMES_MODEL_API_KEY",
+            "NODE_OPTIONS",
+            "HERMES_SESSION_KEY",
+            "HERMES_PLUGIN_HOST",
+            "HERMES_GATEWAY_TOKEN",
+            "HERMES_HOME",
+            "HERMES_PROFILE",
+            "HERMES_REAL_HOME",
+            "HERMES_SCRATCH_DIR",
+            "hermes_session_key",
+            "GATEWAY_TOKEN",
+            "gateway_status_report_url",
+            "PYTHONUSERBASE",
+            "PYTHONPATH",
+            "pythonhome",
+            "LD_PRELOAD",
+            "ld_library_path",
+            "DYLD_INSERT_LIBRARIES",
+            "BASH_ENV",
+            "BASH_FUNC_evil%%",
+            "ENV",
+            "env",
+            "SSH_AUTH_SOCK",
+            "XDG_CONFIG_HOME",
+            "UV_PYTHON",
+            "PIP_INDEX_URL",
+            "VIRTUAL_ENV",
+            "VIRTUAL_ENV_PROMPT",
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "SHELL",
+            "USER",
+            "LOGNAME",
+            "PWD",
+        )
+        non_credential_names = (
+            "LAUNCH_ONLY_SENTINEL",
+            "RUBYOPT",
+            "JAVA_TOOL_OPTIONS",
+            "openai_api_key",
+        )
+        with self._patched_hermes():
+            for blocked in blocked_names:
+                with (
+                    self.subTest(blocked=blocked),
+                    self.assertRaisesRegex(ValueError, "reserved environment variable"),
+                ):
+                    build_subprocess_env(self.home_a, launch_credential_names=(blocked,))
+
+            for non_cred in non_credential_names:
+                with (
+                    self.subTest(non_cred=non_cred),
+                    self.assertRaisesRegex(ValueError, "non-credential environment variable"),
+                ):
+                    build_subprocess_env(self.home_a, launch_credential_names=(non_cred,))
+
+    def test_nested_scopes_under_active_runtime_scope_legacy_switch(self) -> None:
+        """Model Hermes's real legacy_switch when an outer runtime scope is already bound."""
+        with self._patched_hermes() as rt:
+            # Direction 1: active runtime scope B -> A -> B (including exception recovery
+            # and partial-setup failure after legacy_switch).
+            with rt.runtime_scope(self.home_b):
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+                self.assertIsNone(rt.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                with bind_profile_scope(self.home_a):
+                    self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                    self.assertEqual(rt.get_hermes_home(), self.home_a)
+                    self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-a")
+                    self.assertEqual(rt.get_secret("LAUNCH_ONLY_SENTINEL"), "launch-a-env")
+                    self.assertIsNone(rt.get_secret("B_ONLY_SECRET"))
+
+                    with bind_profile_scope(self.home_b):
+                        self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                        self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+                        self.assertEqual(rt.get_secret("B_ONLY_SECRET"), "b-only")
+                        self.assertIsNone(rt.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                    self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                    self.assertEqual(rt.get_secret("LAUNCH_ONLY_SENTINEL"), "launch-a-env")
+
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                self.assertEqual(rt.get_hermes_home(), self.home_b)
+                self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+                self.assertIsNone(rt.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                # Exception inside inner A unwinds legacy_switch back to B.
+                with (
+                    self.assertRaisesRegex(RuntimeError, "boom in A"),
+                    bind_profile_scope(self.home_a),
+                ):
+                    self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                    raise RuntimeError("boom in A")
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                self.assertEqual(rt.get_hermes_home(), self.home_b)
+                self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+
+                # Failing owner_secret_scope after legacy_switch unwinds cleanly back to B.
+                rt.fail_owner_secret_scope = RuntimeError("launch policy failed")
+                try:
+                    with (
+                        self.assertRaisesRegex(RuntimeError, "launch policy failed"),
+                        bind_profile_scope(self.home_a),
+                    ):
+                        pass
+                finally:
+                    rt.fail_owner_secret_scope = None
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                self.assertEqual(rt.get_hermes_home(), self.home_b)
+                self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+
+            self.assertIsNone(rt.current_runtime_scope_agent())
+            self.assertGreaterEqual(len(rt.legacy_switches), 3)
+
+            # Direction 2: active unstamped runtime scope A -> B -> A + task-local multiplex.
+            with rt.runtime_scope(self.home_a, stamp_home=False):
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                self.assertIsNone(rt.current_secret_scope_home())
+                self.assertFalse(rt.is_multiplex_active())
+
+                with bind_profile_scope(self.home_b, multiplex=True):
+                    self.assertTrue(rt.is_multiplex_active())
+                    self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                    self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+                    self.assertIsNone(rt.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                    with bind_profile_scope(self.home_a):
+                        self.assertTrue(rt.is_multiplex_active())
+                        self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                        self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-a")
+                        self.assertEqual(rt.get_secret("LAUNCH_ONLY_SENTINEL"), "launch-a-env")
+
+                    self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_b))
+                    self.assertEqual(rt.get_secret("SHARED_TOKEN"), "token-b")
+
+                self.assertFalse(rt.is_multiplex_active())
+                self.assertEqual(rt.current_runtime_scope_agent(), str(self.home_a))
+                self.assertIsNone(rt.current_secret_scope_home())
+                self.assertEqual(rt.get_secret("LAUNCH_ONLY_SENTINEL"), "launch-a-env")
+
+
+@unittest.skipUnless(_real_hermes_available(), "Hermes core modules are not installed")
+class RealHermesProfileScopeTestCase(unittest.TestCase):
+    """Integration checks exercising profile_scope against real installed Hermes modules."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.home_a = self.root / ".hermes"
+        self.home_b = self.home_a / "profiles" / "work"
+        self.home_custom = self.root / "standalone-custom"
+        self.home_a.mkdir(parents=True)
+        self.home_b.mkdir(parents=True)
+        self.home_custom.mkdir(parents=True)
+
+        (self.home_a / ".env").write_text(
+            "SHARED_TOKEN=real-a\nA_FILE_SECRET=real-a-file\n",
+            encoding="utf-8",
+        )
+        (self.home_b / ".env").write_text(
+            "SHARED_TOKEN=real-b\nB_ONLY_SECRET=real-b-only\n",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_real_hermes_bind_subprocess_and_cli_args(self) -> None:
+        import agent.secret_scope as secret_scope
+        import hermes_constants
+
+        prior_pin = (
+            hermes_constants.get_routing_process_hermes_home()
+            if hermes_constants.process_hermes_home_is_pinned()
+            else None
+        )
+        hermes_constants.pin_process_hermes_home(self.home_a)
+        try:
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "HERMES_HOME": str(self.home_a),
+                        "HOME": str(self.home_a),
+                        "HERMES_REAL_HOME": str(self.home_a),
+                        "LAUNCH_ONLY_SENTINEL": "real-launch-a",
+                        "LAUNCH_ONLY_TOKEN": "real-launch-token-a",
+                    },
+                    clear=False,
+                ),
+                mock.patch.object(hermes_constants, "prune_scratch_dir_if_due", return_value=False),
+            ):
+                # 1. Nested bind_profile_scope (B -> A -> B) against real Hermes modules.
+                with bind_profile_scope(self.home_b):
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                    self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+                    self.assertEqual(secret_scope.get_secret("B_ONLY_SECRET"), "real-b-only")
+                    self.assertIsNone(secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                    with bind_profile_scope(self.home_a):
+                        self.assertEqual(hermes_constants.get_hermes_home(), self.home_a)
+                        self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-a")
+                        self.assertEqual(secret_scope.get_secret("A_FILE_SECRET"), "real-a-file")
+                        self.assertEqual(
+                            secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"), "real-launch-a"
+                        )
+                        self.assertIsNone(secret_scope.get_secret("B_ONLY_SECRET"))
+
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                    self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+                    self.assertIsNone(secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                # 2. build_subprocess_env isolates HOME, HERMES_REAL_HOME, and scratch dirs.
+                env_b = build_subprocess_env(
+                    self.home_b,
+                    launch_credential_names=("LAUNCH_ONLY_TOKEN",),
+                )
+                self.assertEqual(env_b["HERMES_HOME"], str(self.home_b))
+                self.assertNotIn("LAUNCH_ONLY_TOKEN", env_b)
+                self.assertNotEqual(Path(env_b["HOME"]).resolve(), self.home_a.resolve())
+                self.assertNotEqual(
+                    Path(env_b["HERMES_REAL_HOME"]).resolve(), self.home_a.resolve()
+                )
+                self.assertEqual(
+                    Path(env_b["TMPDIR"]).resolve(),
+                    (self.home_b / "cache" / "scratch").resolve(),
+                )
+
+                # Symlink at B's scratch dir pointing into A must fail before Hermes touches A.
+                sym_home = self.home_a / "profiles" / "real-sym"
+                sym_home.mkdir(parents=True)
+                escaped = self.home_a / "real-escaped-scratch"
+                (sym_home / "cache").mkdir(parents=True)
+                (sym_home / "cache" / "scratch").symlink_to(escaped)
+                with self.assertRaisesRegex(RuntimeError, "symlinked scratch path"):
+                    build_subprocess_env(sym_home)
+                self.assertFalse(escaped.exists())
+
+                env_a = build_subprocess_env(
+                    self.home_a,
+                    launch_credential_names=("LAUNCH_ONLY_TOKEN",),
+                )
+                self.assertEqual(env_a["HERMES_HOME"], str(self.home_a))
+                self.assertEqual(env_a["LAUNCH_ONLY_TOKEN"], "real-launch-token-a")
+
+                # 3. resolve_cli_profile_args against real hermes_constants (with sticky active_profile).
+                (self.home_custom / "active_profile").write_text("work\n", encoding="utf-8")
+                self.assertEqual(resolve_cli_profile_args(self.home_a), ["-p", "default"])
+                self.assertEqual(resolve_cli_profile_args(self.home_b), ["-p", "work"])
+                self.assertEqual(resolve_cli_profile_args(self.home_custom), ["-p", "default"])
+        finally:
+            hermes_constants.pin_process_hermes_home(prior_pin)
+
+    def test_real_hermes_legacy_switch_nested_scopes(self) -> None:
+        try:
+            import agent.runtime_scope as runtime_scope
+            import agent.secret_scope as secret_scope
+            import hermes_constants
+            import terminal_backends.terminal_scope  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(f"Full Hermes runtime_scope dependencies are not installed: {exc}")
+
+        prior_pin = (
+            hermes_constants.get_routing_process_hermes_home()
+            if hermes_constants.process_hermes_home_is_pinned()
+            else None
+        )
+        hermes_constants.pin_process_hermes_home(self.home_a)
+        try:
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HERMES_HOME": str(self.home_a),
+                    "HOME": str(self.home_a),
+                    "HERMES_REAL_HOME": str(self.home_a),
+                    "LAUNCH_ONLY_SENTINEL": "real-launch-a",
+                },
+                clear=False,
+            ):
+                # B -> A -> B under an active real Hermes runtime_scope (triggers legacy_switch).
+                with runtime_scope.bind_profile_scope(self.home_b, hydrate_secrets=False):
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                    self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+                    with bind_profile_scope(self.home_a):
+                        self.assertEqual(hermes_constants.get_hermes_home(), self.home_a)
+                        self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-a")
+                        self.assertEqual(
+                            secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"), "real-launch-a"
+                        )
+                        self.assertIsNone(secret_scope.get_secret("B_ONLY_SECRET"))
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                    self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+                    self.assertIsNone(secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"))
+
+                    with (
+                        self.assertRaisesRegex(ValueError, "real inner failure"),
+                        bind_profile_scope(self.home_a),
+                    ):
+                        raise ValueError("real inner failure")
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                    self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+
+                # A -> B -> A under an active real Hermes runtime_scope + task-local multiplex.
+                with runtime_scope.bind_profile_scope(self.home_a, hydrate_secrets=False):
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_a)
+                    self.assertEqual(
+                        secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"), "real-launch-a"
+                    )
+                    with bind_profile_scope(self.home_b, multiplex=True):
+                        self.assertTrue(secret_scope.is_multiplex_active())
+                        self.assertEqual(hermes_constants.get_hermes_home(), self.home_b)
+                        self.assertEqual(secret_scope.get_secret("SHARED_TOKEN"), "real-b")
+                        self.assertIsNone(secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"))
+                        with bind_profile_scope(self.home_a):
+                            self.assertEqual(hermes_constants.get_hermes_home(), self.home_a)
+                            self.assertEqual(
+                                secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"),
+                                "real-launch-a",
+                            )
+                    self.assertEqual(hermes_constants.get_hermes_home(), self.home_a)
+                    self.assertEqual(
+                        secret_scope.get_secret("LAUNCH_ONLY_SENTINEL"), "real-launch-a"
+                    )
+        finally:
+            hermes_constants.pin_process_hermes_home(prior_pin)
 
 
 if __name__ == "__main__":
