@@ -876,6 +876,7 @@ class WaltzPluginRuntime:
                     source_configs=source_configs,
                     custom_sources=custom_sources,
                     route_sources=route.sources,
+                    skip_unknown=True,
                 )
                 configured_ids.add(route.route_id)
             except Exception as exc:
@@ -907,7 +908,29 @@ class WaltzPluginRuntime:
         source_configs: dict[str, Any] | None = None,
         custom_sources: list[dict[str, Any]] | None = None,
         route_sources: tuple[str, ...] | None = None,
+        skip_unknown: bool = False,
     ) -> tuple[str, ...]:
+        if skip_unknown:
+            available = set(self.registry.available_types())
+            filtered_specs: list[Any] = []
+            for spec in source_specs:
+                raw_type = (
+                    spec
+                    if isinstance(spec, str)
+                    else spec.get("type")
+                    if isinstance(spec, dict)
+                    else None
+                )
+                src_type = raw_type.strip().lower() if isinstance(raw_type, str) else ""
+                if src_type and src_type not in available:
+                    logger.warning(
+                        "Skipping unknown persisted source %r for route %s",
+                        src_type,
+                        route_id,
+                    )
+                    continue
+                filtered_specs.append(spec)
+            source_specs = filtered_specs
         builtin_adapters = self.registry.build_many(
             source_specs,
             connector=self.connector,
@@ -959,6 +982,7 @@ class WaltzPluginRuntime:
                 source_configs=source_configs,
                 custom_sources=custom_sources,
                 route_sources=route.sources,
+                skip_unknown=True,
             )
         except Exception as exc:
             logger.warning(

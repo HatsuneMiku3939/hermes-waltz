@@ -2289,10 +2289,21 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
       return
     }
 
-    const existingConfigs =
-      route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
-        ? Object.assign({}, route.settings.source_configs)
-        : {}
+    const allowedSourceTypes = new Set(
+      (availableSources || []).filter((name) => name !== 'connector')
+    )
+    const existingConfigs = {}
+    if (
+      route.settings &&
+      typeof route.settings.source_configs === 'object' &&
+      route.settings.source_configs
+    ) {
+      for (const [key, value] of Object.entries(route.settings.source_configs)) {
+        if (allowedSourceTypes.size === 0 || allowedSourceTypes.has(key)) {
+          existingConfigs[key] = value
+        }
+      }
+    }
 
     if (draft.sources.includes('gmail')) {
       const gmailCfg = {

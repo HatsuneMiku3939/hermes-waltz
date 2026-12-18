@@ -3617,6 +3617,72 @@ class TestDbPathHelper(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_persisted_retired_source_is_skipped_and_pruned_on_configure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            db_path = Path(tmpdir) / "waltz.db"
+
+            # Seed a legacy DB row containing a retired built-in source ("weather").
+            with WaltzStore(db_path) as store:
+                store.upsert_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="telegram:dm:1",
+                        sources=("gmail", "weather"),
+                        poll_interval_sec=600,
+                        timezone="UTC",
+                        settings={
+                            "source_configs": {
+                                "gmail": {"query": "is:unread"},
+                                "weather": {"latitude": 37.5665, "longitude": 126.978},
+                            },
+                            "triage_enabled": False,
+                        },
+                    ),
+                    "2026-12-14T08:00:00+00:00",
+                )
+                store.mark_seeded("personal", "2026-12-14T08:00:00+00:00")
+
+            polled: list[str] = []
+
+            class StubSource:
+                def __init__(self, name: str) -> None:
+                    self.name = name
+
+                def poll(self) -> tuple[list[InboxItem], str | None]:
+                    polled.append(self.name)
+                    return [], None
+
+            registry = SourceRegistry(register_builtins=False)
+            registry.register("gmail", lambda cfg, conn, clk: StubSource("gmail"))
+
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            try:
+                # Startup restores the valid sibling ("gmail") while skipping retired "weather".
+                self.assertEqual(runtime._configured_source_names.get("personal"), ("gmail",))
+                runtime.handle_wake_now({"route_id": "personal"})
+                self.assertEqual(polled, ["gmail"])
+
+                # Updating via waltz_configure prunes stale "weather" from source_configs.
+                res = json.loads(
+                    runtime.handle_configure(
+                        {
+                            "route_id": "personal",
+                            "sources": ["gmail"],
+                            "source_configs": {"gmail": {"max_results": 15}},
+                        }
+                    )
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["route"]["sources"], ["gmail"])
+                self.assertEqual(
+                    res["route"]["settings"]["source_configs"],
+                    {"gmail": {"query": "is:unread", "max_results": 15}},
+                )
+            finally:
+                runtime.close()
+
     def test_waltz_configure_deep_merge_custom_sources_and_write_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))

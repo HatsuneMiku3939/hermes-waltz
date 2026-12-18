@@ -670,7 +670,11 @@ def apply_route_update(
     if "source_configs" in merged_input:
         raw_sc = merged_input["source_configs"]
         if merge_source_configs:
-            raw_sc = deep_merge_source_configs(existing_settings["source_configs"], raw_sc)
+            allowed_types = {t for t in available_types if t != "connector"}
+            existing_sc = {
+                k: v for k, v in existing_settings["source_configs"].items() if k in allowed_types
+            }
+            raw_sc = deep_merge_source_configs(existing_sc, raw_sc)
         source_configs = validate_source_configs(raw_sc, available_types)
     else:
         source_configs = existing_settings["source_configs"]
