@@ -25,11 +25,13 @@ Before proposing a feature:
 
 For example, adding a health summary to a morning brief is usually a recipe, not a new periodically polled Inbox source, if the bound Hermes session already has the required read-only health tool and the operator has authorized it. A generic way to monitor explicitly approved read-only tools for actionable changes, on the other hand, may justify a runtime feature.
 
-Recipes and setups are valuable contributions even when no runtime code is needed. Share the input, desired outcome, necessary permissions, rule or skill instructions, conditions that should stop automation, and how you verified the result. Use an existing relevant issue, or open a feature request explaining the use case if no suitable discussion exists. Never include personal data or credentials.
+Recipes and setups are valuable contributions even when no runtime code is needed. Share them in [Recipes & Setups](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/recipes-setups) on GitHub Discussions, rather than opening an issue. Describe the input, desired outcome, necessary permissions, rule or skill instructions, conditions that should stop automation, and verification status. Untested recipes are welcome when clearly labeled. Never include personal data or credentials.
+
+Use [Q&A](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/q-a) for setup and usage questions and [Ideas](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/ideas) to discuss potential features or uncertain runtime gaps. Reserve GitHub Issues for reproducible bugs and concrete changes to Waltz, including documentation improvements. If a discussion reveals a runtime gap, link it from a focused feature request.
 
 ## Contribution workflow
 
-- Search [existing issues](https://github.com/HatsuneMiku3939/hermes-waltz/issues) and [pull requests](https://github.com/HatsuneMiku3939/hermes-waltz/pulls) before starting.
+- Search [existing discussions](https://github.com/HatsuneMiku3939/hermes-waltz/discussions), [existing issues](https://github.com/HatsuneMiku3939/hermes-waltz/issues) and [pull requests](https://github.com/HatsuneMiku3939/hermes-waltz/pulls) before starting.
 - Small bug fixes, tests, and documentation improvements can go directly to a focused PR.
 - Discuss new sources, new capabilities, changes to approval or trust boundaries, and substantial refactors in an issue before investing in implementation. Agreement on a design does not guarantee merge; implementation and verification still matter.
 - Keep each PR focused, explain the trade-offs, and link the relevant issue if one exists. Open a draft PR if early feedback would help.
@@ -77,6 +79,6 @@ For large refactors, multi-step features, or multi-stage verification, follow [.
 
 ## Reporting security concerns
 
-Do not post vulnerabilities with exploitable details, credentials, personal records, or raw runtime databases in public issues or PRs. If GitHub private vulnerability reporting is available for this repository, use it. Otherwise, ask the maintainer for a private reporting channel without including sensitive details.
+Do not post vulnerabilities with exploitable details, credentials, personal records, or raw runtime databases in public discussions, issues, or PRs. If GitHub private vulnerability reporting is available for this repository, use it. Otherwise, ask the maintainer for a private reporting channel without including sensitive details.
 
 Thank you for helping Waltz stay quiet, dependable, and easy to extend.

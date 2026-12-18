@@ -1,0 +1,57 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your Waltz setup with the community! Working examples, experiments, and untested recipes are all welcome. Be clear about what you actually verified, and use synthetic or sanitized example data. Do not share credentials, personal records, or raw runtime databases.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What are you trying to automate, and when is it useful?
+    validations:
+      required: true
+  - type: textarea
+    id: input-outcome
+    attributes:
+      label: Example input and expected outcome
+      description: Show a synthetic input, the trigger or schedule, and what Waltz or Hermes should do. If the recipe is brief-only or on-demand, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Tools, connectors, and permissions
+      description: List required Hermes tools or skills, Inbox sources, action tools, permissions, and relevant versions. Distinguish read-only monitoring from write actions and approvals.
+    validations:
+      required: false
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Configuration or skill instructions
+      description: Share reproducible route settings, triage rules, Auto-Actions, brief instructions, or skill text. Redact credentials and personal information.
+    validations:
+      required: false
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety boundaries and limitations
+      description: When should the automation stay silent, stop, avoid duplicate actions, or ask for approval? Include known limitations.
+    validations:
+      required: false
+  - type: dropdown
+    id: verification-status
+    attributes:
+      label: Verification status
+      options:
+        - Verified in daily use
+        - Tested in a controlled environment
+        - Untested recipe or experiment
+    validations:
+      required: true
+  - type: textarea
+    id: verification-details
+    attributes:
+      label: Verification details
+      description: Explain how you confirmed the result, what environment you used, or what still needs to be tested. Attach sanitized screenshots if useful.
+    validations:
+      required: false

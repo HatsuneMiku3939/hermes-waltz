@@ -6,3 +6,12 @@ contact_links:
   - name: Contribution guidelines
     url: https://github.com/HatsuneMiku3939/hermes-waltz/blob/master/CONTRIBUTING.md
     about: Decide whether a feature belongs in Waltz or can be implemented as a Hermes skill or configuration recipe.
+  - name: Recipes & Setups
+    url: https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/recipes-setups
+    about: Share automations, configuration examples, and Hermes skills that do not require a Waltz code change.
+  - name: Questions and support
+    url: https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/q-a
+    about: Ask the community for help with installation, configuration, and usage.
+  - name: Ideas and feature discussion
+    url: https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/ideas
+    about: Discuss potential features and uncertain gaps before opening a concrete feature request.

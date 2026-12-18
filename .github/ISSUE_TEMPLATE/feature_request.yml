@@ -1,11 +1,11 @@
-name: Feature request or use case
-description: Propose a runtime improvement or share a workflow that may be achievable with existing tools and skills.
+name: Feature request
+description: Propose a concrete improvement to Waltz that addresses a runtime or product capability gap.
 title: "[Enhancement]: "
 body:
   - type: markdown
     attributes:
       value: |
-        Start with the operator's problem. Read CONTRIBUTING.md and search existing issues and PRs before proposing a change. Recipes and use cases are welcome even when they do not require new code.
+        Start with the operator's problem. Read CONTRIBUTING.md and search existing issues and PRs before proposing a change. If existing features can solve your problem, share the workflow in [Recipes & Setups](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/recipes-setups) instead. If you are unsure whether Waltz needs to change, discuss your idea in [Ideas](https://github.com/HatsuneMiku3939/hermes-waltz/discussions/categories/ideas).
   - type: textarea
     id: problem
     attributes:
@@ -19,17 +19,17 @@ body:
       label: Can existing Hermes or Waltz features solve this?
       description: Consider Hermes tools, connectors, skills, brief instructions, triage rules, Auto-Actions, and Custom Connectors.
       options:
-        - Yes — this could be a recipe or configuration example
+        - Yes — existing features are sufficient
         - Partly — there is a specific missing capability
         - No — there is a runtime capability gap
-        - Not sure — help me evaluate the use case
+        - Not sure — discuss the idea in Discussions first
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
       label: Existing approaches and the remaining gap
-      description: Describe what you tried or considered, what works, and what is missing. It is fine to be unsure.
+      description: Describe what you tried or considered, why it is insufficient, and the remaining gap. Link a related discussion if available.
     validations:
       required: true
   - type: textarea
