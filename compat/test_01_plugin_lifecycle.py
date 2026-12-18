@@ -198,3 +198,230 @@ def test_01_plugin_load_registrations_session_bind_and_clean_unload(
     finally:
         manager.unload(None)
         session_context.reset_session_vars()
+
+
+def test_01_multi_profile_lifecycle_isolation(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """Two distinct profiles loaded via real per-home PluginManagers stay isolated through unload."""
+    from hermes_yaml import safe_dump
+
+    from waltz.hermes_adapter.db_path import pointer_file_path, resolve_active_db_path
+    from waltz.kernel.store import WaltzStore
+
+    profile_a = create_isolated_profile(
+        tmp_path / "multi-lifecycle",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+    )
+
+    # Create secondary profile B nested under A/profiles/work (Hermes multiplexed profile layout).
+    profile_b_home = profile_a.hermes_home / "profiles" / "work"
+    profile_b_workspace = tmp_path / "multi-lifecycle" / "workspace-work"
+    for d in (
+        profile_b_home,
+        profile_b_workspace,
+        profile_b_home / "sessions",
+        profile_b_home / "cron",
+        profile_b_home / "memories",
+        profile_b_home / "skills",
+        profile_b_home / "plugins",
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+    (profile_b_home / "plugins" / "hermes-waltz").symlink_to(
+        compat_config.waltz_repo,
+        target_is_directory=True,
+    )
+    cfg_b = {
+        "security": {"allow_lazy_installs": False},
+        "plugins": {
+            "isolation": "in_process",
+            "enabled": ["hermes-waltz"],
+            "disabled": [],
+            "entries": {
+                "hermes-waltz": {
+                    "enabled": True,
+                    "allow_gateway_injection": True,
+                    "config": {
+                        "tick_interval_sec": 3600.0,
+                        "hermes_bin": str(profile_a.launcher_path),
+                    },
+                }
+            },
+        },
+        "tools": {"connectors": {"enabled": False}},
+    }
+    (profile_b_home / "config.yaml").write_text(safe_dump(cfg_b, sort_keys=False), encoding="utf-8")
+
+    reset_hermes_inprocess_state(profile_a.hermes_home, profile_a.home_dir)
+
+    import agent.secret_scope as secret_scope
+    import gateway.session_context as session_context
+    import hermes_cli.plugins as plugins_mod
+    import hermes_constants
+    from tools.registry import registry
+
+    reset_managers = getattr(plugins_mod, "_reset_plugin_managers_for_tests", None)
+    if callable(reset_managers):
+        reset_managers()
+
+    manager_a = None
+    manager_b = None
+    try:
+        # 1. Load hermes-waltz on launch profile A through the real per-home PluginManager.
+        plugins_mod.discover_plugins(force=True)
+        manager_a = plugins_mod.get_plugin_manager()
+        assert "hermes-waltz" in manager_a._plugins
+
+        bind_entry_a = registry.get_entry("waltz_bind", scope=manager_a.scope_key)
+        assert bind_entry_a is not None
+        runtime_a = getattr(bind_entry_a.handler, "__self__", None)
+        assert runtime_a is not None
+        thread_a = runtime_a._scheduler_thread
+        assert thread_a is not None and thread_a.is_alive()
+
+        # 2. Load hermes-waltz on secondary profile B under task-local multiplex + home override.
+        home_tok = hermes_constants.set_hermes_home_override(str(profile_b_home))
+        mux_tok = secret_scope.set_multiplex_context(True)
+        try:
+            plugins_mod.discover_plugins(force=True)
+            manager_b = plugins_mod.get_plugin_manager()
+            assert manager_b is not manager_a
+            assert "hermes-waltz" in manager_b._plugins
+
+            bind_entry_b = registry.get_entry("waltz_bind", scope=manager_b.scope_key)
+            assert bind_entry_b is not None
+            runtime_b = getattr(bind_entry_b.handler, "__self__", None)
+            assert runtime_b is not None
+            assert runtime_b is not runtime_a
+            thread_b = runtime_b._scheduler_thread
+            assert thread_b is not None and thread_b.is_alive()
+            assert thread_b is not thread_a
+        finally:
+            secret_scope.reset_multiplex_context(mux_tok)
+            hermes_constants.reset_hermes_home_override(home_tok)
+
+        # 3. Verify independent waltz.db files and pointer files strictly under each owner.
+        db_a = runtime_a.db_path.resolve()
+        db_b = runtime_b.db_path.resolve()
+        assert db_a != db_b
+        assert db_a.is_relative_to((profile_a.hermes_home / "plugin-data").resolve())
+        assert db_b.is_relative_to((profile_b_home / "plugin-data").resolve())
+        assert pointer_file_path(profile_a.hermes_home).is_file()
+        assert pointer_file_path(profile_b_home).is_file()
+        assert resolve_active_db_path(hermes_home=profile_a.hermes_home) == db_a
+        assert resolve_active_db_path(hermes_home=profile_b_home) == db_b
+
+        # 4. Bind identical route_id="shared" on both profiles via real tool registry dispatch.
+        tok_a = session_context.set_session_vars(
+            platform="discord",
+            chat_id="multi-a",
+            chat_type="dm",
+            user_id="multi-a",
+            session_key="discord:dm:compat-profile-a",
+            cwd=str(profile_a.workspace_dir),
+        )
+        try:
+            bind_a_raw = registry.dispatch(
+                "waltz_bind",
+                {"route_id": "shared", "seed": False},
+                scope=manager_a.scope_key,
+            )
+        finally:
+            session_context.clear_session_vars(tok_a)
+        bind_a_resp = json.loads(bind_a_raw) if isinstance(bind_a_raw, str) else bind_a_raw
+        assert bind_a_resp["ok"] is True
+        assert bind_a_resp["session_key"] == "discord:dm:compat-profile-a"
+
+        home_tok = hermes_constants.set_hermes_home_override(str(profile_b_home))
+        mux_tok = secret_scope.set_multiplex_context(True)
+        tok_b = session_context.set_session_vars(
+            platform="discord",
+            chat_id="multi-b",
+            chat_type="dm",
+            user_id="multi-b",
+            session_key="discord:dm:compat-profile-b",
+            cwd=str(profile_b_workspace),
+        )
+        try:
+            bind_b_raw = registry.dispatch(
+                "waltz_bind",
+                {"route_id": "shared", "seed": False},
+                scope=manager_b.scope_key,
+            )
+            followup_b_raw = registry.dispatch(
+                "waltz_followup",
+                {"route_id": "shared", "title": "Work profile reminder", "delay": "30m"},
+                scope=manager_b.scope_key,
+            )
+        finally:
+            session_context.clear_session_vars(tok_b)
+            secret_scope.reset_multiplex_context(mux_tok)
+            hermes_constants.reset_hermes_home_override(home_tok)
+        bind_b_resp = json.loads(bind_b_raw) if isinstance(bind_b_raw, str) else bind_b_raw
+        followup_b_resp = (
+            json.loads(followup_b_raw) if isinstance(followup_b_raw, str) else followup_b_raw
+        )
+        assert bind_b_resp["ok"] is True
+        assert bind_b_resp["session_key"] == "discord:dm:compat-profile-b"
+        assert followup_b_resp["ok"] is True
+
+        # Verify SQLite isolation directly on disk.
+        with WaltzStore(db_a) as store_a, WaltzStore(db_b) as store_b:
+            route_a = store_a.get_route("shared")
+            route_b = store_b.get_route("shared")
+            assert route_a is not None and route_a.session_key == "discord:dm:compat-profile-a"
+            assert route_b is not None and route_b.session_key == "discord:dm:compat-profile-b"
+            assert store_a.list_timers("shared", status="pending") == []
+            assert len(store_b.list_timers("shared", status="pending")) == 1
+
+        # 5. Unload profile A; verify A stops cleanly while profile B stays intact and callable.
+        unloaded_a = manager_a.unload(manager_a._plugins["hermes-waltz"])
+        assert unloaded_a is True
+        assert runtime_a._stopped is True
+        assert not thread_a.is_alive()
+        for tool_name in EXPECTED_TOOLS:
+            assert registry.get_entry(tool_name, scope=manager_a.scope_key) is None
+
+        assert runtime_b._stopped is False
+        assert thread_b.is_alive()
+        for tool_name in EXPECTED_TOOLS:
+            assert registry.get_entry(tool_name, scope=manager_b.scope_key) is not None
+
+        home_tok = hermes_constants.set_hermes_home_override(str(profile_b_home))
+        mux_tok = secret_scope.set_multiplex_context(True)
+        try:
+            status_b_raw = registry.dispatch(
+                "waltz_status",
+                {"route_id": "shared"},
+                scope=manager_b.scope_key,
+            )
+        finally:
+            secret_scope.reset_multiplex_context(mux_tok)
+            hermes_constants.reset_hermes_home_override(home_tok)
+        status_b = json.loads(status_b_raw) if isinstance(status_b_raw, str) else status_b_raw
+        assert status_b["ok"] is True
+        assert status_b["route"]["session_key"] == "discord:dm:compat-profile-b"
+        assert len(status_b["active_timers"]) == 1
+
+        evidence_recorder.record(
+            "test_01_multi_profile_lifecycle",
+            {
+                "db_a": str(db_a),
+                "db_b": str(db_b),
+                "distinct_managers": True,
+                "distinct_schedulers": True,
+                "unload_a_preserved_b": True,
+            },
+        )
+    finally:
+        if manager_b is not None:
+            manager_b.unload(None)
+        if manager_a is not None:
+            manager_a.unload(None)
+        if callable(reset_managers):
+            reset_managers()
+        session_context.reset_session_vars()
