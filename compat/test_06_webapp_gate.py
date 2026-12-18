@@ -243,15 +243,15 @@ def test_06_webapp_fastapi_mounted_api_crud_and_run_detail(
 
         # Disable hermes-waltz in isolated config.yaml via plugins.disabled -> upstream runtime
         # gate (_plugin_api_runtime_gate / _plugin_consent_withheld) must refuse subsequent calls.
-        import hermes_yaml as yaml
+        from hermes_yaml import safe_dump, safe_load
 
-        cfg = yaml.safe_load(profile.config_path.read_text(encoding="utf-8")) or {}
+        cfg = safe_load(profile.config_path.read_text(encoding="utf-8")) or {}
         plugins_cfg = cfg.setdefault("plugins", {})
         disabled_list = list(plugins_cfg.get("disabled") or [])
         if "hermes-waltz" not in disabled_list:
             disabled_list.append("hermes-waltz")
         plugins_cfg["disabled"] = disabled_list
-        profile.config_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+        profile.config_path.write_text(safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
         refused_resp = client.get("/api/plugins/hermes-waltz/overview")
         assert refused_resp.status_code in (403, 404), (
