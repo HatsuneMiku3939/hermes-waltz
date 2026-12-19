@@ -155,9 +155,9 @@ def resolve_plugin_storage_dir(hermes_home: Path | str | None = None) -> Path | 
     plugin_data = base_home / "plugin-data"
 
     try:
-        if (
-            plugin_data.exists() or plugin_data.is_symlink()
-        ) and plugin_data.resolve() != canonical_root:
+        if (plugin_data.exists() or plugin_data.is_symlink()) and plugin_data.resolve(
+            strict=True
+        ) != canonical_root:
             logger.warning(
                 "Ignoring symlinked plugin-data directory outside profile root: %s",
                 plugin_data,
@@ -165,7 +165,7 @@ def resolve_plugin_storage_dir(hermes_home: Path | str | None = None) -> Path | 
             return None
         candidate_dir = plugin_data / PLUGIN_STORAGE_NAME
         if candidate_dir.exists() or candidate_dir.is_symlink():
-            resolved_candidate_dir = candidate_dir.resolve()
+            resolved_candidate_dir = candidate_dir.resolve(strict=True)
             if (
                 not resolved_candidate_dir.is_relative_to(canonical_root)
                 or resolved_candidate_dir == canonical_root
@@ -219,7 +219,9 @@ def resolve_active_db_path(hermes_home: Path | str | None = None) -> Path | None
     canonical_root = canonical_plugin_data_dir(hermes_home)
     candidate = storage_dir / DB_FILENAME
     try:
-        resolved_candidate = candidate.resolve()
+        if not (candidate.exists() or candidate.is_symlink()):
+            return None
+        resolved_candidate = candidate.resolve(strict=True)
         if (
             not resolved_candidate.is_relative_to(canonical_root)
             or resolved_candidate == canonical_root
