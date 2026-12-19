@@ -1,0 +1,199 @@
+export function errorMessage(err, fallback) {
+  if (!err) {
+    return fallback
+  }
+  if (typeof err === 'string') {
+    return err
+  }
+  if (typeof err.message === 'string' && err.message.trim()) {
+    return err.message
+  }
+  if (typeof err.detail === 'string' && err.detail.trim()) {
+    return err.detail
+  }
+  return fallback
+}
+
+export function normalizeSourceName(entry) {
+  if (typeof entry === 'string') {
+    return entry.trim().toLowerCase()
+  }
+  if (entry && typeof entry === 'object' && typeof entry.type === 'string') {
+    return entry.type.trim().toLowerCase()
+  }
+  return ''
+}
+
+export function normalizeSourceList(entries) {
+  const seen = new Set()
+  const out = []
+  for (const entry of entries || []) {
+    const name = normalizeSourceName(entry)
+    if (name && !seen.has(name)) {
+      seen.add(name)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+export function formatTimestamp(isoString) {
+  if (!isoString) {
+    return '—'
+  }
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) {
+    return String(isoString)
+  }
+  return parsed.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+export function formatPollInterval(rawValue) {
+  const sec = Number(rawValue)
+  if (!Number.isFinite(sec) || sec < 0 || String(rawValue ?? '').trim() === '') {
+    return 'custom'
+  }
+  if (sec === 0) {
+    return '0s'
+  }
+  if (sec % 3600 === 0) {
+    return `${sec / 3600}h`
+  }
+  if (sec % 60 === 0) {
+    return `${sec / 60}m`
+  }
+  return `${sec}s`
+}
+
+export function formatTimeUntil(isoString) {
+  if (!isoString) {
+    return null
+  }
+  const dueMs = new Date(isoString).getTime()
+  if (!Number.isFinite(dueMs)) {
+    return null
+  }
+  const diffSec = Math.round((dueMs - Date.now()) / 1000)
+  if (diffSec <= 0) {
+    return null
+  }
+  if (diffSec < 60) {
+    return '<1m'
+  }
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) {
+    return `${mins}m`
+  }
+  const hours = Math.floor(mins / 60)
+  const remMins = mins % 60
+  if (hours < 24) {
+    return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`
+  }
+  const days = Math.floor(hours / 24)
+  const remHours = hours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
+
+export function formatSourceError(errItem) {
+  if (typeof errItem === 'string') {
+    return errItem
+  }
+  if (errItem && typeof errItem === 'object') {
+    const src = errItem.source ? String(errItem.source) : 'source'
+    const msg = errItem.error ? String(errItem.error) : JSON.stringify(errItem)
+    return `${src}: ${msg}`
+  }
+  return String(errItem)
+}
+
+export function decisionVariant(decision) {
+  const value = String(decision || '').toUpperCase()
+  if (value === 'DELIVERED' || value === 'NOTIFIED') {
+    return 'default'
+  }
+  if (
+    value === 'DELIVERY_FAILED' ||
+    value === 'TRIAGE_ERROR' ||
+    value === 'ERROR' ||
+    value === 'FAILED'
+  ) {
+    return 'destructive'
+  }
+  return 'secondary'
+}
+
+export function itemStatusVariant(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'changed' || value === 'remind_due') {
+    return 'default'
+  }
+  if (value === 'historical_absorbed') {
+    return 'outline'
+  }
+  return 'secondary'
+}
+
+export function readSourceConfig(settings, name) {
+  const configs = settings && typeof settings.source_configs === 'object' && settings.source_configs
+    ? settings.source_configs
+    : {}
+  const cfg = configs[name]
+  return cfg && typeof cfg === 'object' ? cfg : {}
+}
+
+export function formatJsonObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return '{}'
+  }
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return '{}'
+  }
+}
+
+export function parseJsonObject(rawText, fieldLabel) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : ''
+  if (!trimmed) {
+    return { ok: true, value: {} }
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        error: `${fieldLabel} must be a JSON object (for example {}).`,
+      }
+    }
+    return { ok: true, value: parsed }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `${fieldLabel} has invalid JSON: ${errorMessage(err, 'syntax error')}`,
+    }
+  }
+}
+
+export function formatSummaryWindow(stats) {
+  const total = Number(stats.total_runs || 0)
+  const delivered = Number(stats.delivered || 0)
+  const silent = Number(stats.silent || 0)
+  const errors = Number(stats.errors || 0)
+  const sourceErrors = Number(stats.source_error_runs || 0)
+  const parts = [
+    `${total} ${total === 1 ? 'run' : 'runs'}`,
+    `${delivered} delivered`,
+    `${silent} silent`,
+    `${errors} ${errors === 1 ? 'error' : 'errors'}`,
+  ]
+  if (sourceErrors > 0) {
+    parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
+  }
+  return parts.join(' · ')
+}

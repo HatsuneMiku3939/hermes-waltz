@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  decisionVariant,
+  errorMessage,
+  formatJsonObject,
+  formatPollInterval,
+  formatSourceError,
+  formatSummaryWindow,
+  formatTimeUntil,
+  formatTimestamp,
+  itemStatusVariant,
+  normalizeSourceList,
+  normalizeSourceName,
+  parseJsonObject,
+  readSourceConfig,
+} from '../src/formatters.mjs'
+
+test('normalizeSourceName and normalizeSourceList handle strings and objects', () => {
+  assert.equal(normalizeSourceName('  Gmail '), 'gmail')
+  assert.equal(normalizeSourceName({ type: 'GoogleCalendar' }), 'googlecalendar')
+  assert.equal(normalizeSourceName({ name: 'phone_calls' }), '')
+  assert.equal(normalizeSourceName(null), '')
+
+  assert.deepEqual(normalizeSourceList(['Gmail', 'gmail', { type: 'googlecalendar' }, '']), [
+    'gmail',
+    'googlecalendar',
+  ])
+})
+
+test('formatPollInterval formats seconds, minutes, hours, and invalid inputs', () => {
+  assert.equal(formatPollInterval(45), '45s')
+  assert.equal(formatPollInterval(600), '10m')
+  assert.equal(formatPollInterval(3600), '1h')
+  assert.equal(formatPollInterval(5400), '90m')
+  assert.equal(formatPollInterval(0), '0s')
+  assert.equal(formatPollInterval(''), 'custom')
+})
+
+test('formatJsonObject and parseJsonObject validate JSON objects strictly', () => {
+  assert.equal(formatJsonObject({ b: 2, a: 1 }), '{\n  "b": 2,\n  "a": 1\n}')
+  assert.equal(formatJsonObject(null), '{}')
+
+  assert.deepEqual(parseJsonObject('', 'extra_params'), { ok: true, value: {} })
+  assert.deepEqual(parseJsonObject('{"k": 1}', 'extra_params'), { ok: true, value: { k: 1 } })
+  const arrRes = parseJsonObject('[1, 2]', 'extra_params')
+  assert.equal(arrRes.ok, false)
+  assert.match(arrRes.error, /JSON object/)
+  const badRes = parseJsonObject('{bad', 'extra_params')
+  assert.equal(badRes.ok, false)
+  assert.match(badRes.error, /invalid JSON/)
+})
+
+test('badge variants and helper formatters return expected shapes', () => {
+  assert.equal(decisionVariant('DELIVERED'), 'default')
+  assert.equal(decisionVariant('TRIAGE_ERROR'), 'destructive')
+  assert.equal(decisionVariant('SILENT'), 'secondary')
+
+  assert.equal(itemStatusVariant('changed'), 'default')
+  assert.equal(itemStatusVariant('historical_absorbed'), 'outline')
+  assert.equal(itemStatusVariant('unchanged'), 'secondary')
+
+  assert.equal(errorMessage(new Error('boom'), 'fallback'), 'boom')
+  assert.equal(errorMessage({}, 'fallback'), 'fallback')
+  assert.equal(formatSourceError({ source: 'gmail', error: 'timeout' }), 'gmail: timeout')
+  assert.deepEqual(readSourceConfig({ source_configs: { gmail: { max_results: 10 } } }, 'gmail'), {
+    max_results: 10,
+  })
+  assert.equal(
+    formatSummaryWindow({
+      total_runs: 3,
+      delivered: 1,
+      silent: 2,
+      errors: 0,
+      source_error_runs: 1,
+    }),
+    '3 runs · 1 delivered · 2 silent · 0 errors · 1 source err',
+  )
+})
+
+test('formatTimestamp and formatTimeUntil handle missing, past, and future timestamps', () => {
+  assert.equal(formatTimestamp(''), '—')
+  assert.equal(formatTimestamp('not-a-date'), 'not-a-date')
+  assert.ok(formatTimestamp('2026-12-19T12:00:00Z').length > 0)
+
+  assert.equal(formatTimeUntil(''), null)
+  assert.equal(formatTimeUntil('not-a-date'), null)
+  assert.equal(formatTimeUntil(new Date(Date.now() - 60_000).toISOString()), null)
+  assert.equal(formatTimeUntil(new Date(Date.now() + 20_000).toISOString()), '<1m')
+  assert.match(formatTimeUntil(new Date(Date.now() + 3_700_000).toISOString()), /^1h/)
+})

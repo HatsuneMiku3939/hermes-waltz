@@ -1,6 +1,10 @@
 /**
  * Hermes Waltz - Native Hermes Gateway Webapp / Desktop sidebar plugin.
  *
+ * GENERATED FILE - DO NOT EDIT DIRECTLY.
+ * Edit modular sources under desktop/src/ and rebuild via:
+ *   node scripts/build_desktop_plugin.mjs
+ *
  * Uncompiled single-file ESM loaded directly by Hermes Desktop / Webapp.
  * Uses only the three allowed module specifiers, jsx()/jsxs() calls (no JSX
  * syntax), and Hermes CSS theme variables (zero hex or rgb literals).
@@ -20,6 +24,8 @@ import {
 } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
+
+// --- constants.mjs ---
 
 const ROUTE = '/hermes-waltz'
 const STYLE_ID = 'hermes-waltz-styles'
@@ -41,6 +47,14 @@ const DEFAULT_BRIEF_INSTRUCTIONS =
   "Summarize today's schedule in chronological order, highlight urgent unread emails and active follow-up timers, and keep the briefing concise."
 const DEFAULT_TRIAGE_INSTRUCTIONS =
   'Interrupt only for time-sensitive or context-switching items (imminent schedule changes, urgent requests, important reservations/deliveries). Stay silent for newsletters, promotions, and routine FYIs.'
+
+const EMPTY_MODEL_OPTIONS = {
+  defaultProvider: '',
+  defaultModel: '',
+  registeredProviders: [],
+}
+
+// --- styles.mjs ---
 
 const CSS = `
 .hw-page {
@@ -901,6 +915,8 @@ function installStyles() {
   return () => node.remove()
 }
 
+// --- formatters.mjs ---
+
 function errorMessage(err, fallback) {
   if (!err) {
     return fallback
@@ -1003,68 +1019,6 @@ function formatTimeUntil(isoString) {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
 }
 
-function CollapsibleSection({
-  title,
-  summary,
-  summaryTone = 'muted',
-  open,
-  onToggle,
-  nested = false,
-  children,
-}) {
-  const containerClass = nested ? 'hw-collapsible hw-collapsible-nested' : 'hw-collapsible'
-  const summaryClass =
-    summaryTone === 'warn'
-      ? 'hw-collapsible-summary hw-collapsible-summary-warn'
-      : 'hw-collapsible-summary'
-
-  return jsxs('section', {
-    className: containerClass,
-    children: [
-      jsxs('button', {
-        type: 'button',
-        className: 'hw-collapsible-trigger',
-        'aria-expanded': Boolean(open),
-        onClick: onToggle,
-        children: [
-          jsxs('span', {
-            className: 'hw-collapsible-left',
-            children: [
-              jsx('span', {
-                className: 'hw-collapsible-chevron',
-                'aria-hidden': 'true',
-                children: open ? '▾' : '▸',
-              }),
-              jsx('span', {
-                className: 'hw-collapsible-title',
-                children: title,
-              }),
-            ],
-          }),
-          summary
-            ? jsx('span', {
-                className: summaryClass,
-                title: String(summary),
-                children: summary,
-              })
-            : null,
-        ],
-      }),
-      open
-        ? Array.isArray(children)
-          ? jsxs('div', {
-              className: 'hw-collapsible-body',
-              children,
-            })
-          : jsx('div', {
-              className: 'hw-collapsible-body',
-              children,
-            })
-        : null,
-    ],
-  })
-}
-
 function formatSourceError(errItem) {
   if (typeof errItem === 'string') {
     return errItem
@@ -1144,6 +1098,26 @@ function parseJsonObject(rawText, fieldLabel) {
     }
   }
 }
+
+function formatSummaryWindow(stats) {
+  const total = Number(stats.total_runs || 0)
+  const delivered = Number(stats.delivered || 0)
+  const silent = Number(stats.silent || 0)
+  const errors = Number(stats.errors || 0)
+  const sourceErrors = Number(stats.source_error_runs || 0)
+  const parts = [
+    `${total} ${total === 1 ? 'run' : 'runs'}`,
+    `${delivered} delivered`,
+    `${silent} silent`,
+    `${errors} ${errors === 1 ? 'error' : 'errors'}`,
+  ]
+  if (sourceErrors > 0) {
+    parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
+  }
+  return parts.join(' · ')
+}
+
+// --- drafts.mjs ---
 
 function emptyNewConnectorDraft() {
   return {
@@ -1305,12 +1279,6 @@ function initialDraft(route) {
   }
 }
 
-const EMPTY_MODEL_OPTIONS = {
-  defaultProvider: '',
-  defaultModel: '',
-  registeredProviders: [],
-}
-
 function normalizeModelOptions(raw) {
   if (!raw || typeof raw !== 'object') {
     return EMPTY_MODEL_OPTIONS
@@ -1370,6 +1338,72 @@ function normalizeModelOptions(raw) {
     registeredProviders,
   }
 }
+
+// --- components/CollapsibleSection.mjs ---
+
+function CollapsibleSection({
+  title,
+  summary,
+  summaryTone = 'muted',
+  open,
+  onToggle,
+  nested = false,
+  children,
+}) {
+  const containerClass = nested ? 'hw-collapsible hw-collapsible-nested' : 'hw-collapsible'
+  const summaryClass =
+    summaryTone === 'warn'
+      ? 'hw-collapsible-summary hw-collapsible-summary-warn'
+      : 'hw-collapsible-summary'
+
+  return jsxs('section', {
+    className: containerClass,
+    children: [
+      jsxs('button', {
+        type: 'button',
+        className: 'hw-collapsible-trigger',
+        'aria-expanded': Boolean(open),
+        onClick: onToggle,
+        children: [
+          jsxs('span', {
+            className: 'hw-collapsible-left',
+            children: [
+              jsx('span', {
+                className: 'hw-collapsible-chevron',
+                'aria-hidden': 'true',
+                children: open ? '▾' : '▸',
+              }),
+              jsx('span', {
+                className: 'hw-collapsible-title',
+                children: title,
+              }),
+            ],
+          }),
+          summary
+            ? jsx('span', {
+                className: summaryClass,
+                title: String(summary),
+                children: summary,
+              })
+            : null,
+        ],
+      }),
+      open
+        ? Array.isArray(children)
+          ? jsxs('div', {
+              className: 'hw-collapsible-body',
+              children,
+            })
+          : jsx('div', {
+              className: 'hw-collapsible-body',
+              children,
+            })
+        : null,
+    ],
+  })
+}
+
+// --- components/OperatorDocsPanel.mjs ---
 
 function OperatorDocsPanel({ ctx, onClose }) {
   const [loading, setLoading] = useState(true)
@@ -1433,6 +1467,8 @@ function OperatorDocsPanel({ ctx, onClose }) {
     ],
   })
 }
+
+// --- components/RunInspectorPanel.mjs ---
 
 function RunInspectorPanel({ detail, loading, error, onRetry }) {
   const [showPayload, setShowPayload] = useState(false)
@@ -1881,23 +1917,7 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
   })
 }
 
-function formatSummaryWindow(stats) {
-  const total = Number(stats.total_runs || 0)
-  const delivered = Number(stats.delivered || 0)
-  const silent = Number(stats.silent || 0)
-  const errors = Number(stats.errors || 0)
-  const sourceErrors = Number(stats.source_error_runs || 0)
-  const parts = [
-    `${total} ${total === 1 ? 'run' : 'runs'}`,
-    `${delivered} delivered`,
-    `${silent} silent`,
-    `${errors} ${errors === 1 ? 'error' : 'errors'}`,
-  ]
-  if (sourceErrors > 0) {
-    parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
-  }
-  return parts.join(' · ')
-}
+// --- components/RouteCard.mjs ---
 
 function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refreshNonce }) {
   const route = entry.route || {}
@@ -4989,6 +5009,8 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   })
 }
 
+// --- components/WaltzPage.mjs ---
+
 function WaltzPage({ ctx }) {
   const [overview, setOverview] = useState(null)
   const [modelOptions, setModelOptions] = useState(EMPTY_MODEL_OPTIONS)
@@ -5175,6 +5197,8 @@ function WaltzPage({ ctx }) {
     }),
   })
 }
+
+// --- index.mjs ---
 
 export default {
   id: 'hermes-waltz',
