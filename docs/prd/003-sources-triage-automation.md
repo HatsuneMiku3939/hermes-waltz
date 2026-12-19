@@ -14,19 +14,25 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 
 - **`googlecalendar`**: Queries upcoming events with `single_events: true` (`singleEvents: true`) and `order_by: "startTime"` (`orderBy: "startTime"`) by default, `calendar_id: "primary"`, `lookahead_hours: 24`, `max_results: 10`, and arbitrary `extra_params` JSON overrides.
 - **`gmail`**: Queries `in:inbox is:unread` by default (`max_results: 10`) with arbitrary `extra_params` JSON overrides. Snippets are capped (`MAX_SNIPPET_LENGTH = 200`) to control token cost and prompt-injection surface; full bodies are fetched lazily by Hermes using `item_id` only when needed.
+- **`phone_reminders` / `phone_calendar`**: Read-only Apple Reminders and Apple Calendar sources backed by `hermes-mobile-app-connector` (`mobile_reminders_list`, `mobile_calendar_events`) using a first-class built-in allowlist on the shared read-only tool layer.
 
-### Custom Connectors
+### Custom Sources (Hosted Connectors, Plain MCP & Plugin Tools)
 
-- Operators may attach arbitrary read-only Hermes connector tools (`connectors__<app>__<ACTION>`) per route via `custom_sources` without editing Python or redeploying.
-- Each Custom Connector defines a unique `name`, `tool`, JSON `params`, and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`).
+- Operators may attach read-only sources per route via `custom_sources` without editing Python or redeploying. Each entry specifies an optional `kind` (defaulting to `"connector"` for backward compatibility), a unique `name`, JSON `params`, and field mappings (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`, `thread_field`, `participants_field`, `due_field`):
+  - **`kind: "connector"` (default)**: Hosted Hermes connector tools (`connectors__<app>__<ACTION>`).
+  - **`kind: "mcp"`**: Plain Hermes-configured MCP server tools (`server` + `tool`, e.g., `github` / `list_notifications`). Requires Hermes's per-profile `plugins.entries.<plugin_id>.mcp_allowlist` and deterministic read-only tool validation.
+  - **`kind: "plugin"`**: Other Hermes plugin-registered tools (`tool`). Subject to deterministic read-only tool validation and reserved-prefix/core-tool blocks.
 
 ### Deterministic Safety & Deduplication Guards
 
-1. **Strict Read-Only Polling**: Both built-in source adapters and Custom Connectors enforce a read-only tool-verb allowlist (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`) at **configuration save time** and **poll dispatch time**. Any write/delete/send verb is rejected before execution.
+1. **Strict Read-Only Polling & Policy Enforcement**:
+   - Hosted connectors, plain MCP tools, and plugin tools enforce a deterministic read-only policy at **configuration save time** and immediately **before every dispatch**: required read-only verb tokens (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), write/execution verb denial across camelCase and delimiter boundaries, high-risk core tool blocking, and reserved prefix blocks (`waltz_*`, `connectors__*`, and `mcp_*` on `kind: "plugin"`). Server-supplied `readOnlyHint` metadata is never treated as authorization (see [Design 004](../design/004-readonly-tool-polling.md)).
+   - Plain MCP tools also pass Hermes's `plugins.entries.<plugin_id>.mcp_allowlist` on every call so removing a server from `mcp_allowlist` or removing a route's `custom_sources` entry revokes polling on the next tick without a gateway restart.
+   - All tool calls run inside the owning profile's `bind_profile_scope` without mutating `os.environ`. Errors are redacted before entering `source_errors`, logs, or briefings, and tool outputs are treated as bounded untrusted external data.
 2. **Baseline Seeding**: On initial `waltz_bind(seed=True)`, all currently visible items are recorded in `inbox_events` silently without triggering notifications.
 3. **Sliding-Window Historical Absorption**: Unseen items whose `metadata["timestamp"] < route.seeded_at` are silently absorbed (`historical_absorbed`) so deleting or archiving newer items never causes older items to surface as false-new alerts.
 4. **Source Error Isolation**: A failing or disconnected source records a structured entry in `source_errors` without blocking sibling sources in the same poll cycle.
-5. **First-Class Vanished Item Tracking & Bounded Refetch**: Query-scoped first-class sources support per-source `track_vanished` (default `true` for `googlecalendar` and future task/to-do sources, `false` for `gmail`; not supported on Custom Connectors). On healthy, non-truncated polls, items observed in the immediately preceding poll (`in_latest_poll = 1`) that drop out of the current poll are resolved once via a bounded batch read-only refetch (`max_refetch_per_poll`, default `10`), mapping `404`/`410` to `status: "deleted"` and falling back to synthetic `status: "vanished"` on cap overflow or transient `429`/`5xx` errors (see [Design 002](../design/002-vanished-item-refetch.md)).
+5. **First-Class Vanished Item Tracking & Bounded Refetch**: Query-scoped first-class sources support per-source `track_vanished` (default `true` for `googlecalendar` and future task/to-do sources, `false` for `gmail`; not supported on Custom Sources). On healthy, non-truncated polls, items observed in the immediately preceding poll (`in_latest_poll = 1`) that drop out of the current poll are resolved once via a bounded batch read-only refetch (`max_refetch_per_poll`, default `10`), mapping `404`/`410` to `status: "deleted"` and falling back to synthetic `status: "vanished"` on cap overflow or transient `429`/`5xx` errors (see [Design 002](../design/002-vanished-item-refetch.md)).
 
 ---
 
