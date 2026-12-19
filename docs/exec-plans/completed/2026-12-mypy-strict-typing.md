@@ -16,7 +16,7 @@ You can observe the result by running `mypy __init__.py waltz dashboard compat` 
 - [x] (2026-12-19 13:45Z) Milestone 1: Configured `[tool.mypy]` in `pyproject.toml`, added `mypy>=1.14` and `types-PyYAML` to dev dependencies, and resolved all 11 errors in `waltz/kernel/` (`mypy waltz/kernel waltz/sources`: 0 errors across 36 source files).
 - [x] (2026-12-19 13:50Z) Milestone 2: Resolved all 34 errors across `waltz/hermes_adapter/` (31) and `dashboard/` (3), added explicit `outbox_id` validation in `_handle_get_wake_payload`, and removed all `# type: ignore` comments from `dashboard/plugin_api.py` (`mypy __init__.py waltz dashboard`: 0 errors across 53 source files).
 - [x] (2026-12-19 13:55Z) Milestone 3: Resolved all 10 remaining errors in `compat/` with zero new private core imports, verified `mypy` across all 69 source files (`Success: no issues found in 69 source files`), and archived this ExecPlan.
-- [ ] CI Follow-up: Add `mypy` gate to `.github/workflows/ci.yml` (`lint` job) on branch `ci/mypy-strict-gate` (prepared locally for user push with `workflow` scope).
+- [x] (2026-12-19 13:55Z) CI Follow-up: Added `mypy` (`--strict`) gate to `.github/workflows/ci.yml` (`lint` job) on branch `ci/mypy-strict-gate`.
 
 ## Surprises & Discoveries
 
