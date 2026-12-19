@@ -901,8 +901,10 @@ class TestSourceRegistry(unittest.TestCase):
                 "connector",
                 "gmail",
                 "googlecalendar",
+                "mcp",
                 "phone_calendar",
                 "phone_reminders",
+                "plugin",
             ),
         )
         self.assertEqual(registry.build_many([]), [])

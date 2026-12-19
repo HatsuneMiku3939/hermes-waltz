@@ -29,6 +29,11 @@ from waltz.kernel.models import (
 )
 from waltz.sources.connector_port import enforce_generic_readonly
 from waltz.sources.device_port import PHONE_LOOKAHEAD_HOURS_MAX
+from waltz.sources.mcp_port import validate_mcp_tool_policy
+from waltz.sources.plugin_port import validate_plugin_tool_policy
+
+_CUSTOM_ONLY_SOURCE_TYPES: frozenset[str] = frozenset({"connector", "mcp", "plugin"})
+_VALID_CUSTOM_SOURCE_KINDS: tuple[str, ...] = ("connector", "mcp", "plugin")
 
 _HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
 _MAX_RESULTS_MIN = 1
@@ -41,7 +46,7 @@ def validate_sources(raw_sources: Any, available_types: tuple[str, ...]) -> tupl
     """Validate and deduplicate a list of built-in/registered source names."""
     if not isinstance(raw_sources, list):
         raise ValueError("'sources' must be a list of source type names.")
-    allowed_types = tuple(t for t in available_types if t != "connector")
+    allowed_types = tuple(t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES)
     allowed = set(allowed_types)
     normalized: list[str] = []
     seen: set[str] = set()
@@ -367,7 +372,7 @@ def validate_source_configs(
     """Validate per-source configuration dicts including extra_params and calendar defaults."""
     if not isinstance(raw_configs, dict):
         raise ValueError("'source_configs' must be a JSON object.")
-    allowed_types = tuple(t for t in available_types if t != "connector")
+    allowed_types = tuple(t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES)
     allowed = set(allowed_types)
     validated: dict[str, dict[str, Any]] = {}
 
@@ -576,11 +581,38 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
             raise ValueError(f"Duplicate custom source name: {name!r}.")
         seen_names.add(name_key)
 
+        raw_kind = entry.get("kind")
+        if raw_kind is None or (isinstance(raw_kind, str) and not raw_kind.strip()):
+            kind = "connector"
+        elif isinstance(raw_kind, str):
+            kind = raw_kind.strip().lower()
+        else:
+            raise ValueError(f"'custom_sources[{idx}].kind' must be a string.")
+        if kind not in _VALID_CUSTOM_SOURCE_KINDS:
+            allowed_kinds = ", ".join(_VALID_CUSTOM_SOURCE_KINDS)
+            raise ValueError(
+                f"Invalid 'custom_sources[{idx}].kind': {raw_kind!r}. Must be one of: {allowed_kinds}."
+            )
+
         raw_tool = entry.get("tool")
         if not isinstance(raw_tool, str) or not raw_tool.strip():
             raise ValueError(f"'custom_sources[{idx}].tool' must be a non-empty string.")
         tool = raw_tool.strip()
-        denied = enforce_generic_readonly(tool)
+
+        server = ""
+        if kind == "connector":
+            denied = enforce_generic_readonly(tool)
+        elif kind == "mcp":
+            raw_server = entry.get("server")
+            if not isinstance(raw_server, str) or not raw_server.strip():
+                raise ValueError(
+                    f"'custom_sources[{idx}].server' must be a non-empty string for kind 'mcp'."
+                )
+            server = raw_server.strip()
+            denied = validate_mcp_tool_policy(server, tool)
+        else:
+            denied = validate_plugin_tool_policy(tool)
+
         if denied is not None:
             err_msg = str(denied.get("error", {}).get("message") or f"Blocked tool: {tool}")
             raise ValueError(err_msg)
@@ -593,21 +625,23 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
         else:
             raise ValueError(f"'custom_sources[{idx}].params' must be a JSON object.")
 
-        validated.append(
-            {
-                "name": name,
-                "tool": tool,
-                "params": params,
-                "items_path": _opt_str(entry, idx, "items_path", ""),
-                "id_field": _opt_str(entry, idx, "id_field", "id"),
-                "title_field": _opt_str(entry, idx, "title_field", "title"),
-                "timestamp_field": _opt_str(entry, idx, "timestamp_field", ""),
-                "snippet_field": _opt_str(entry, idx, "snippet_field", ""),
-                "thread_field": _opt_str(entry, idx, "thread_field", ""),
-                "participants_field": _opt_str(entry, idx, "participants_field", ""),
-                "due_field": _opt_str(entry, idx, "due_field", ""),
-            }
-        )
+        normalized_entry: dict[str, Any] = {
+            "name": name,
+            "kind": kind,
+            "tool": tool,
+            "params": params,
+            "items_path": _opt_str(entry, idx, "items_path", ""),
+            "id_field": _opt_str(entry, idx, "id_field", "id"),
+            "title_field": _opt_str(entry, idx, "title_field", "title"),
+            "timestamp_field": _opt_str(entry, idx, "timestamp_field", ""),
+            "snippet_field": _opt_str(entry, idx, "snippet_field", ""),
+            "thread_field": _opt_str(entry, idx, "thread_field", ""),
+            "participants_field": _opt_str(entry, idx, "participants_field", ""),
+            "due_field": _opt_str(entry, idx, "due_field", ""),
+        }
+        if kind == "mcp":
+            normalized_entry["server"] = server
+        validated.append(normalized_entry)
 
     return validated
 
@@ -670,7 +704,7 @@ def apply_route_update(
     if "source_configs" in merged_input:
         raw_sc = merged_input["source_configs"]
         if merge_source_configs:
-            allowed_types = {t for t in available_types if t != "connector"}
+            allowed_types = {t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES}
             existing_sc = {
                 k: v for k, v in existing_settings["source_configs"].items() if k in allowed_types
             }
