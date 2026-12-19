@@ -1,4 +1,4 @@
-"""Read-only Apple Reminders and Calendar Inbox sources backed by a DevicePort."""
+"""Read-only Apple Reminders and Calendar Inbox sources backed by a PluginToolPort."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ from typing import Any
 
 from waltz.kernel.models import InboxItem, compute_snapshot_hash
 from waltz.kernel.ports import Clock, SystemClock
-from waltz.sources.device_port import (
-    PHONE_CALENDAR_TOOL,
-    PHONE_LOOKAHEAD_HOURS_MAX,
-    PHONE_REMINDERS_TOOL,
-    DevicePort,
-    enforce_device_allowlist,
+from waltz.sources.plugin_port import PluginToolPort, validate_plugin_tool_policy
+
+PHONE_REMINDERS_TOOL = "mobile_reminders_list"
+PHONE_CALENDAR_TOOL = "mobile_calendar_events"
+READONLY_PHONE_TOOLS: frozenset[str] = frozenset(
+    {
+        PHONE_REMINDERS_TOOL,
+        PHONE_CALENDAR_TOOL,
+    }
 )
+PHONE_LOOKAHEAD_HOURS_MAX = 744
 
 _MAX_SNIPPET_LENGTH = 200
 
@@ -23,7 +27,17 @@ def _extract_error(payload: Any) -> str | None:
         return f"INVALID_RESPONSE: expected dict, got {type(payload).__name__}"
 
     status = str(payload.get("status") or "").strip().lower()
+    inner = payload.get("result")
+    if status == "succeeded" and isinstance(inner, dict):
+        inner_status = str(inner.get("status") or "").strip().lower()
+        if inner_status:
+            status = inner_status
+
     err = payload.get("error")
+    if err is None and isinstance(inner, dict):
+        err = inner.get("error")
+        if err is None and status != "succeeded":
+            err = inner.get("message")
     if err is not None:
         if isinstance(err, dict):
             code = str(err.get("code") or "").strip()
@@ -44,17 +58,17 @@ def _extract_error(payload: Any) -> str | None:
     return f"DEVICE_{label}: {message}" if message else f"DEVICE_{label}: phone request failed"
 
 
-def _call_device(
-    device: DevicePort,
+def _call_phone_tool(
+    plugin_port: PluginToolPort,
     tool_name: str,
     arguments: dict[str, Any],
     call_id: str,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    denied = enforce_device_allowlist(tool_name)
+    denied = validate_plugin_tool_policy(tool_name, builtin_allowlist=READONLY_PHONE_TOOLS)
     if denied is not None:
         return None, _extract_error(denied)
     try:
-        payload = device.call_readonly(tool_name, arguments, call_id)
+        payload = plugin_port.call_readonly(tool_name, arguments, call_id)
     except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
     error = _extract_error(payload)
@@ -98,11 +112,11 @@ def _extract_event_time(value: Any) -> str:
 
 
 class PhoneRemindersSource:
-    """Read-only Apple Reminders source backed by a DevicePort."""
+    """Read-only Apple Reminders source backed by a PluginToolPort."""
 
     def __init__(
         self,
-        device: DevicePort,
+        plugin_port: PluginToolPort,
         clock: Clock | None = None,
         *,
         include_undated: bool = True,
@@ -112,7 +126,7 @@ class PhoneRemindersSource:
         name: str = "phone_reminders",
     ) -> None:
         self.name = name
-        self._device = device
+        self._plugin_port = plugin_port
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._include_undated = bool(include_undated)
         self._max_results = max(1, min(100, int(max_results)))
@@ -129,8 +143,8 @@ class PhoneRemindersSource:
             "wait_seconds": self._wait_seconds,
             "notify_when_ready": False,
         }
-        payload, error = _call_device(
-            self._device,
+        payload, error = _call_phone_tool(
+            self._plugin_port,
             PHONE_REMINDERS_TOOL,
             arguments,
             f"{self.name}-reminders-{int(now_utc.timestamp())}",
@@ -199,11 +213,11 @@ class PhoneRemindersSource:
 
 
 class PhoneCalendarSource:
-    """Read-only Apple Calendar source backed by a DevicePort."""
+    """Read-only Apple Calendar source backed by a PluginToolPort."""
 
     def __init__(
         self,
-        device: DevicePort,
+        plugin_port: PluginToolPort,
         clock: Clock | None = None,
         *,
         lookahead_hours: int = 24,
@@ -212,7 +226,7 @@ class PhoneCalendarSource:
         name: str = "phone_calendar",
     ) -> None:
         self.name = name
-        self._device = device
+        self._plugin_port = plugin_port
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._lookahead_hours = max(1, min(PHONE_LOOKAHEAD_HOURS_MAX, int(lookahead_hours)))
         self._max_results = max(1, min(100, int(max_results)))
@@ -234,8 +248,8 @@ class PhoneCalendarSource:
             "wait_seconds": self._wait_seconds,
             "notify_when_ready": False,
         }
-        payload, error = _call_device(
-            self._device,
+        payload, error = _call_phone_tool(
+            self._plugin_port,
             PHONE_CALENDAR_TOOL,
             arguments,
             f"{self.name}-calendar-{int(now_utc.timestamp())}",

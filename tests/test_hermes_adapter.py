@@ -28,7 +28,7 @@ from tests.test_profile_scope import FakeHermesRuntime
 from waltz.hermes_adapter import (
     HermesConnectorAdapter,
     HermesDeliveryAdapter,
-    HermesDeviceAdapter,
+    HermesPluginToolAdapter,
     HermesTriageFilter,
     WaltzPluginRuntime,
     pointer_file_path,
@@ -39,6 +39,11 @@ from waltz.hermes_adapter import (
 from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
 from waltz.kernel.store import WaltzStore
 from waltz.sources.connector_port import ConnectorPort
+from waltz.sources.phone import (
+    READONLY_PHONE_TOOLS,
+    PhoneCalendarSource,
+    PhoneRemindersSource,
+)
 from waltz.sources.registry import SourceRegistry
 
 
@@ -437,11 +442,13 @@ class TestHermesConnectorAdapter(unittest.TestCase):
                 conn_res = HermesConnectorAdapter(owner_home=home_b).call_readonly(
                     "connectors__gmail__FETCH_EMAILS", {}, "lazy-conn"
                 )
-                dev_res = HermesDeviceAdapter(ctx=LazyDeviceCtx(), owner_home=home_b).call_readonly(
-                    "mobile_reminders_list", {}, "lazy-dev"
-                )
+                dev_res = HermesPluginToolAdapter(
+                    ctx=LazyDeviceCtx(),
+                    owner_home=home_b,
+                    builtin_allowlist=READONLY_PHONE_TOOLS,
+                ).call_readonly("mobile_reminders_list", {}, "lazy-dev")
                 self.assertEqual(conn_res["owner"], str(home_b))
-                self.assertEqual(dev_res["owner"], str(home_b))
+                self.assertEqual(dev_res["result"]["owner"], str(home_b))
                 self.assertEqual(
                     resolution_observations["connector"],
                     (home_b, "token-b", ambient_env_home),
@@ -517,9 +524,10 @@ class TestHermesConnectorAdapter(unittest.TestCase):
                                 f"call-{label}",
                             )
                         else:
-                            adapter = HermesDeviceAdapter(
+                            adapter = HermesPluginToolAdapter(
                                 owner_home=owner,
-                                dispatch_fn=_make_dispatch(label),
+                                builtin_allowlist=READONLY_PHONE_TOOLS,
+                                dispatch_tool_fn=_make_dispatch(label),
                             )
                             results[label] = adapter.call_readonly(
                                 "mobile_reminders_list",
@@ -573,70 +581,54 @@ class TestHermesConnectorAdapter(unittest.TestCase):
                 self.assertEqual(observations["B"]["post_exit_env"], ambient_env_home)
 
                 if should_fail:
-                    if adapter_kind == "connector":
-                        self.assertEqual(results["A"]["error"]["code"], "PROVIDER_ERROR")
-                        self.assertIn("boom-A", results["A"]["error"]["message"])
-                        self.assertEqual(results["B"]["error"]["code"], "PROVIDER_ERROR")
-                        self.assertIn("boom-B", results["B"]["error"]["message"])
-                    else:
-                        self.assertEqual(results["A"]["status"], "failed")
-                        self.assertIn("boom-A", results["A"]["error"])
-                        self.assertEqual(results["B"]["status"], "failed")
-                        self.assertIn("boom-B", results["B"]["error"])
-                else:
+                    self.assertEqual(results["A"]["error"]["code"], "PROVIDER_ERROR")
+                    self.assertIn("boom-A", results["A"]["error"]["message"])
+                    self.assertEqual(results["B"]["error"]["code"], "PROVIDER_ERROR")
+                    self.assertIn("boom-B", results["B"]["error"]["message"])
+                elif adapter_kind == "connector":
                     self.assertEqual(results["A"]["profile"], "A")
                     self.assertEqual(results["A"]["token"], "token-a")
                     self.assertEqual(results["B"]["profile"], "B")
                     self.assertEqual(results["B"]["token"], "token-b")
+                else:
+                    self.assertEqual(results["A"]["result"]["profile"], "A")
+                    self.assertEqual(results["A"]["result"]["token"], "token-a")
+                    self.assertEqual(results["B"]["result"]["profile"], "B")
+                    self.assertEqual(results["B"]["result"]["token"], "token-b")
 
             for adapter_kind in ("connector", "device"):
                 for should_fail in (False, True):
                     _run_overlapping_case(adapter_kind, should_fail)
 
 
-class TestHermesDeviceAdapter(unittest.TestCase):
-    def test_blocks_non_allowlisted_tools_before_dispatch(self) -> None:
+class TestHermesPhonePluginToolAdapter(unittest.TestCase):
+    def test_blocks_writes_before_dispatch_and_allows_phone_tools(self) -> None:
         dispatched: list[tuple[str, dict[str, Any], str]] = []
 
         def fake_dispatch(name: str, arguments: dict[str, Any], call_id: str) -> str:
             dispatched.append((name, arguments, call_id))
             return json.dumps({"status": "succeeded", "result": {"status": "succeeded"}})
 
-        adapter = HermesDeviceAdapter(dispatch_fn=fake_dispatch)
+        adapter = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=fake_dispatch,
+        )
         for blocked in (
             "mobile_reminder_create",
             "mobile_reminder_update",
             "mobile_reminder_complete",
             "mobile_calendar_create",
-            "mobile_alarm_list",
+            "mobile_alarm_set",
         ):
             res = adapter.call_readonly(blocked, {"title": "x"}, "call-bad")
-            self.assertEqual(res["error"]["code"], "POLICY_DENIED")
+            self.assertIn(res["error"]["code"], {"POLICY_DENIED", "WRITE_TOOL_BLOCKED"})
         self.assertEqual(dispatched, [])
 
         ok = adapter.call_readonly("mobile_reminders_list", {"status": "incomplete"}, "call-1")
         self.assertEqual(ok["status"], "succeeded")
         self.assertEqual(len(dispatched), 1)
 
-    def test_normalizes_json_string_and_nested_result_envelope(self) -> None:
-        envelope = {
-            "status": "succeeded",
-            "result": {"status": "succeeded", "reminders": [{"id": "r1", "title": "Pay rent"}]},
-        }
-        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: json.dumps(envelope))
-        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
-        self.assertEqual(res["status"], "succeeded")
-        self.assertEqual(res["reminders"][0]["id"], "r1")
-
-        calendar_envelope = {
-            "status": "succeeded",
-            "result": {"status": "succeeded", "events": [{"id": "e1", "summary": "Standup"}]},
-        }
-        adapter2 = HermesDeviceAdapter(dispatch_fn=lambda *_a: calendar_envelope)
-        res2 = adapter2.call_readonly("mobile_calendar_events", {}, "call-2")
-        self.assertEqual(res2["events"][0]["id"], "e1")
-
-    def test_normalizes_real_result_data_envelope(self) -> None:
+    def test_phone_sources_consume_nested_result_and_result_data_envelopes(self) -> None:
         reminders_envelope = {
             "status": "succeeded",
             "result": {
@@ -644,11 +636,13 @@ class TestHermesDeviceAdapter(unittest.TestCase):
                 "data": {"reminders": [{"id": "r1", "title": "Pay rent"}]},
             },
         }
-        res = HermesDeviceAdapter(
-            dispatch_fn=lambda *_a: json.dumps(reminders_envelope)
-        ).call_readonly("mobile_reminders_list", {}, "call-1")
-        self.assertEqual(res["status"], "succeeded")
-        self.assertEqual(res["reminders"][0]["id"], "r1")
+        adapter = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(reminders_envelope),
+        )
+        items, err = PhoneRemindersSource(adapter).poll()
+        self.assertIsNone(err)
+        self.assertEqual([item.item_id for item in items], ["r1"])
 
         calendar_envelope = {
             "status": "succeeded",
@@ -657,60 +651,106 @@ class TestHermesDeviceAdapter(unittest.TestCase):
                 "data": {"events": [{"id": "e1", "summary": "Standup"}]},
             },
         }
-        res2 = HermesDeviceAdapter(
-            dispatch_fn=lambda *_a: json.dumps(calendar_envelope)
-        ).call_readonly("mobile_calendar_events", {}, "call-2")
-        self.assertEqual(res2["status"], "succeeded")
-        self.assertEqual(res2["events"][0]["id"], "e1")
-
-    def test_normalizes_pending_and_failed_outer_status(self) -> None:
-        adapter = HermesDeviceAdapter(
-            dispatch_fn=lambda *_a: json.dumps({"status": "pending", "result": None})
+        adapter2 = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(calendar_envelope),
         )
-        res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
-        self.assertEqual(res["status"], "pending")
+        cal_items, cal_err = PhoneCalendarSource(adapter2).poll()
+        self.assertIsNone(cal_err)
+        self.assertEqual([item.item_id for item in cal_items], ["e1"])
 
-        adapter_failed = HermesDeviceAdapter(
-            dispatch_fn=lambda *_a: json.dumps(
+    def test_phone_sources_surface_pending_failed_and_inner_error_statuses(self) -> None:
+        adapter_pending = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps({"status": "pending", "result": None}),
+        )
+        items, err = PhoneRemindersSource(adapter_pending).poll()
+        self.assertEqual(items, [])
+        self.assertIn("DEVICE_PENDING", err or "")
+
+        adapter_failed = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(
                 {"status": "failed", "error": "device locked", "result": None}
-            )
+            ),
         )
-        res_failed = adapter_failed.call_readonly("mobile_reminders_list", {}, "call-2")
-        self.assertEqual(res_failed["status"], "failed")
-        self.assertEqual(res_failed["error"], "device locked")
+        _, err_failed = PhoneRemindersSource(adapter_failed).poll()
+        self.assertIn("DEVICE_FAILED", err_failed or "")
+        self.assertIn("device locked", err_failed or "")
 
-        adapter_inner_err = HermesDeviceAdapter(
-            dispatch_fn=lambda *_a: json.dumps(
+        adapter_inner_err = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(
                 {"status": "unavailable", "result": {"error": "offline"}}
-            )
+            ),
         )
-        res_inner = adapter_inner_err.call_readonly("mobile_reminders_list", {}, "call-3")
-        self.assertEqual(res_inner["status"], "unavailable")
-        self.assertEqual(res_inner["error"], "offline")
+        _, err_inner = PhoneRemindersSource(adapter_inner_err).poll()
+        self.assertIn("DEVICE_UNAVAILABLE", err_inner or "")
+        self.assertIn("offline", err_inner or "")
 
-    def test_non_json_exception_and_missing_ctx_return_failed_dict(self) -> None:
-        adapter = HermesDeviceAdapter(dispatch_fn=lambda *_a: "not-json")
+        # Outer status "succeeded" must not mask inner result.status or result.error.
+        adapter_outer_ok_inner_fail = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(
+                {
+                    "status": "succeeded",
+                    "result": {"status": "failed", "error": "permission denied"},
+                }
+            ),
+        )
+        _, err_outer_ok_fail = PhoneRemindersSource(adapter_outer_ok_inner_fail).poll()
+        self.assertIn("DEVICE_FAILED", err_outer_ok_fail or "")
+        self.assertIn("permission denied", err_outer_ok_fail or "")
+
+        adapter_outer_ok_inner_pending = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(
+                {"status": "succeeded", "result": {"status": "pending", "data": {}}}
+            ),
+        )
+        _, err_outer_ok_pending = PhoneRemindersSource(adapter_outer_ok_inner_pending).poll()
+        self.assertIn("DEVICE_PENDING", err_outer_ok_pending or "")
+
+        adapter_outer_ok_inner_err = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: json.dumps(
+                {"status": "succeeded", "result": {"error": "bridge error"}}
+            ),
+        )
+        _, err_outer_ok_bridge = PhoneRemindersSource(adapter_outer_ok_inner_err).poll()
+        self.assertIn("bridge error", err_outer_ok_bridge or "")
+
+    def test_non_json_exception_and_missing_ctx_return_error_payload(self) -> None:
+        adapter = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=lambda *_a: "not-json",
+        )
         res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
-        self.assertEqual(res["status"], "failed")
-        self.assertIn("INVALID_RESPONSE", res["error"])
+        self.assertEqual(res["error"]["code"], "INVALID_RESPONSE")
 
         def boom(*_a: Any) -> Any:
             raise RuntimeError("dispatch exploded")
 
-        res2 = HermesDeviceAdapter(dispatch_fn=boom).call_readonly(
-            "mobile_calendar_events", {}, "call-2"
-        )
-        self.assertEqual(res2["status"], "failed")
-        self.assertIn("RuntimeError: dispatch exploded", res2["error"])
+        res2 = HermesPluginToolAdapter(
+            builtin_allowlist=READONLY_PHONE_TOOLS,
+            dispatch_tool_fn=boom,
+        ).call_readonly("mobile_calendar_events", {}, "call-2")
+        self.assertEqual(res2["error"]["code"], "PROVIDER_ERROR")
+        self.assertIn("RuntimeError: dispatch exploded", res2["error"]["message"])
 
-        res3 = HermesDeviceAdapter().call_readonly("mobile_reminders_list", {}, "call-3")
-        self.assertEqual(res3["status"], "failed")
-        self.assertIn("dispatch unavailable", res3["error"])
+        res3 = HermesPluginToolAdapter(builtin_allowlist=READONLY_PHONE_TOOLS).call_readonly(
+            "mobile_reminders_list", {}, "call-3"
+        )
+        self.assertEqual(res3["error"]["code"], "PROVIDER_ERROR")
+        self.assertIn("dispatch unavailable", res3["error"]["message"])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             ctx = StubPluginContext(Path(tmpdir))
-            res4 = HermesDeviceAdapter(ctx=ctx).call_readonly("mobile_reminders_list", {}, "call-4")
-            self.assertEqual(res4["status"], "failed")
+            res4 = HermesPluginToolAdapter(
+                ctx=ctx,
+                builtin_allowlist=READONLY_PHONE_TOOLS,
+            ).call_readonly("mobile_reminders_list", {}, "call-4")
+            self.assertEqual(res4["error"]["code"], "PROVIDER_ERROR")
 
     def test_uses_ctx_dispatch_tool_with_context_home_override(self) -> None:
         observed: list[tuple[str, dict[str, Any], Path, str | None]] = []
@@ -740,7 +780,11 @@ class TestHermesDeviceAdapter(unittest.TestCase):
 
             with mock.patch.dict(sys.modules, fakes):
                 with mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False):
-                    adapter = HermesDeviceAdapter(ctx=CtxWithDispatch(), owner_home=owner_home)
+                    adapter = HermesPluginToolAdapter(
+                        ctx=CtxWithDispatch(),
+                        owner_home=owner_home,
+                        builtin_allowlist=READONLY_PHONE_TOOLS,
+                    )
                     res = adapter.call_readonly("mobile_reminders_list", {"limit": 5}, "call-1")
                     self.assertEqual(res["status"], "succeeded")
                     self.assertEqual(
@@ -764,12 +808,14 @@ class TestHermesDeviceAdapter(unittest.TestCase):
                         del name, arguments, call_id
                         raise RuntimeError("boom")
 
-                    adapter_fail = HermesDeviceAdapter(
-                        owner_home=owner_home, dispatch_fn=failing_dispatch
+                    adapter_fail = HermesPluginToolAdapter(
+                        owner_home=owner_home,
+                        builtin_allowlist=READONLY_PHONE_TOOLS,
+                        dispatch_tool_fn=failing_dispatch,
                     )
                     res_fail = adapter_fail.call_readonly("mobile_calendar_events", {}, "call-2")
-                    self.assertEqual(res_fail["status"], "failed")
-                    self.assertIn("RuntimeError: boom", res_fail["error"])
+                    self.assertEqual(res_fail["error"]["code"], "PROVIDER_ERROR")
+                    self.assertIn("RuntimeError: boom", res_fail["error"]["message"])
                     self.assertNotIn("HERMES_HOME", os.environ)
                 self.assertEqual(hermes_constants.get_hermes_home(), process_home)
 
@@ -799,7 +845,11 @@ class TestHermesDeviceAdapter(unittest.TestCase):
                 mock.patch.dict(sys.modules, fakes),
                 mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False),
             ):
-                adapter = HermesDeviceAdapter(owner_home=owner_home, dispatch_fn=dispatch)
+                adapter = HermesPluginToolAdapter(
+                    owner_home=owner_home,
+                    builtin_allowlist=READONLY_PHONE_TOOLS,
+                    dispatch_tool_fn=dispatch,
+                )
                 result = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
                 after_env = os.environ.get("HERMES_HOME")
             return result, fake_hermes.events, observed_env, after_env
@@ -822,8 +872,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         failed, failed_events, failed_env, failed_after_env = run(
             multiplex=True, dispatch_raises=True
         )
-        self.assertEqual(failed["status"], "failed")
-        self.assertIn("RuntimeError: boom", failed["error"])
+        self.assertEqual(failed["error"]["code"], "PROVIDER_ERROR")
+        self.assertIn("RuntimeError: boom", failed["error"]["message"])
         self.assertEqual(
             failed_events,
             [
@@ -857,8 +907,8 @@ class TestHermesDeviceAdapter(unittest.TestCase):
         plain_failed, plain_failed_events, plain_failed_env, plain_failed_after_env = run(
             multiplex=False, dispatch_raises=True
         )
-        self.assertEqual(plain_failed["status"], "failed")
-        self.assertIn("RuntimeError: boom", plain_failed["error"])
+        self.assertEqual(plain_failed["error"]["code"], "PROVIDER_ERROR")
+        self.assertIn("RuntimeError: boom", plain_failed["error"]["message"])
         self.assertEqual(
             plain_failed_events,
             [
@@ -891,11 +941,15 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             mock.patch.dict(sys.modules, fakes),
             mock.patch.dict(os.environ, {"HERMES_HOME": "/tmp/prior-hermes-home"}, clear=False),
         ):
-            adapter = HermesDeviceAdapter(owner_home=owner_home, dispatch_fn=dispatch)
+            adapter = HermesPluginToolAdapter(
+                owner_home=owner_home,
+                builtin_allowlist=READONLY_PHONE_TOOLS,
+                dispatch_tool_fn=dispatch,
+            )
             res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
             self.assertEqual(os.environ.get("HERMES_HOME"), "/tmp/prior-hermes-home")
-        self.assertEqual(res["status"], "failed")
-        self.assertIn("RuntimeError: scope boom", res["error"])
+        self.assertEqual(res["error"]["code"], "PROVIDER_ERROR")
+        self.assertIn("RuntimeError: scope boom", res["error"]["message"])
         self.assertEqual(fake_hermes.events, ["set_home:/owner/home", "reset_home"])
 
     def test_foreign_owner_home_binds_profile_secret_scope_when_not_multiplexed(self) -> None:
@@ -934,7 +988,11 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             mock.patch.dict(sys.modules, fakes),
             mock.patch.dict(os.environ, {"HERMES_HOME": prior_home}, clear=False),
         ):
-            adapter = HermesDeviceAdapter(owner_home=owner_home, dispatch_fn=dispatch)
+            adapter = HermesPluginToolAdapter(
+                owner_home=owner_home,
+                builtin_allowlist=READONLY_PHONE_TOOLS,
+                dispatch_tool_fn=dispatch,
+            )
             res = adapter.call_readonly("mobile_reminders_list", {}, "call-1")
             after_env = os.environ.get("HERMES_HOME")
         self.assertEqual(res["status"], "succeeded")
@@ -972,7 +1030,11 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             mock.patch.dict(sys.modules, standalone_modules),
             mock.patch.dict(os.environ, {"HERMES_HOME": "/tmp/prior-hermes-home"}, clear=False),
         ):
-            adapter = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+            adapter = HermesPluginToolAdapter(
+                owner_home="/owner/home",
+                builtin_allowlist=READONLY_PHONE_TOOLS,
+                dispatch_tool_fn=dispatch,
+            )
             res = adapter.call_readonly("mobile_reminders_list", {"limit": 1}, "call-1")
             self.assertEqual(os.environ.get("HERMES_HOME"), "/tmp/prior-hermes-home")
         self.assertEqual(res["status"], "succeeded")
@@ -988,13 +1050,17 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             mock.patch.dict(sys.modules, incomplete_modules),
             mock.patch.dict(os.environ, {"HERMES_HOME": "/tmp/prior-hermes-home"}, clear=False),
         ):
-            adapter_fail = HermesDeviceAdapter(owner_home="/owner/home", dispatch_fn=dispatch)
+            adapter_fail = HermesPluginToolAdapter(
+                owner_home="/owner/home",
+                builtin_allowlist=READONLY_PHONE_TOOLS,
+                dispatch_tool_fn=dispatch,
+            )
             res_fail = adapter_fail.call_readonly("mobile_reminders_list", {"limit": 1}, "call-2")
             self.assertEqual(os.environ.get("HERMES_HOME"), "/tmp/prior-hermes-home")
-        self.assertEqual(res_fail["status"], "failed")
+        self.assertEqual(res_fail["error"]["code"], "PROVIDER_ERROR")
         self.assertEqual(dispatched, [])
 
-    def test_plugin_runtime_accepts_fake_device_for_phone_sources(self) -> None:
+    def test_plugin_runtime_accepts_fake_builtin_plugin_port_for_phone_sources(self) -> None:
         class FakeDevice:
             def __init__(self) -> None:
                 self.calls: list[tuple[str, dict[str, Any], str]] = []
@@ -1012,7 +1078,7 @@ class TestHermesDeviceAdapter(unittest.TestCase):
             clock = FakeClock(datetime(2026, 12, 16, 9, 0, tzinfo=UTC))
             ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
             device = FakeDevice()
-            runtime = WaltzPluginRuntime(ctx, clock=clock, device=device)
+            runtime = WaltzPluginRuntime(ctx, clock=clock, builtin_plugin_port=device)
             runtime.register_tools()
             try:
                 resp = json.loads(
@@ -3249,7 +3315,9 @@ class TestDbPathHelper(unittest.TestCase):
                 try:
                     self.assertEqual(runtime_b._owner_home, profile_b)
                     self.assertEqual(runtime_b.connector._owner_home, profile_b)
-                    self.assertEqual(runtime_b.device._owner_home, profile_b)
+                    self.assertEqual(runtime_b.mcp_port._owner_home, profile_b)
+                    self.assertEqual(runtime_b.plugin_port._owner_home, profile_b)
+                    self.assertEqual(runtime_b.builtin_plugin_port._owner_home, profile_b)
                     assert runtime_b.filter_port is not None
                     self.assertEqual(runtime_b.filter_port._hermes_home, profile_b)
                     self.assertEqual(
