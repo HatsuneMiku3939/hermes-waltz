@@ -18,6 +18,9 @@ from waltz.hermes_adapter.profile_scope import (
     resolve_cli_profile_args,
     resolve_hermes_home,
 )
+from waltz.hermes_adapter.redaction import (
+    sanitize_error_detail as _sanitize_error_detail,
+)
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     InboxItem,
@@ -65,11 +68,6 @@ _FULL_TRIAGE_LAUNCH_CREDENTIAL_NAMES: tuple[str, ...] = (
 )
 _SESSION_ID_LINE_RE = re.compile(r"(?im)^\s*session_id:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$")
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
-_SECRET_TOKEN_RE = re.compile(
-    r"(?i)(?:bearer\s+[A-Za-z0-9._\-~+/]+=*|"
-    r"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{12,}|"
-    r"xox[baprs]-[A-Za-z0-9\-]{10,}))"
-)
 
 TRIAGE_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -183,26 +181,6 @@ def _format_untrusted_item(item: InboxItem) -> str:
         default=str,
     )
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted(payload)}\n{_UNTRUSTED_CLOSE}"
-
-
-def _sanitize_error_detail(
-    detail: str,
-    *,
-    max_chars: int = 300,
-    keep_tail: bool = False,
-) -> str:
-    """Collapse an error message to a single line, redact obvious tokens, and cap length."""
-    if max_chars <= 0:
-        return ""
-    collapsed = " ".join(str(detail or "").split())
-    redacted = _SECRET_TOKEN_RE.sub("[REDACTED]", collapsed)
-    if len(redacted) <= max_chars:
-        return redacted
-    if max_chars <= 3:
-        return redacted[-max_chars:] if keep_tail else redacted[:max_chars]
-    if keep_tail:
-        return "..." + redacted[-(max_chars - 3) :].lstrip()
-    return redacted[: max_chars - 3].rstrip() + "..."
 
 
 def _load_hermes_memory_context(
