@@ -14,11 +14,12 @@ You verify success by running the full Python test suite (`pytest -rs`), Ruff li
 
 - [x] (2026-12-19 12:35Z) Audited current line counts, module AST structure, CI checks, and baseline test suite (`300 passed, 2 skipped, 109 subtests passed`).
 - [x] (2026-12-19 12:40Z) Authored ExecPlan with safety-net-first PR milestones (M1 through M7) covering `waltz/kernel/`, `waltz/hermes_adapter/`, `waltz/sources/validation.py`, `compat/harness.py`, `desktop/plugin.js`, and corresponding tests.
-- [ ] M1 (PR 1): Add store contract safety-net tests and split `waltz/kernel/store.py` into `waltz/kernel/store/` domain modules behind the `WaltzStore` facade.
-- [ ] M2 (PR 2): Add pipeline stage safety-net tests and split `waltz/kernel/engine.py` (and `tests/test_kernel_engine.py`) into wake pipeline stages and domain services.
-- [ ] M3 (PR 3): Add adapter inbound/wiring safety-net tests and split `waltz/hermes_adapter/plugin.py` (and `tests/test_hermes_adapter.py`) into Inbound Adapters, Scheduler Runner, Config, and thin Composition Root.
-- [ ] M4 (PR 4): Add validation edge-case safety-net tests and split `waltz/sources/validation.py` into `waltz/sources/validation/` modules.
-- [ ] M5 (PR 5): Add compat harness contract tests and split `compat/harness.py` into `compat/harness/` modules while preserving Rule 9 compliance.
+- [x] (2026-12-19 12:45Z) Revised ExecPlan to mirror the production source directory tree 1:1 under `tests/` (`<pkg>/<mod>.py` -> `tests/<pkg>/test_<mod>.py`) with `pytest` `--import-mode=importlib`.
+- [ ] M1 (PR 1): Enable `--import-mode=importlib` in `pyproject.toml`, add store contract safety-net tests, and split `waltz/kernel/store.py` into `waltz/kernel/store/` with 1:1 tests under `tests/waltz/kernel/store/`.
+- [ ] M2 (PR 2): Add pipeline stage safety-net tests and split `waltz/kernel/engine.py` (and kernel tests) into wake pipeline stages under `waltz/kernel/` and `tests/waltz/kernel/`.
+- [ ] M3 (PR 3): Add adapter inbound/wiring safety-net tests and split `waltz/hermes_adapter/plugin.py` (and adapter tests) into Inbound Adapters, Scheduler Runner, Config, Context Guard, and thin Composition Root under `waltz/hermes_adapter/` and `tests/waltz/hermes_adapter/`.
+- [ ] M4 (PR 4): Add validation edge-case safety-net tests, split `waltz/sources/validation.py` into `waltz/sources/validation/`, and mirror source tests under `tests/waltz/sources/`.
+- [ ] M5 (PR 5): Add compat harness contract tests, split `compat/harness.py` into `compat/harness/` with 1:1 tests under `tests/compat/harness/`, and move `tests/test_dashboard_api.py` to `tests/dashboard/test_plugin_api.py`.
 - [ ] M6 (PR 6): Verify Hermes Desktop/Webapp ESM loader behavior, establish Node `node --test` safety net for `desktop/`, and split `desktop/plugin.js` into modular domain files.
 - [ ] M7 (PR 7): Update `docs/design/001-architecture.md` to reflect the modular layout and archive this ExecPlan under `docs/exec-plans/completed/`.
 
@@ -45,6 +46,9 @@ You verify success by running the full Python test suite (`pytest -rs`), Ruff li
 - Decision: Preserve existing public import paths (`from waltz.kernel.store import WaltzStore`, `from waltz.kernel.engine import WaltzKernel`, `from waltz.hermes_adapter.plugin import WaltzPluginRuntime, register`, `from waltz.sources.validation import apply_route_update`, `from compat.harness import ...`) via package `__init__.py` re-exports.
   Rationale: Keeping public module paths stable allows incremental PR-by-PR migration without breaking downstream callers, `dashboard/plugin_api.py`, `compat/test_*.py`, or unrelated test suites.
   Date/Author: 2026-12-19 / Agent
+- Decision: Mirror the production source tree 1:1 under `tests/` (`<path>/<module>.py` -> `tests/<path>/test_<module>.py`) and add `--import-mode=importlib` to `pyproject.toml` `[tool.pytest.ini_options].addopts`.
+  Rationale: 1:1 mirrored test paths make every module's tests immediately discoverable and allow running tests by layer or package (for example, `pytest tests/waltz/kernel/store/`). Enabling `--import-mode=importlib` prevents pytest `import file mismatch` errors when distinct packages share a test filename (such as `tests/waltz/sources/test_mcp_port.py` and `tests/waltz/hermes_adapter/test_mcp_port.py`) without requiring empty `__init__.py` files across `tests/`. Pure re-export `__init__.py` files do not require artificial empty test files; cross-stage integration tests live in the orchestrator test file (`test_engine.py`, `test_plugin.py`).
+  Date/Author: 2026-12-19 / User + Agent
 
 ## Outcomes & Retrospective
 
@@ -85,7 +89,7 @@ Execute this plan across seven sequential, behavior-preserving PR milestones. Ne
 
 Goal: Replace the 2,547-line `waltz/kernel/store.py` with a `waltz/kernel/store/` package organized by domain aggregate while keeping `WaltzStore` as the public facade and preserving all existing imports and SQLite transaction semantics.
 
-Safety net first: Inspect `tests/test_kernel_store.py` and add missing contract tests covering schema idempotence and migration paths, atomic `commit_delivery` (outbox status + event revisions + timers + reminder offsets committed together), `build_reference_context` ranking and truncation, `bound_followup_metadata` byte limits, `resolve_followup_item_link` edge cases, `prune_history` retention boundaries, and the public `WaltzStore` method surface. Confirm all tests pass before editing `waltz/kernel/store.py`.
+Safety net first: Add `--import-mode=importlib` to `pyproject.toml` (`[tool.pytest.ini_options].addopts = "-q --import-mode=importlib"`) so mirrored test directories can share basenames safely. Inspect `tests/test_kernel_store.py` and add missing contract tests covering schema idempotence and migration paths, atomic `commit_delivery` (outbox status + event revisions + timers + reminder offsets committed together), `build_reference_context` ranking and truncation, `bound_followup_metadata` byte limits, `resolve_followup_item_link` edge cases, `prune_history` retention boundaries, and the public `WaltzStore` method surface. Confirm all tests pass before editing `waltz/kernel/store.py`.
 
 Refactor layout: Convert `waltz/kernel/store.py` into the package `waltz/kernel/store/`:
 
@@ -101,9 +105,9 @@ Refactor layout: Convert `waltz/kernel/store.py` into the package `waltz/kernel/
 
 Keep `WaltzStore` in `waltz/kernel/store/__init__.py` (composing the domain mixins or delegating to domain repository helpers that share the single `sqlite3.Connection` and `threading.RLock`). Keep all existing top-level imports working: `WaltzStore`, `parse_utc_timestamp`, `format_utc_timestamp`, `bound_followup_metadata`, `build_followup_inbox_item_snapshot`, and `resolve_followup_item_link`.
 
-Optionally split `tests/test_kernel_store.py` into matching domain test modules (`tests/test_store_routes.py`, `tests/test_store_inbox.py`, `tests/test_store_outbox_runs.py`, `tests/test_store_timers.py`) if the file exceeds ~1,000 lines after adding safety-net tests.
+Mirror the store test suite 1:1 under `tests/waltz/kernel/store/`: `test_schema.py`, `test_routes.py`, `test_inbox.py`, `test_followup_links.py`, `test_timers.py`, `test_outbox.py`, and `test_runs.py` (retiring the flat `tests/test_kernel_store.py` once every test is moved and verified).
 
-Acceptance: All existing and new store tests pass with zero skipped store tests, `waltz/kernel/` boundary check passes, and every file under `waltz/kernel/store/` stays under 550 lines.
+Acceptance: All existing and new store tests pass with zero skipped store tests, `pytest tests/waltz/kernel/store/` passes, `waltz/kernel/` boundary check passes, and every file under `waltz/kernel/store/` stays under 550 lines.
 
 ### Milestone 2 (PR 2): Wake Pipeline Stages & Domain Services (`waltz/kernel/`)
 
@@ -126,9 +130,9 @@ Refactor layout: Extract pure domain helpers and stage services out of `waltz/ke
 
 Preserve every public method on `WaltzKernel` (`register_sources`, `bind_route`, `wake_route`, `add_followup_with_details`, `add_followup`, `route_status`, `render_outbox_payload`, `drain_pending_outbox`). Keep any module-level helper imported by existing tests or `dashboard/plugin_api.py` re-exported from `waltz/kernel/engine.py` or update imports cleanly in the same PR.
 
-Split `tests/test_kernel_engine.py` into stage-aligned test files (`tests/test_kernel_ingestion.py`, `tests/test_kernel_triage.py`, `tests/test_kernel_briefing.py`, `tests/test_kernel_payload.py`, and a focused `tests/test_kernel_engine.py` for end-to-end wake orchestration and delivery/retry).
+Mirror kernel tests 1:1 under `tests/waltz/kernel/`: split `tests/test_kernel_engine.py` into `tests/waltz/kernel/test_ingestion.py`, `tests/waltz/kernel/test_triage.py`, `tests/waltz/kernel/test_briefing.py`, `tests/waltz/kernel/test_payload.py`, and `tests/waltz/kernel/test_engine.py` (orchestration and delivery/retry), and move `tests/test_kernel_scheduler.py` to `tests/waltz/kernel/test_scheduler.py` (extracting pure model tests to `tests/waltz/kernel/test_models.py` where appropriate).
 
-Acceptance: Full test count is greater than or equal to the pre-M2 count, zero tests regress, CI kernel-isolation check passes, and `waltz/kernel/engine.py` drops below 700 lines.
+Acceptance: Full test count is greater than or equal to the pre-M2 count, `pytest tests/waltz/kernel/` passes with zero regressions, CI kernel-isolation check passes, and `waltz/kernel/engine.py` drops below 700 lines.
 
 ### Milestone 3 (PR 3): Inbound Adapters & Composition Root (`waltz/hermes_adapter/`)
 
@@ -156,9 +160,9 @@ Refactor layout: Split `waltz/hermes_adapter/plugin.py` into:
 
 Preserve `WaltzPluginRuntime` public methods (`handle_bind`, `handle_status`, `handle_followup`, `handle_wake_now`, `handle_configure`, `handle_record_triage`, `handle_get_wake_payload`, `register_skills`, `register_tools`, `start_scheduler`, `run_scheduler_tick_sync`, `run_scheduler_tick`, `run_scheduler_loop`, `close`) and `register(ctx)` so `hermes-waltz/__init__.py`, `compat/test_01..05`, and existing tests continue working without breaking changes. Pay special attention to monkeypatch targets in existing tests (for example, patched `bound_session_key` or `record_active_db_path` references).
 
-Split `tests/test_hermes_adapter.py` into focused modules: `tests/test_adapter_config.py`, `tests/test_adapter_tools.py`, `tests/test_adapter_scheduler.py`, and `tests/test_adapter_runtime.py`.
+Mirror adapter tests 1:1 under `tests/waltz/hermes_adapter/`: split `tests/test_hermes_adapter.py` into `test_config.py`, `test_context_guard.py`, `test_tools.py`, `test_scheduler_runner.py`, `test_plugin.py`, `test_filter_port.py`, `test_delivery_port.py`, and `test_db_path.py` as applicable; move `tests/test_profile_scope.py` to `tests/waltz/hermes_adapter/test_profile_scope.py`; and split `tests/test_hermes_tool_adapters.py` into `test_connector_port.py`, `test_mcp_port.py`, and `test_plugin_port.py` under `tests/waltz/hermes_adapter/`.
 
-Acceptance: All adapter and compat harness tests pass, `hermes-waltz/__init__.py` loads cleanly, and `waltz/hermes_adapter/plugin.py` drops below 450 lines.
+Acceptance: `pytest tests/waltz/hermes_adapter/` and the full suite pass (keeping the two optional Hermes-core skip markers intact in `tests/waltz/hermes_adapter/test_profile_scope.py`), `hermes-waltz/__init__.py` loads cleanly, and `waltz/hermes_adapter/plugin.py` drops below 450 lines.
 
 ### Milestone 4 (PR 4): Source & Route Validation Package (`waltz/sources/validation/`)
 
@@ -176,7 +180,9 @@ Refactor layout: Convert `waltz/sources/validation.py` into `waltz/sources/valid
     ├── custom_sources.py   # Custom connector, MCP, and plugin source validation
     └── apply.py            # apply_route_update orchestrating validated updates onto RouteConfig
 
-Acceptance: All `waltz/sources/` and `dashboard/plugin_api.py` tests pass with zero import changes required outside `waltz/sources/validation/`.
+Mirror source and validation tests 1:1 under `tests/waltz/sources/`: place validation tests in `tests/waltz/sources/validation/test_{route_settings,rules,source_configs,custom_sources,apply}.py`, and move/split the existing flat source tests (`tests/test_sources.py`, `tests/test_generic_mcp.py`, `tests/test_generic_plugin.py`, `tests/test_mcp_port.py`, `tests/test_plugin_port.py`) into their matching `tests/waltz/sources/test_<module>.py` files.
+
+Acceptance: `pytest tests/waltz/sources/` and `dashboard/plugin_api.py` tests pass with zero import changes required outside `waltz/sources/validation/`.
 
 ### Milestone 5 (PR 5): Compatibility Harness Package (`compat/harness/`)
 
@@ -197,7 +203,9 @@ Refactor layout: Convert `compat/harness.py` into `compat/harness/`:
 
 Ensure no module under `compat/harness/` introduces forbidden private Hermes core imports (Rule 9).
 
-Acceptance: `tests/test_compat_harness.py` passes completely, `python -m py_compile compat/*.py compat/harness/*.py` succeeds, and all `compat/test_01..06` modules import cleanly.
+Mirror compat and dashboard tests 1:1: split `tests/test_compat_harness.py` into `tests/compat/harness/test_{config,preflight,profile,ollama,gateway,evidence}.py`, and move `tests/test_dashboard_api.py` to `tests/dashboard/test_plugin_api.py` so no legacy flat test files remain at the root of `tests/`.
+
+Acceptance: `pytest tests/compat/harness/` and `pytest tests/dashboard/test_plugin_api.py` pass completely, `python -m py_compile compat/*.py compat/harness/*.py` succeeds, and all `compat/test_01..06` modules import cleanly.
 
 ### Milestone 6 (PR 6): Desktop UI Safety Net, Loader Check & Modular Split (`desktop/`)
 
@@ -387,6 +395,68 @@ Target Hexagonal (Ports & Adapters) directory view after M1 through M6:
       waltz/hermes_adapter/filter_port.py       # Light & Full LLM triage
       waltz/hermes_adapter/delivery_port.py     # Proactive ctx.inject_message delivery
 
+Target 1:1 mirrored `tests/` layout after M1 through M5 (with `addopts = "-q --import-mode=importlib"` in `pyproject.toml`):
+
+    tests/
+    ├── waltz/
+    │   ├── kernel/
+    │   │   ├── test_models.py
+    │   │   ├── test_scheduler.py
+    │   │   ├── test_ingestion.py
+    │   │   ├── test_triage.py
+    │   │   ├── test_briefing.py
+    │   │   ├── test_payload.py
+    │   │   ├── test_engine.py
+    │   │   └── store/
+    │   │       ├── test_schema.py
+    │   │       ├── test_routes.py
+    │   │       ├── test_inbox.py
+    │   │       ├── test_followup_links.py
+    │   │       ├── test_timers.py
+    │   │       ├── test_outbox.py
+    │   │       └── test_runs.py
+    │   ├── sources/
+    │   │   ├── test_gmail.py
+    │   │   ├── test_googlecalendar.py
+    │   │   ├── test_phone.py
+    │   │   ├── test_generic_connector.py
+    │   │   ├── test_generic_mcp.py
+    │   │   ├── test_generic_plugin.py
+    │   │   ├── test_registry.py
+    │   │   ├── test_item_mapping.py
+    │   │   ├── test_tool_policy.py
+    │   │   ├── test_mcp_port.py
+    │   │   ├── test_plugin_port.py
+    │   │   └── validation/
+    │   │       ├── test_route_settings.py
+    │   │       ├── test_rules.py
+    │   │       ├── test_source_configs.py
+    │   │       ├── test_custom_sources.py
+    │   │       └── test_apply.py
+    │   └── hermes_adapter/
+    │       ├── test_config.py
+    │       ├── test_context_guard.py
+    │       ├── test_tools.py
+    │       ├── test_scheduler_runner.py
+    │       ├── test_plugin.py
+    │       ├── test_connector_port.py
+    │       ├── test_mcp_port.py
+    │       ├── test_plugin_port.py
+    │       ├── test_filter_port.py
+    │       ├── test_delivery_port.py
+    │       ├── test_db_path.py
+    │       └── test_profile_scope.py
+    ├── dashboard/
+    │   └── test_plugin_api.py
+    └── compat/
+        └── harness/
+            ├── test_config.py
+            ├── test_preflight.py
+            ├── test_profile.py
+            ├── test_ollama.py
+            ├── test_gateway.py
+            └── test_evidence.py
+
 ## Interfaces and Dependencies
 
 All existing public Python interfaces remain intact across M1 through M5:
@@ -400,3 +470,7 @@ All existing public Python interfaces remain intact across M1 through M5:
 - `desktop/plugin.js`: exports the default Hermes Desktop/Webapp plugin descriptor registering `SIDEBAR_NAV_AREA`, `ROUTES_AREA`, and `PALETTE_AREA`, importing only `@hermes/plugin-sdk`, `react`, and `react/jsx-runtime`.
 
 No new third-party runtime dependencies (Python or Node) are added by any milestone.
+
+## Revision Notes
+
+- 2026-12-19: Updated M1 through M5, `Decision Log`, `Progress`, and `Artifacts and Notes` to mirror the production directory tree 1:1 under `tests/` (`<path>/<module>.py` -> `tests/<path>/test_<module>.py`) and configure `pytest` with `--import-mode=importlib` in `pyproject.toml` so mirrored packages can share test filenames cleanly without `__init__.py` boilerplate.
