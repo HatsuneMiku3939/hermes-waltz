@@ -298,6 +298,41 @@ hermes plugins config hermes-waltz
 
 In your chosen channel, ask Hermes to bind a route (for example, *"Bind this channel as my `personal` Waltz route with `googlecalendar` and `gmail`, daily brief at `08:00` `Asia/Tokyo`"*). Waltz performs a silent baseline seed immediately so existing items never flood your chat.
 
+### 4. Optional: Poll Plain MCP or Plugin Tools (`custom_sources`)
+
+Beyond built-in sources (`googlecalendar`, `gmail`, `phone_reminders`, `phone_calendar`) and hosted connectors (`kind: "connector"`), you can attach read-only Hermes MCP server tools (`kind: "mcp"`) or plugin-registered tools (`kind: "plugin"`) to any route via `custom_sources`.
+
+For example, to poll GitHub notifications via the official [`github/github-mcp-server`](https://github.com/github/github-mcp-server) (`list_notifications`):
+
+1. Configure the `github` MCP server and its credentials in Hermes (`mcp_servers.github` in `~/.hermes/config.yaml`).
+2. Allow `hermes-waltz` to call that MCP server in `~/.hermes/config.yaml`:
+
+```yaml
+plugins:
+  entries:
+    hermes-waltz:
+      mcp_allowlist:
+        - github
+```
+
+3. Add the source dynamically to your route via `waltz_configure` (or the Dashboard):
+
+```json
+{
+  "name": "github_notifications",
+  "kind": "mcp",
+  "server": "github",
+  "tool": "list_notifications",
+  "params": {"perPage": 20},
+  "id_field": "id",
+  "title_field": "subject.title",
+  "timestamp_field": "updated_at",
+  "snippet_field": "repository.full_name"
+}
+```
+
+Waltz validates read-only tool policy at save time and before every poll (blocking write/execution verbs, high-risk core tools, and reserved prefixes). Removing `github` from `mcp_allowlist` revokes polling on the next tick without restarting the gateway. See [Read-Only Tool Polling (`docs/design/004-readonly-tool-polling.md`)](docs/design/004-readonly-tool-polling.md) for full details.
+
 ---
 
 ## Multi-Profile (Multiplexed Gateway) Support
@@ -305,7 +340,7 @@ In your chosen channel, ask Hermes to bind a route (for example, *"Bind this cha
 Hermes Waltz supports running alongside multiple profiles in a multiplexed Hermes gateway (`gateway.multiplex_profiles: true`). Every operation resolves and binds **one trusted owner profile** via `waltz/hermes_adapter/profile_scope.py` without mutating process-global `os.environ["HERMES_HOME"]` — see [Multi-Profile Isolation (`docs/design/003-multi-profile-isolation.md`)](docs/design/003-multi-profile-isolation.md) for the full design and security invariants:
 
 - **SQLite storage & pointers:** Each profile's `WaltzPluginRuntime` validates storage ownership against canonical `<owner_home>/plugin-data`, opens its own `waltz.db`, and atomically writes its own `<owner_home>/plugin-data/hermes-waltz-db-path.txt` pointer. Cross-profile paths, symlink escapes, and conflicting configurations are rejected before touching either database.
-- **Connector & device dispatch:** `HermesConnectorAdapter` and `HermesDeviceAdapter` enter the owner's context-local home and secret scope before lazy imports or tool dispatch. Missing credentials in a secondary profile fail closed rather than falling back to the launch profile.
+- **Connector, MCP & plugin dispatch:** `HermesConnectorAdapter`, `HermesMcpToolAdapter`, and `HermesPluginToolAdapter` enter the owner's context-local home and secret scope before lazy imports or tool dispatch. Missing credentials in a secondary profile fail closed rather than falling back to the launch profile.
 - **Schedulers & route workers:** Each profile runtime captures its owner and multiplexing requirement at registration, runs periodic ticks in a clean execution context, and binds the owner scope independently for every serial or parallel route worker. Unloading one profile stops only its own scheduler.
 - **Light & full triage:** Light triage reads `$HERMES_HOME/memories/{USER.md, MEMORY.md}` and invokes `complete_structured` under the owner scope. Full triage builds an allowlisted child environment from an empty dictionary (never copying `os.environ`), pins `-p <profile>` (when applicable) to prevent sticky `active_profile` hijacking, and reuses the same isolated identity for both `hermes chat --oneshot` and ephemeral session cleanup.
 - **Dashboard & Webapp API:** `dashboard/plugin_api.py` resolves the database lazily per request against the profile home established by Hermes routing (in-process for the launch profile and via Hermes's per-profile plugin host for secondary profiles), never trusting client-supplied paths or falling back across profiles.
@@ -343,7 +378,7 @@ Hermes Waltz is structured into four cleanly separated layers:
 hermes-waltz/
 ├── waltz/
 │   ├── kernel/          # Pure Python stdlib + SQLite WAL (ZERO hermes_cli / gateway imports)
-│   ├── sources/         # Read-only Inbox adapters (googlecalendar, gmail, generic connector)
+│   ├── sources/         # Read-only Inbox adapters (googlecalendar, gmail, phone, generic connector/mcp/plugin)
 │   └── hermes_adapter/  # Hermes PluginContext bridge, tools, delivery, and two-mode triage
 ├── dashboard/           # FastAPI backend (/api/plugins/hermes-waltz/*) + classic dashboard UI
 ├── desktop/             # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop
