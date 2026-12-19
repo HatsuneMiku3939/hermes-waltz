@@ -17,11 +17,10 @@ This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issu
 
 ### In Scope
 
-- Operator-managed per-profile allowlists in `config.yaml` (`allowed_readonly_mcp_tools`, `allowed_readonly_plugin_tools`) declared in `plugin.yaml` `config_schema`.
-- Pure-Python `ReadOnlyToolPort` protocol and policy evaluator in `waltz/sources/tool_port.py`.
+- Pure-Python `ReadOnlyToolPort` protocol and deterministic read-only policy validator in `waltz/sources/tool_port.py`.
 - Shared item mapping and snapshot-hash extraction reused by `GenericConnectorSource` and `GenericToolSource`.
 - `HermesReadOnlyToolAdapter` in `waltz/hermes_adapter/tool_port.py` backed by `ctx.call_mcp` and `ctx.dispatch_tool` inside `bind_profile_scope(owner_home)`.
-- Save-time validation in both `waltz_configure` and `dashboard/plugin_api.py`, plus pre-dispatch dynamic policy re-evaluation on every poll.
+- Save-time validation in both `waltz_configure` and `dashboard/plugin_api.py`, plus pre-dispatch policy re-validation on every poll.
 - Refactoring `PhoneRemindersSource`, `PhoneCalendarSource`, and `HermesDeviceAdapter` onto the shared read-only tool layer with backward-compatible configuration.
 - Verification and documentation of one real read-only integration using the official `github/github-mcp-server` `list_notifications` tool.
 
@@ -36,45 +35,38 @@ This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issu
 
 ## Trust & Policy Model
 
-### Operator-Managed Trust Root (`config.yaml`)
+### Dynamic Explicit Opt-In (`custom_sources` + Hermes `mcp_allowlist`)
 
-`plugin.yaml` declares two per-profile `config_schema` keys under `plugins.entries.<plugin_id>.settings`, both defaulting to `[]` (default-deny):
+Operators add and remove read-only MCP or plugin sources dynamically per route through `custom_sources` (via `waltz_configure` or the Dashboard UI), matching the existing `GenericConnectorSource` workflow without maintaining a duplicate tool list in `plugin.yaml` / `config.yaml`:
 
-- `allowed_readonly_mcp_tools`: `list` of exact `"<server>/<tool>"` strings (for example, `["github/list_notifications"]`).
-- `allowed_readonly_plugin_tools`: `list` of exact `"<tool_name>"` strings (for example, `["my_plugin_list_items"]`).
+- **Explicit route-level opt-in**: Only the exact `server` + `tool` (for `kind: "mcp"`) or `tool` (for `kind: "plugin"`) explicitly configured in a route's `custom_sources` is polled.
+- **Hermes server-level gate for MCP**: Plain MCP calls go through `ctx.call_mcp(server, tool, ...)`, which enforces Hermes's own per-profile `plugins.entries.<plugin_id>.mcp_allowlist` in `config.yaml` (default-deny). Removing a server from `mcp_allowlist` revokes access immediately on the next poll without restarting the gateway.
+- **Built-in phone source compatibility**: Built-in `phone_reminders` and `phone_calendar` sources retain their dedicated built-in device allowlist (`mobile_reminders_list`, `mobile_calendar_events`) inside `HermesDeviceAdapter`. General `custom_sources` entries with `kind: "plugin"` do not inherit the built-in device allowlist.
 
-Storing approval in `config.yaml` instead of `waltz.db` closes the self-approval path: `waltz_configure`, Dashboard route edits, or prompt injection in untrusted Inbox content can edit route records in SQLite, but they cannot add tools to `config.yaml`. Because `#100` binds each operation to a single profile `owner_home`, profile A's allowlist never leaks into profile B.
+### Deterministic Read-Only Policy (Save-Time + Pre-Dispatch)
 
-Built-in `phone_reminders` and `phone_calendar` sources retain their built-in device allowlist (`mobile_reminders_list`, `mobile_calendar_events`) so existing routes keep working without extra opt-in. General `custom_sources` entries with `kind: "plugin"` never inherit the built-in device allowlist and require explicit opt-in in `allowed_readonly_plugin_tools`.
+Every plain MCP or plugin tool configured in `custom_sources` must pass deterministic policy checks both when saved (`waltz_configure` and `dashboard/plugin_api.py`) and immediately before every dispatch (`HermesReadOnlyToolAdapter`). Server-supplied `readOnlyHint` metadata is never treated as authorization.
 
-### Three-Layer Defense & Dynamic Revocation
-
-Every plain MCP or plugin tool call passes three checks:
-
-1. **Layer 1: Explicit Exact Opt-In**
-   - MCP tools must match an exact `"<server>/<tool>"` entry in `allowed_readonly_mcp_tools`.
-   - Plugin tools must match an exact `"<tool_name>"` entry in `allowed_readonly_plugin_tools` (except built-in `phone_reminders`/`phone_calendar` via the dedicated device path).
-   - Tool naming patterns or server-supplied `readOnlyHint` metadata never grant authorization on their own.
-   - Plain MCP calls also pass Hermes's own server-level `plugins.entries.<plugin_id>.mcp_allowlist` gate inside `ctx.call_mcp` (default-deny).
-
-2. **Layer 2: Safety Deny-List (Mistake Guardrail)**
-   Even if an operator accidentally adds an unsafe tool to `config.yaml`, Waltz blocks it:
-   - **Namespace blocks**:
+1. **Identifier & Namespace Checks**:
+   - `tool` (and `server` when `kind == "mcp"`) must be non-empty strings without leading/trailing or internal whitespace.
+   - **Reserved prefix blocks**:
      - `waltz_*`: prevents self-recursion into Waltz tools.
      - `connectors__*`: prevents bypassing the hosted connector path.
-     - `mcp_*` (on `kind: "plugin"`): prevents invoking Hermes-registered MCP tools via `ctx.dispatch_tool` and bypassing `ctx.call_mcp` and `mcp_allowlist`.
-   - **High-risk core tool denylist**: blocks core execution, mutation, and control tools (`terminal`, `write_file`, `patch`, `execute_code`, `delegate_task`, `memory`, `cronjob`, `cronjob_manage`, `manage_connections`, `browser_exec`, `computer_use`, `skill_manage`, `send_message`, `clarify`, `read_file`, `search_files`).
-   - **Write/execution verb tokens**: tokenize the tool name across camelCase boundaries and delimiters (`_`, `-`, `.`, `/`, `:`). Reject if any token matches `WRITE_ACTION_VERBS` or additional execution/mutation verbs (`EXECUTE`, `EXEC`, `RUN`, `EVAL`, `SHELL`, `BASH`, `INSTALL`, `UNINSTALL`, `AUTHORIZE`, `CONNECT`, `DISCONNECT`, `BIND`, `UNBIND`, `CONFIGURE`, `MARK`, `MUTE`, `UNMUTE`, `SUBSCRIBE`, `UNSUBSCRIBE`, `TRIGGER`, `INVOKE`, `SPAWN`, `KILL`, `STOP`, `START`, `RESTART`, `ENABLE`, `DISABLE`, `REVOKE`, `GRANT`, `SUBMIT`, `ASSIGN`, `UNASSIGN`, `EDIT`, `RENAME`, `COPY`, `UPLOAD`, `IMPORT`, `MUTATE`, `PUSH`, `COMMIT`, `FORK`, `LOCK`, `UNLOCK`, `REOPEN`). Avoid ambiguous nouns (`comment`, `pull`, `issue`) so legitimate read tools like `list_comments` and `list_pull_requests` are not blocked.
+     - `mcp_*` (on `kind: "plugin"`): prevents invoking Hermes-registered MCP tools via `ctx.dispatch_tool` and bypassing `ctx.call_mcp` and Hermes's `mcp_allowlist`.
+   - **High-risk core tool denylist**: blocks core execution, file, memory, and control tools (`terminal`, `write_file`, `patch`, `execute_code`, `delegate_task`, `memory`, `cronjob`, `cronjob_manage`, `manage_connections`, `browser_exec`, `computer_use`, `skill_manage`, `send_message`, `clarify`, `read_file`, `search_files`).
 
-3. **Layer 3: Save-Time + Pre-Dispatch Dynamic Re-Validation**
-   - **Save-time (`waltz_configure` and `dashboard/plugin_api.py`)**: Load the current `ToolPolicy` for the owning profile's `config.yaml` and reject unapproved or unsafe `custom_sources` entries before writing to SQLite.
-   - **Route restoration (`_init_configured_sources` / `_sync_route_sources_from_store`)**: Instantiating a previously saved `GenericToolSource` succeeds even if its allowlist entry was later revoked, so sibling sources (`gmail`, `googlecalendar`) continue restoring and polling normally.
-   - **Pre-dispatch (before every poll)**: `HermesReadOnlyToolAdapter` reloads the latest policy from the owning profile's `config.yaml` before calling `ctx.call_mcp` or `ctx.dispatch_tool`. Removing a tool from `config.yaml` takes effect on the next poll as an isolated `POLICY_DENIED` source error without requiring a gateway restart.
+2. **Tokenized Read-Only Verb Requirement & Write/Execution Deny-List**:
+   - Tokenize `tool` across camelCase boundaries and delimiters (`_`, `-`, `.`, `/`, `:`) into uppercase tokens.
+   - **Write/execution deny-list (checked first)**: reject if any token matches `WRITE_ACTION_VERBS` or execution/mutation verbs (`EXECUTE`, `EXEC`, `RUN`, `EVAL`, `SHELL`, `BASH`, `INSTALL`, `UNINSTALL`, `AUTHORIZE`, `CONNECT`, `DISCONNECT`, `BIND`, `UNBIND`, `CONFIGURE`, `MARK`, `MUTE`, `UNMUTE`, `SUBSCRIBE`, `UNSUBSCRIBE`, `TRIGGER`, `INVOKE`, `SPAWN`, `KILL`, `STOP`, `START`, `RESTART`, `ENABLE`, `DISABLE`, `REVOKE`, `GRANT`, `SUBMIT`, `ASSIGN`, `UNASSIGN`, `EDIT`, `RENAME`, `COPY`, `UPLOAD`, `IMPORT`, `MUTATE`, `PUSH`, `COMMIT`, `FORK`, `LOCK`, `UNLOCK`, `REOPEN`). Ambiguous nouns (`comment`, `pull`, `issue`) stay out of the deny-list so read tools like `list_comments` and `list_pull_requests` remain allowed.
+   - **Read-only verb allowlist (required)**: at least one token must match `READONLY_ACTION_VERBS` (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), matching `is_readonly_connector_tool`. Non-standard noun-only tool names without a read verb are rejected fail-closed (built-in `mobile_calendar_events` passes only on the dedicated `HermesDeviceAdapter` path via `builtin_allowlist`).
+
+3. **Save-Time + Pre-Dispatch Enforcement & Revocation**:
+   - **Save-time (`waltz_configure` and `dashboard/plugin_api.py`)**: Reject unknown kinds, missing `server` on `kind: "mcp"`, and any tool failing policy validation before writing to SQLite.
+   - **Pre-dispatch (before every poll)**: Re-run the policy check in `HermesReadOnlyToolAdapter` before calling `ctx.call_mcp` or `ctx.dispatch_tool` (defending against direct DB edits or stale source instances). For MCP tools, `ctx.call_mcp` also re-reads `plugins.entries.<plugin_id>.mcp_allowlist` from the owning profile's `config.yaml` on every call; removing a server from `mcp_allowlist` or removing the entry from `custom_sources` takes effect immediately on the next poll without a gateway restart.
 
 ### Profile Isolation, Redaction & Untrusted Data
 
-- **Profile binding**: Every policy read and tool dispatch executes inside `bind_profile_scope(self._owner_home)` without mutating `os.environ`.
-- **Dashboard policy lookup**: Because `dashboard/plugin_api.py` runs outside `PluginContext`, it resolves `owner_home` via `infer_plugin_data_owner_home(db_path)` (or explicit `owner_home` / `resolve_hermes_home`) and reads `<owner_home>/config.yaml` directly. If `config.yaml` is absent, unreadable, or lacks a matching Waltz entry, the loader fails closed to an empty `ToolPolicy` (existing `kind: "connector"` sources do not require `ToolPolicy` entries).
+- **Profile binding**: Every tool dispatch executes inside `bind_profile_scope(self._owner_home)` without mutating `os.environ`, ensuring `ctx.call_mcp` and `ctx.dispatch_tool` resolve credentials and `mcp_allowlist` against the owning profile only.
 - **Error redaction**: All adapter errors, exceptions, and invalid-response diagnostics pass through a shared secret-redaction and single-line truncation helper before entering `source_errors`, logs, or briefings.
 - **Untrusted output bounds**: Tool outputs are untrusted external data. Shared item normalization caps item count per poll (`MAX_ITEMS_PER_POLL = 200`), `item_id` length (`MAX_ID_LENGTH = 256`), `title` length (`MAX_TITLE_LENGTH = 300`), `snippet` length (`MAX_SNIPPET_LENGTH = 200`), and `participants` count (`MAX_PARTICIPANTS = 15`). Triage continues wrapping every `InboxItem` inside `<untrusted_external_excerpt>`.
 
@@ -86,7 +78,6 @@ Every plain MCP or plugin tool call passes three checks:
 
 Zero Hermes imports. Defines:
 
-- `ToolPolicy`: immutable dataclass holding `allowed_mcp_tools: frozenset[str]` and `allowed_plugin_tools: frozenset[str]`, plus `EMPTY_TOOL_POLICY`.
 - `ReadOnlyToolPort(Protocol)`:
   ```python
   class ReadOnlyToolPort(Protocol):
@@ -106,8 +97,9 @@ Zero Hermes imports. Defines:
       ) -> dict[str, Any]: ...
   ```
 - Pure policy validators:
-  - `validate_mcp_tool_policy(server: str, tool: str, policy: ToolPolicy) -> dict[str, Any] | None`
-  - `validate_plugin_tool_policy(tool: str, policy: ToolPolicy, *, builtin_allowlist: frozenset[str] = frozenset()) -> dict[str, Any] | None`
+  - `tokenize_tool_name(name: str) -> frozenset[str]`
+  - `validate_mcp_tool_policy(server: str, tool: str) -> dict[str, Any] | None`
+  - `validate_plugin_tool_policy(tool: str, *, builtin_allowlist: frozenset[str] = frozenset()) -> dict[str, Any] | None`
 - Shared error extraction helper `extract_tool_error(response: Any) -> str | None`.
 
 ### 2. Shared Mapping & Generic Tool Source (`waltz/sources/generic_tool.py`)
@@ -122,21 +114,18 @@ Extract the item discovery, dotted-path extraction, participant normalization, b
 
 Implements `HermesReadOnlyToolAdapter`:
 
-- Constructor accepts `ctx`, `owner_home`, optional `policy_loader: Callable[[], ToolPolicy]`, optional `timeout_sec: float = 30.0`, and optional test injection hooks (`call_mcp_fn`, `dispatch_tool_fn`).
-- **Dynamic policy loader**:
-  - `load_tool_policy_from_ctx(ctx, owner_home)` reads `allowed_readonly_mcp_tools` and `allowed_readonly_plugin_tools` inside `bind_profile_scope(owner_home)` via `ctx.get_config(...)` (which reads `config.yaml` fresh on every call in Hermes).
-  - `load_tool_policy_for_home(owner_home, plugin_id=None)` reads `<owner_home>/config.yaml` directly for Dashboard save-time validation (matching `plugin_id` when given, otherwise `hermes-waltz` or a unique Waltz entry under `plugins.entries`, failing closed to `EMPTY_TOOL_POLICY`).
+- Constructor accepts `ctx`, `owner_home`, optional `builtin_plugin_allowlist: frozenset[str] = frozenset()`, optional `timeout_sec: float = 30.0`, and optional test injection hooks (`call_mcp_fn`, `dispatch_tool_fn`).
 - **Plain MCP dispatch (`call_readonly_mcp`)**:
-  1. Reload policy and run `validate_mcp_tool_policy(server, tool, policy)`.
+  1. Run `validate_mcp_tool_policy(server, tool)`.
   2. Inside `bind_profile_scope(self._owner_home)`, call `ctx.call_mcp(server, tool, arguments=arguments, timeout=timeout)`.
-  3. Catch `PermissionError` (Hermes `mcp_allowlist` denial) and return `{"ok": False, "error": {"code": "POLICY_DENIED", "message": ...}}`.
+  3. Catch `PermissionError` (Hermes `mcp_allowlist` denial or revocation) and return `{"ok": False, "error": {"code": "POLICY_DENIED", "message": ...}}`.
   4. Catch other exceptions and return a redacted `PROVIDER_ERROR`.
   5. Normalize Hermes's `_mcp_envelope`:
      - If `envelope.get("truncated") is True`: fail closed with `TRUNCATED_RESPONSE` so partial JSON or truncated lists never silently produce empty polls.
      - If `envelope.get("ok") is False`: return a redacted `PROVIDER_ERROR`.
      - Prefer `structuredContent` when present and structured (`dict` or `list`); otherwise use `result` (parsing JSON strings when valid, returning `INVALID_RESPONSE` on non-JSON or unsupported scalar results).
 - **Plugin tool dispatch (`call_readonly_plugin`)**:
-  1. Reload policy and run `validate_plugin_tool_policy(tool, policy)` (using `builtin_allowlist` only on the dedicated device path).
+  1. Run `validate_plugin_tool_policy(tool, builtin_allowlist=self._builtin_plugin_allowlist)`.
   2. Inside `bind_profile_scope(self._owner_home)`, call `ctx.dispatch_tool(tool, arguments)`.
   3. Normalize string JSON or dict results, preserving device status semantics (`succeeded`, `pending`, `running`, `expired`, `failed`) and redacting error details.
 
@@ -161,12 +150,12 @@ Implements `HermesReadOnlyToolAdapter`:
 
 - `SourceRegistry` registers `"mcp"` and `"plugin"` factories (requiring a `ReadOnlyToolPort` instance) alongside `"connector"`.
 - `validate_sources` and `validate_source_configs` exclude `{"connector", "mcp", "plugin"}` from built-in `sources` so custom-only types cannot be added to `route.sources`.
-- `validate_custom_sources(raw_custom, *, tool_policy: ToolPolicy | None = None)` validates all three kinds through one shared function called by `apply_route_update`.
+- `validate_custom_sources(raw_custom)` validates all three kinds through one shared function called by `apply_route_update`.
 - `WaltzPluginRuntime._configure_route_sources` maps each `custom_sources` entry to `type = entry.get("kind") or "connector"` and passes `tool_port=self.tool_port` to `SourceRegistry.build_many`.
 
 ### Example: Official GitHub MCP (`list_notifications`)
 
-Operator `config.yaml` (under the owning profile's `$HERMES_HOME/config.yaml`):
+Operator `config.yaml` (Hermes MCP server and server-level `mcp_allowlist` under `$HERMES_HOME/config.yaml`):
 
 ```yaml
 mcp_servers:
@@ -180,12 +169,9 @@ plugins:
     hermes-waltz:
       mcp_allowlist:
         - github
-      settings:
-        allowed_readonly_mcp_tools:
-          - github/list_notifications
 ```
 
-Route `custom_sources` entry (via `waltz_configure` or Dashboard):
+Route `custom_sources` entry (added dynamically via `waltz_configure` or Dashboard):
 
 ```json
 {
