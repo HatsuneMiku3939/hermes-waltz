@@ -26,6 +26,8 @@ from compat.harness import (
     reset_hermes_inprocess_state,
 )
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
+from waltz.hermes_adapter.mcp_port import HermesMcpToolAdapter
+from waltz.hermes_adapter.plugin_port import HermesPluginToolAdapter
 from waltz.sources.gmail import GMAIL_FETCH_EMAILS_TOOL, GmailSource
 from waltz.sources.googlecalendar import GOOGLECALENDAR_EVENTS_LIST_TOOL, GoogleCalendarSource
 
@@ -439,5 +441,152 @@ async def test_02_connector_dispatch_via_asyncio_to_thread(
             "tools_sent": [req["tool"] for req in transport.execute_requests],
             "ran_off_event_loop_thread": True,
             "owner_home_verified": True,
+        },
+    )
+
+
+def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """Real ``PluginContext.call_mcp`` enforces per-profile ``mcp_allowlist`` and maps denial to ``POLICY_DENIED``."""
+    import json
+
+    import hermes_cli.plugins as plugins_mod
+    import tools.mcp.handlers as mcp_handlers
+    import yaml
+
+    profile_a = create_isolated_profile(
+        tmp_path / "mcp-profile-a",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+    )
+    profile_b = create_isolated_profile(
+        tmp_path / "mcp-profile-b",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+    )
+
+    # Grant github server in profile A only; profile B stays default-deny.
+    cfg_a_path = profile_a.hermes_home / "config.yaml"
+    cfg_a = yaml.safe_load(cfg_a_path.read_text(encoding="utf-8")) or {}
+    cfg_a.setdefault("plugins", {}).setdefault("entries", {}).setdefault("hermes-waltz", {})[
+        "mcp_allowlist"
+    ] = ["github"]
+    cfg_a_path.write_text(yaml.safe_dump(cfg_a, sort_keys=False), encoding="utf-8")
+
+    # Substitute only the external MCP transport handler so zero network/subprocess is required.
+    observed_calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _fake_make_tool_handler(server: str, tool: str, timeout: float = 30.0) -> Any:
+        del timeout
+
+        def _handler(args: dict[str, Any]) -> str:
+            observed_calls.append((server, tool, dict(args)))
+            return json.dumps({"result": [{"id": "n-1", "title": "Synthetic PR"}]})
+
+        return _handler
+
+    monkeypatch.setattr(mcp_handlers, "_make_tool_handler", _fake_make_tool_handler)
+
+    reset_hermes_inprocess_state(profile_a.hermes_home, profile_a.home_dir)
+    plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile_a.hermes_home))
+    plugins_mod.discover_plugins(force=True)
+    manager = plugins_mod.get_plugin_manager()
+    try:
+        loaded = manager._plugins["hermes-waltz"]
+        ctx = loaded.context
+
+        adapter_a = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_a.hermes_home)
+        adapter_b = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_b.hermes_home)
+
+        ok_resp = adapter_a.call_readonly(
+            "github",
+            "list_notifications",
+            {"perPage": 5},
+            "compat-mcp-a",
+        )
+        assert ok_resp == {"ok": True, "result": [{"id": "n-1", "title": "Synthetic PR"}]}
+
+        denied_resp = adapter_b.call_readonly(
+            "github",
+            "list_notifications",
+            {"perPage": 5},
+            "compat-mcp-b",
+        )
+        assert denied_resp["ok"] is False
+        assert denied_resp["error"]["code"] == "POLICY_DENIED"
+        assert len(observed_calls) == 1
+    finally:
+        manager.unload_all()
+
+    evidence_recorder.record(
+        "test_02_mcp_allowlist_multiprofile",
+        {
+            "profile_a_allowed": True,
+            "profile_b_denied_code": denied_resp["error"]["code"],
+            "external_calls": len(observed_calls),
+        },
+    )
+
+
+def test_02_plugin_tool_dispatch_real_context(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """Real ``PluginContext.dispatch_tool`` works through ``HermesPluginToolAdapter`` while blocking ``mcp_*``."""
+    import json
+
+    import hermes_cli.plugins as plugins_mod
+
+    profile = create_isolated_profile(
+        tmp_path / "plugin-dispatch",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+    )
+    reset_hermes_inprocess_state(profile.hermes_home, profile.home_dir)
+    plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile.hermes_home))
+    plugins_mod.discover_plugins(force=True)
+    manager = plugins_mod.get_plugin_manager()
+    try:
+        loaded = manager._plugins["hermes-waltz"]
+        ctx = loaded.context
+
+        def _compat_list_items(args: dict[str, Any], **kwargs: Any) -> str:
+            del kwargs
+            return json.dumps({"items": [{"id": "p-1", "title": f"Limit {args.get('limit')}"}]})
+
+        ctx.register_tool(
+            name="compat_list_items",
+            toolset="compat",
+            schema={
+                "name": "compat_list_items",
+                "description": "Synthetic read-only plugin tool for compat verification.",
+                "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}},
+            },
+            handler=_compat_list_items,
+        )
+
+        adapter = HermesPluginToolAdapter(ctx=ctx, owner_home=profile.hermes_home)
+        ok_resp = adapter.call_readonly("compat_list_items", {"limit": 3}, "compat-plugin-1")
+        assert ok_resp == {"items": [{"id": "p-1", "title": "Limit 3"}]}
+
+        blocked_mcp = adapter.call_readonly("mcp_github_list_notifications", {}, "compat-plugin-2")
+        assert blocked_mcp["ok"] is False
+        assert blocked_mcp["error"]["code"] == "POLICY_DENIED"
+    finally:
+        manager.unload_all()
+
+    evidence_recorder.record(
+        "test_02_plugin_tool_dispatch",
+        {
+            "plugin_tool_ok": True,
+            "mcp_prefix_blocked_code": blocked_mcp["error"]["code"],
         },
     )

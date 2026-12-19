@@ -24,6 +24,8 @@ from waltz.hermes_adapter.db_path import (
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.device_port import HermesDeviceAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
+from waltz.hermes_adapter.mcp_port import HermesMcpToolAdapter
+from waltz.hermes_adapter.plugin_port import HermesPluginToolAdapter
 from waltz.hermes_adapter.profile_scope import bind_profile_scope, resolve_hermes_home
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
@@ -43,6 +45,8 @@ from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.device_port import DevicePort
+from waltz.sources.mcp_port import McpToolPort
+from waltz.sources.plugin_port import PluginToolPort
 from waltz.sources.registry import SourceRegistry
 from waltz.sources.validation import (
     apply_route_update,
@@ -233,9 +237,10 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
         "custom_sources": {
             "type": "array",
             "description": (
-                "List of generic read-only connector sources: "
-                "[{name, tool, params, items_path, id_field, title_field, "
-                "timestamp_field, snippet_field}]. Only read-only connector tools are allowed."
+                "List of generic read-only custom sources: "
+                "[{name, kind ('connector' default | 'mcp' | 'plugin'), server (required for "
+                "'mcp'), tool, params, items_path, id_field, title_field, timestamp_field, "
+                "snippet_field}]. Only read-only tools are allowed."
             ),
             "items": {"type": "object"},
         },
@@ -691,6 +696,8 @@ class WaltzPluginRuntime:
         clock: Clock | None = None,
         connector: ConnectorPort | None = None,
         device: DevicePort | None = None,
+        mcp_port: McpToolPort | None = None,
+        plugin_port: PluginToolPort | None = None,
         registry: SourceRegistry | None = None,
         max_concurrent_routes: int | None = None,
         retention_days: int | None = None,
@@ -720,6 +727,14 @@ class WaltzPluginRuntime:
             owner_home=self._owner_home,
         )
         self.device: DevicePort = device or HermesDeviceAdapter(
+            ctx=self.ctx,
+            owner_home=self._owner_home,
+        )
+        self.mcp_port: McpToolPort = mcp_port or HermesMcpToolAdapter(
+            ctx=self.ctx,
+            owner_home=self._owner_home,
+        )
+        self.plugin_port: PluginToolPort = plugin_port or HermesPluginToolAdapter(
             ctx=self.ctx,
             owner_home=self._owner_home,
         )
@@ -938,7 +953,10 @@ class WaltzPluginRuntime:
             device=self.device,
         )
         custom_specs = [
-            {**entry, "type": "connector"}
+            {
+                **entry,
+                "type": str(entry.get("kind") or "connector").strip().lower() or "connector",
+            }
             for entry in (custom_sources or [])
             if isinstance(entry, dict)
         ]
@@ -948,6 +966,8 @@ class WaltzPluginRuntime:
                 connector=self.connector,
                 clock=self.clock,
                 device=self.device,
+                mcp_port=self.mcp_port,
+                plugin_port=self.plugin_port,
             )
             if custom_specs
             else []
