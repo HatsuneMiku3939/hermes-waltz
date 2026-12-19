@@ -22,38 +22,76 @@ from waltz.sources.device_port import (
     enforce_device_allowlist,
 )
 from waltz.sources.generic_connector import GenericConnectorSource
+from waltz.sources.generic_mcp import GenericMcpSource
+from waltz.sources.generic_plugin import GenericPluginSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GMAIL_FETCH_EMAILS_TOOL, GmailSource
 from waltz.sources.googlecalendar import (
     GOOGLECALENDAR_EVENTS_LIST_TOOL,
     GoogleCalendarSource,
 )
+from waltz.sources.item_mapping import (
+    MAX_ID_LENGTH,
+    MAX_ITEMS_PER_POLL,
+    MAX_PARTICIPANTS,
+    MAX_SNIPPET_LENGTH,
+    MAX_TITLE_LENGTH,
+    FieldMapping,
+    discover_items,
+    normalize_mapped_items,
+)
+from waltz.sources.mcp_port import McpToolPort, validate_mcp_tool_policy
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
+from waltz.sources.plugin_port import PluginToolPort, validate_plugin_tool_policy
 from waltz.sources.registry import SourceFactory, SourceRegistry
+from waltz.sources.tool_policy import (
+    BLOCKED_CORE_TOOLS,
+    UNSAFE_ACTION_VERBS,
+    extract_tool_error,
+    tokenize_tool_name,
+)
 
 __all__ = [
+    "BLOCKED_CORE_TOOLS",
     "ConnectorPort",
     "DevicePort",
     "DEFAULT_GMAIL_QUERY",
+    "FieldMapping",
     "GMAIL_FETCH_EMAILS_TOOL",
     "GOOGLECALENDAR_EVENTS_LIST_TOOL",
+    "GenericConnectorSource",
+    "GenericMcpSource",
+    "GenericPluginSource",
+    "GmailSource",
+    "GoogleCalendarSource",
+    "MAX_ID_LENGTH",
+    "MAX_ITEMS_PER_POLL",
+    "MAX_PARTICIPANTS",
+    "MAX_SNIPPET_LENGTH",
+    "MAX_TITLE_LENGTH",
+    "McpToolPort",
     "PHONE_CALENDAR_TOOL",
     "PHONE_LOOKAHEAD_HOURS_MAX",
     "PHONE_REMINDERS_TOOL",
-    "READONLY_DEVICE_ALLOWLIST",
-    "GenericConnectorSource",
-    "GmailSource",
-    "GoogleCalendarSource",
     "PhoneCalendarSource",
     "PhoneRemindersSource",
+    "PluginToolPort",
     "READONLY_ACTION_VERBS",
     "READONLY_CONNECTOR_ALLOWLIST",
+    "READONLY_DEVICE_ALLOWLIST",
     "SourceFactory",
     "SourceRegistry",
+    "UNSAFE_ACTION_VERBS",
     "WRITE_ACTION_VERBS",
+    "discover_items",
     "enforce_device_allowlist",
     "enforce_generic_readonly",
     "enforce_readonly_allowlist",
     "extract_connector_error",
+    "extract_tool_error",
     "is_readonly_connector_tool",
     "normalize_connector_tool_name",
+    "normalize_mapped_items",
+    "tokenize_tool_name",
+    "validate_mcp_tool_policy",
+    "validate_plugin_tool_policy",
 ]

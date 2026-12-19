@@ -10,9 +10,13 @@ from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
 from waltz.sources.device_port import DevicePort
 from waltz.sources.generic_connector import GenericConnectorSource
+from waltz.sources.generic_mcp import GenericMcpSource
+from waltz.sources.generic_plugin import GenericPluginSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
+from waltz.sources.mcp_port import McpToolPort
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
+from waltz.sources.plugin_port import PluginToolPort
 
 SourceFactory = Callable[..., SourceAdapter]
 
@@ -110,6 +114,78 @@ def _build_connector(
     )
 
 
+def _build_mcp(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+    mcp_port: McpToolPort | None,
+) -> SourceAdapter:
+    del connector
+    if mcp_port is None:
+        raise ValueError("Source 'mcp' requires an McpToolPort instance.")
+    raw_server = config.get("server")
+    if not isinstance(raw_server, str) or not raw_server.strip():
+        raise ValueError("Source 'mcp' requires a non-empty 'server' string.")
+    raw_tool = config.get("tool")
+    if not isinstance(raw_tool, str) or not raw_tool.strip():
+        raise ValueError("Source 'mcp' requires a non-empty 'tool' string.")
+    raw_name = config.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("Source 'mcp' requires a non-empty 'name' string.")
+    raw_params = config.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else None
+    return GenericMcpSource(
+        mcp_port=mcp_port,
+        server=raw_server.strip(),
+        tool=raw_tool.strip(),
+        name=raw_name.strip(),
+        params=params,
+        items_path=str(config.get("items_path", "") or ""),
+        id_field=str(config.get("id_field", "id") or "id"),
+        title_field=str(config.get("title_field", "title") or "title"),
+        timestamp_field=str(config.get("timestamp_field", "") or ""),
+        snippet_field=str(config.get("snippet_field", "") or ""),
+        thread_field=str(config.get("thread_field", "") or ""),
+        participants_field=str(config.get("participants_field", "") or ""),
+        due_field=str(config.get("due_field", "") or ""),
+        clock=clock,
+    )
+
+
+def _build_plugin(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+    plugin_port: PluginToolPort | None,
+) -> SourceAdapter:
+    del connector
+    if plugin_port is None:
+        raise ValueError("Source 'plugin' requires a PluginToolPort instance.")
+    raw_tool = config.get("tool")
+    if not isinstance(raw_tool, str) or not raw_tool.strip():
+        raise ValueError("Source 'plugin' requires a non-empty 'tool' string.")
+    raw_name = config.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise ValueError("Source 'plugin' requires a non-empty 'name' string.")
+    raw_params = config.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else None
+    return GenericPluginSource(
+        plugin_port=plugin_port,
+        tool=raw_tool.strip(),
+        name=raw_name.strip(),
+        params=params,
+        items_path=str(config.get("items_path", "") or ""),
+        id_field=str(config.get("id_field", "id") or "id"),
+        title_field=str(config.get("title_field", "title") or "title"),
+        timestamp_field=str(config.get("timestamp_field", "") or ""),
+        snippet_field=str(config.get("snippet_field", "") or ""),
+        thread_field=str(config.get("thread_field", "") or ""),
+        participants_field=str(config.get("participants_field", "") or ""),
+        due_field=str(config.get("due_field", "") or ""),
+        clock=clock,
+    )
+
+
 def _build_phone_reminders(
     config: dict[str, Any],
     connector: ConnectorPort | None,
@@ -155,10 +231,14 @@ class SourceRegistry:
     def __init__(self, *, register_builtins: bool = True) -> None:
         self._factories: dict[str, SourceFactory] = {}
         self._needs_device: set[str] = set()
+        self._needs_mcp_port: set[str] = set()
+        self._needs_plugin_port: set[str] = set()
         if register_builtins:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
             self.register("connector", _build_connector)
+            self.register("mcp", _build_mcp, needs_mcp_port=True)
+            self.register("plugin", _build_plugin, needs_plugin_port=True)
             self.register("phone_reminders", _build_phone_reminders, needs_device=True)
             self.register("phone_calendar", _build_phone_calendar, needs_device=True)
 
@@ -168,6 +248,8 @@ class SourceRegistry:
         factory: SourceFactory,
         *,
         needs_device: bool = False,
+        needs_mcp_port: bool = False,
+        needs_plugin_port: bool = False,
     ) -> None:
         """Register or override a source factory under a normalized type name."""
         key = source_type.strip().lower()
@@ -178,6 +260,14 @@ class SourceRegistry:
             self._needs_device.add(key)
         else:
             self._needs_device.discard(key)
+        if needs_mcp_port:
+            self._needs_mcp_port.add(key)
+        else:
+            self._needs_mcp_port.discard(key)
+        if needs_plugin_port:
+            self._needs_plugin_port.add(key)
+        else:
+            self._needs_plugin_port.discard(key)
 
     def available_types(self) -> tuple[str, ...]:
         """Return all registered source type names in sorted order."""
@@ -190,6 +280,8 @@ class SourceRegistry:
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
         device: DevicePort | None = None,
+        mcp_port: McpToolPort | None = None,
+        plugin_port: PluginToolPort | None = None,
     ) -> SourceAdapter:
         """Instantiate one SourceAdapter from a string name or config dict."""
         if isinstance(spec, str):
@@ -213,6 +305,14 @@ class SourceRegistry:
             if device is None:
                 raise ValueError(f"Source '{source_type}' requires a DevicePort instance.")
             return factory(config, connector, clock, device)
+        if source_type in self._needs_mcp_port:
+            if mcp_port is None:
+                raise ValueError(f"Source '{source_type}' requires an McpToolPort instance.")
+            return factory(config, connector, clock, mcp_port)
+        if source_type in self._needs_plugin_port:
+            if plugin_port is None:
+                raise ValueError(f"Source '{source_type}' requires a PluginToolPort instance.")
+            return factory(config, connector, clock, plugin_port)
         return factory(config, connector, clock)
 
     def build_many(
@@ -222,6 +322,18 @@ class SourceRegistry:
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
         device: DevicePort | None = None,
+        mcp_port: McpToolPort | None = None,
+        plugin_port: PluginToolPort | None = None,
     ) -> list[SourceAdapter]:
         """Instantiate an ordered list of SourceAdapters (empty list is valid)."""
-        return [self.build(spec, connector=connector, clock=clock, device=device) for spec in specs]
+        return [
+            self.build(
+                spec,
+                connector=connector,
+                clock=clock,
+                device=device,
+                mcp_port=mcp_port,
+                plugin_port=plugin_port,
+            )
+            for spec in specs
+        ]

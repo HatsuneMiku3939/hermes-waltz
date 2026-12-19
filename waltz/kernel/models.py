@@ -336,22 +336,37 @@ def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
             continue
         if not isinstance(tool, str) or not tool.strip():
             continue
+        raw_kind = entry.get("kind")
+        if isinstance(raw_kind, str) and raw_kind.strip():
+            kind = raw_kind.strip().lower()
+        else:
+            kind = "connector"
+        if kind not in ("connector", "mcp", "plugin"):
+            continue
+        server = ""
+        if kind == "mcp":
+            raw_server = entry.get("server")
+            if not isinstance(raw_server, str) or not raw_server.strip():
+                continue
+            server = raw_server.strip()
         params = entry.get("params")
-        normalized.append(
-            {
-                "name": name.strip(),
-                "tool": tool.strip(),
-                "params": dict(params) if isinstance(params, dict) else {},
-                "items_path": str(entry.get("items_path", "") or "").strip(),
-                "id_field": str(entry.get("id_field", "id") or "id").strip() or "id",
-                "title_field": str(entry.get("title_field", "title") or "title").strip() or "title",
-                "timestamp_field": str(entry.get("timestamp_field", "") or "").strip(),
-                "snippet_field": str(entry.get("snippet_field", "") or "").strip(),
-                "thread_field": str(entry.get("thread_field", "") or "").strip(),
-                "participants_field": str(entry.get("participants_field", "") or "").strip(),
-                "due_field": str(entry.get("due_field", "") or "").strip(),
-            }
-        )
+        item: dict[str, Any] = {
+            "name": name.strip(),
+            "kind": kind,
+            "tool": tool.strip(),
+            "params": dict(params) if isinstance(params, dict) else {},
+            "items_path": str(entry.get("items_path", "") or "").strip(),
+            "id_field": str(entry.get("id_field", "id") or "id").strip() or "id",
+            "title_field": str(entry.get("title_field", "title") or "title").strip() or "title",
+            "timestamp_field": str(entry.get("timestamp_field", "") or "").strip(),
+            "snippet_field": str(entry.get("snippet_field", "") or "").strip(),
+            "thread_field": str(entry.get("thread_field", "") or "").strip(),
+            "participants_field": str(entry.get("participants_field", "") or "").strip(),
+            "due_field": str(entry.get("due_field", "") or "").strip(),
+        }
+        if kind == "mcp":
+            item["server"] = server
+        normalized.append(item)
     return normalized
 
 
