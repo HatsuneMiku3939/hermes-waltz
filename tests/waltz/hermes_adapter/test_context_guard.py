@@ -475,13 +475,22 @@ class TestContextGuard(unittest.TestCase):
             hermes_constants = modules["hermes_constants"]
             secret_scope = modules["agent.secret_scope"]
 
-            # Fake gateway.session_context with ContextVar-backed bound_session_key.
+            # Fake gateway.session_context with ContextVar-backed get_session_env
+            # matching Hermes semantics (bound ContextVar wins, even ""; unset falls back to env).
             session_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-                "test_two_profiles_bound_session_key", default=None
+                "test_two_profiles_session_key", default=None
             )
             fake_gateway = types.ModuleType("gateway")
             fake_session_ctx = types.ModuleType("gateway.session_context")
-            fake_session_ctx.bound_session_key = session_var.get  # type: ignore[attr-defined]
+
+            def _fake_get_session_env(name: str, default: str = "") -> str:
+                if name == "HERMES_SESSION_KEY":
+                    val = session_var.get()
+                    if val is not None:
+                        return val
+                return os.getenv(name, default)
+
+            fake_session_ctx.get_session_env = _fake_get_session_env  # type: ignore[attr-defined]
             fake_gateway.session_context = fake_session_ctx  # type: ignore[attr-defined]
 
             # Mutable per-phase fixtures and thread-safe observers.
@@ -954,16 +963,20 @@ class TestContextGuard(unittest.TestCase):
                     self.assertFalse((home_a / "sessions" / "shared-ephemeral-99.session").exists())
                     self.assertFalse((home_b / "sessions" / "shared-ephemeral-99.session").exists())
 
-                    # 3. Missing bound_session_key fails closed for waltz_get_wake_payload even
-                    #    though os.environ contains stale HERMES_SESSION_KEY / SESSION_KEY values.
-                    self.assertIsNone(session_var.get())
+                    # 3. Cleared gateway session context (matching clear_session_vars setting "")
+                    #    fails closed for waltz_get_wake_payload even if os.environ has stale
+                    #    HERMES_SESSION_KEY / SESSION_KEY values.
                     self.assertEqual(os.environ.get("HERMES_SESSION_KEY"), "discord:dm:profile-a")
-                    unbound_a = json.loads(
-                        ctx_a.tools["waltz_get_wake_payload"]["handler"]({"outbox_id": 1})
-                    )
-                    unbound_b = json.loads(
-                        ctx_b.tools["waltz_get_wake_payload"]["handler"]({"outbox_id": 1})
-                    )
+                    tok_cleared = session_var.set("")
+                    try:
+                        unbound_a = json.loads(
+                            ctx_a.tools["waltz_get_wake_payload"]["handler"]({"outbox_id": 1})
+                        )
+                        unbound_b = json.loads(
+                            ctx_b.tools["waltz_get_wake_payload"]["handler"]({"outbox_id": 1})
+                        )
+                    finally:
+                        session_var.reset(tok_cleared)
                     self.assertFalse(unbound_a["ok"])
                     self.assertEqual(unbound_a["error"], "session_key_required")
                     self.assertNotIn("Personal A Secret Mail", json.dumps(unbound_a))
@@ -971,7 +984,7 @@ class TestContextGuard(unittest.TestCase):
                     self.assertEqual(unbound_b["error"], "session_key_required")
                     self.assertNotIn("Work B Project Mail", json.dumps(unbound_b))
 
-                    # Matching bound_session_key succeeds only on its own profile's runtime.
+                    # Matching bound session key succeeds only on its own profile's runtime.
                     tok_b = session_var.set("discord:dm:profile-b")
                     try:
                         ok_b = json.loads(
@@ -1089,6 +1102,59 @@ class TestContextGuard(unittest.TestCase):
                     runtime_b.close()
                     if runtime_a_re is not None:
                         runtime_a_re.close()
+
+
+class ResolveBoundSessionKeyTests(unittest.TestCase):
+    def test_reads_public_get_session_env_and_strips_whitespace(self) -> None:
+        from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+
+        seen_calls: list[tuple[str, str]] = []
+        fake_gateway = types.ModuleType("gateway")
+        fake_session_ctx = types.ModuleType("gateway.session_context")
+
+        def _fake_get_session_env(name: str, default: str = "") -> str:
+            seen_calls.append((name, default))
+            return "  discord:thread:123  " if name == "HERMES_SESSION_KEY" else default
+
+        fake_session_ctx.get_session_env = _fake_get_session_env  # type: ignore[attr-defined]
+        fake_gateway.session_context = fake_session_ctx  # type: ignore[attr-defined]
+
+        with mock.patch.dict(
+            sys.modules,
+            {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
+        ):
+            self.assertEqual(_resolve_bound_session_key(), "discord:thread:123")
+        self.assertEqual(seen_calls, [("HERMES_SESSION_KEY", "")])
+
+    def test_returns_none_on_blank_non_string_error_or_missing_module(self) -> None:
+        from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+
+        fake_gateway = types.ModuleType("gateway")
+        fake_session_ctx = types.ModuleType("gateway.session_context")
+        fake_gateway.session_context = fake_session_ctx  # type: ignore[attr-defined]
+
+        for bad_value in ("", "   ", None, 42):
+            fake_session_ctx.get_session_env = (  # type: ignore[attr-defined]
+                lambda name, default="", _v=bad_value: _v
+            )
+            with mock.patch.dict(
+                sys.modules,
+                {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
+            ):
+                self.assertIsNone(_resolve_bound_session_key())
+
+        def _boom(name: str, default: str = "") -> str:
+            raise RuntimeError("session context failure")
+
+        fake_session_ctx.get_session_env = _boom  # type: ignore[attr-defined]
+        with mock.patch.dict(
+            sys.modules,
+            {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
+        ):
+            self.assertIsNone(_resolve_bound_session_key())
+
+        with mock.patch.dict(sys.modules, {"gateway.session_context": None}):
+            self.assertIsNone(_resolve_bound_session_key())
 
 
 if __name__ == "__main__":

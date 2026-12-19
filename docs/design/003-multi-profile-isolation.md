@@ -109,11 +109,11 @@ Enter the owner scope **before** lazy imports, dispatcher resolution and invocat
 
 ## Hermes Public Plugin API & Compatibility Surface
 
-Prefer the public module entries `hermes_constants` and `agent.secret_scope` in Hermes `hermes_cli/data/plugin_api.json`. Keep legacy `hermes_cli.profile_env.is_process_home` and `tui_gateway.launch_profile_policy` (`launch_body`, `owner_secret_scope`) behind the adapter's launch-policy boundary. Do not import a private child-environment builder or hide private imports dynamically.
+Prefer the public entries `hermes_constants`, `agent.secret_scope`, and `gateway.session_context:get_session_env` in Hermes `hermes_cli/data/plugin_api.json`. Keep legacy `hermes_cli.profile_env.is_process_home` and `tui_gateway.launch_profile_policy` (`launch_body`, `owner_secret_scope`) behind the adapter's launch-policy boundary. Do not import a private child-environment builder or hide private imports dynamically.
 
-Two existing dependencies have narrower contracts than their apparent alternatives:
+Session lookup and connector dispatch boundaries:
 
-- `gateway.session_context.bound_session_key` checks actual session binding for protected wake payloads. Public `get_session_env` can fall back to the process environment. A stale launch key must not authorize a caller with no bound session.
+- `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` is the public API for reading the calling session key (matching `hermes_cli/plugin_session.py:session_key()`). Hermes gateway propagates `HERMES_SESSION_KEY` via task-local `ContextVar`s without writing it to `os.environ`, cleared gateway contexts mask `os.environ` with `""`, and Waltz's `build_subprocess_env()` strips `HERMES_SESSION_*` from spawned child processes. (Outside a bound or cleared gateway turn, `get_session_env` falls back to `os.environ`, which assumes the caller's process environment is not pre-populated with a foreign `HERMES_SESSION_KEY`.)
 - `tools.connectors.dispatch.dispatch_connector_call` provides in-process connector dispatch. Connector-backed sources require `plugins.isolation: in_process` where `plugins.isolation: host` lacks an equivalent facility. Successful dashboard routing through a plugin host proves neither hosted connector access nor session propagation.
 
 ---

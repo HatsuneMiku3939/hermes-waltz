@@ -344,7 +344,7 @@ Hermes Waltz supports running alongside multiple profiles in a multiplexed Herme
 - **Schedulers & route workers:** Each profile runtime captures its owner and multiplexing requirement at registration, runs periodic ticks in a clean execution context, and binds the owner scope independently for every serial or parallel route worker. Unloading one profile stops only its own scheduler.
 - **Light & full triage:** Light triage reads `$HERMES_HOME/memories/{USER.md, MEMORY.md}` and invokes `complete_structured` under the owner scope. Full triage builds an allowlisted child environment from an empty dictionary (never copying `os.environ`), pins `-p <profile>` (when applicable) to prevent sticky `active_profile` hijacking, and reuses the same isolated identity for both `hermes chat --oneshot` and ephemeral session cleanup.
 - **Dashboard & Webapp API:** `dashboard/plugin_api.py` resolves the database lazily per request against the profile home established by Hermes routing (in-process for the launch profile and via Hermes's per-profile plugin host for secondary profiles), never trusting client-supplied paths or falling back across profiles.
-- **Protected wake payloads:** `waltz_get_wake_payload` enforces fail-closed session ownership via `gateway.session_context.bound_session_key` and never trusts stale process environment session keys.
+- **Protected wake payloads:** `waltz_get_wake_payload` enforces fail-closed session ownership via `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` (matching Hermes's own `plugin_session.session_key()`), while `build_subprocess_env()` strips `HERMES_SESSION_*` from spawned Full Triage child processes.
 
 ### Verified Versions & Current Limitations
 
@@ -437,10 +437,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for individual check commands and contrib
 
 ### Known Upstream Hermes Dependencies
 
-Hermes Waltz currently relies on two private Hermes internals isolated inside `waltz/hermes_adapter/`. We plan to file upstream feature proposals on `NousResearch/hermes-agent` and migrate to official `PluginContext` APIs once available:
+Hermes Waltz isolates its remaining private Hermes internals inside `waltz/hermes_adapter/`. We plan to file upstream feature proposals on `NousResearch/hermes-agent` and migrate to official `PluginContext` APIs once available:
 
 - Background connector dispatch (`tools.connectors.dispatch.dispatch_connector_call` → planned upstream proposal for `ctx.call_connector` + `connectors.read` capability under `plugins.isolation: host`)
-- Lazy session key lookup (`gateway.session_context.bound_session_key` → planned upstream proposal for `ctx.session_key()`)
+- Host-isolated session key lookup (currently using the public in-process `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` → planned upstream proposal for `ctx.session_key()` under `plugins.isolation: host`)
 - Planned upstream proposals for declarative capability consent on `allow_gateway_injection` and lease-free background `ctx.fork_session(session_key=...)`
 
 ---
