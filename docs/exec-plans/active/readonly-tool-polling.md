@@ -47,9 +47,9 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
   Rationale: Without a separate static `config.yaml` allowlist, a deny-list alone would permit non-standard write tool names. Requiring a read verb (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`) aligns plain MCP and plugin tools with `is_readonly_connector_tool`. Ambiguous nouns (`comment`, `pull`, `issue`) stay out of the deny-list so tools like `list_comments` and `list_pull_requests` remain allowed.
   Date/Author: 2026-12-19 / Review revision
 
-- Decision: Keep the built-in device allowlist (`mobile_reminders_list`, `mobile_calendar_events`) isolated to `HermesDeviceAdapter` and never inherit it for general `custom_sources` `kind: "plugin"` entries.
-  Rationale: Preserves backward compatibility for existing `phone_reminders` and `phone_calendar` routes (note that `mobile_calendar_events` has no read verb token) without loosening validation for general custom plugin sources.
-  Date/Author: 2026-12-18 / Engineering
+- Decision: Allow first-class source adapters to declare code-reviewed `builtin_mcp_allowlist` / `builtin_plugin_allowlist` entries on their dedicated `HermesReadOnlyToolAdapter` instance while keeping dynamic `custom_sources` strictly filtered by `READONLY_ACTION_VERBS` + deny-list.
+  Rationale: First-class sources (starting with `phone_reminders` and `phone_calendar`, where `mobile_calendar_events` has no read verb token) can freely target vetted read-only tools regardless of naming convention, while dynamic `custom_sources` remain protected by deterministic read-verb filtering without inheriting any first-class allowlist.
+  Date/Author: 2026-12-19 / Review revision
 
 
 ## Outcomes & Retrospective
@@ -177,7 +177,12 @@ In `waltz/sources/tool_port.py` (pure Python, zero Hermes imports), define:
         ) -> dict[str, Any]: ...
 
     def tokenize_tool_name(name: str) -> frozenset[str]: ...
-    def validate_mcp_tool_policy(server: str, tool: str) -> dict[str, Any] | None: ...
+    def validate_mcp_tool_policy(
+        server: str,
+        tool: str,
+        *,
+        builtin_allowlist: frozenset[str] = frozenset(),
+    ) -> dict[str, Any] | None: ...
     def validate_plugin_tool_policy(
         tool: str,
         *,
@@ -218,6 +223,7 @@ In `waltz/hermes_adapter/tool_port.py` (lazy Hermes imports only), define:
             *,
             ctx: Any = None,
             owner_home: Path | str | None = None,
+            builtin_mcp_allowlist: frozenset[str] = frozenset(),
             builtin_plugin_allowlist: frozenset[str] = frozenset(),
             timeout_sec: float = 30.0,
             call_mcp_fn: Callable[..., Any] | None = None,

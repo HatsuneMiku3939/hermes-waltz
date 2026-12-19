@@ -41,7 +41,7 @@ Operators add and remove read-only MCP or plugin sources dynamically per route t
 
 - **Explicit route-level opt-in**: Only the exact `server` + `tool` (for `kind: "mcp"`) or `tool` (for `kind: "plugin"`) explicitly configured in a route's `custom_sources` is polled.
 - **Hermes server-level gate for MCP**: Plain MCP calls go through `ctx.call_mcp(server, tool, ...)`, which enforces Hermes's own per-profile `plugins.entries.<plugin_id>.mcp_allowlist` in `config.yaml` (default-deny). Removing a server from `mcp_allowlist` revokes access immediately on the next poll without restarting the gateway.
-- **Built-in phone source compatibility**: Built-in `phone_reminders` and `phone_calendar` sources retain their dedicated built-in device allowlist (`mobile_reminders_list`, `mobile_calendar_events`) inside `HermesDeviceAdapter`. General `custom_sources` entries with `kind: "plugin"` do not inherit the built-in device allowlist.
+- **First-class source `builtin_allowlist` extension**: First-class built-in source adapters (starting with `phone_reminders` and `phone_calendar`, which call `mobile_reminders_list` and `mobile_calendar_events`) may declare an explicit, code-reviewed `builtin_allowlist` on their dedicated adapter instance (`builtin_mcp_allowlist` for `"<server>/<tool>"` or `builtin_plugin_allowlist` for `"<tool>"`). Tools listed in a first-class adapter's `builtin_allowlist` bypass the read-verb naming requirement so first-class adapters can call vetted read-only tools whose names do not contain a standard read verb (such as `mobile_calendar_events`). Dynamic `custom_sources` entries never inherit any first-class `builtin_allowlist`.
 
 ### Deterministic Read-Only Policy (Save-Time + Pre-Dispatch)
 
@@ -58,7 +58,7 @@ Every plain MCP or plugin tool configured in `custom_sources` must pass determin
 2. **Tokenized Read-Only Verb Requirement & Write/Execution Deny-List**:
    - Tokenize `tool` across camelCase boundaries and delimiters (`_`, `-`, `.`, `/`, `:`) into uppercase tokens.
    - **Write/execution deny-list (checked first)**: reject if any token matches `WRITE_ACTION_VERBS` or execution/mutation verbs (`EXECUTE`, `EXEC`, `RUN`, `EVAL`, `SHELL`, `BASH`, `INSTALL`, `UNINSTALL`, `AUTHORIZE`, `CONNECT`, `DISCONNECT`, `BIND`, `UNBIND`, `CONFIGURE`, `MARK`, `MUTE`, `UNMUTE`, `SUBSCRIBE`, `UNSUBSCRIBE`, `TRIGGER`, `INVOKE`, `SPAWN`, `KILL`, `STOP`, `START`, `RESTART`, `ENABLE`, `DISABLE`, `REVOKE`, `GRANT`, `SUBMIT`, `ASSIGN`, `UNASSIGN`, `EDIT`, `RENAME`, `COPY`, `UPLOAD`, `IMPORT`, `MUTATE`, `PUSH`, `COMMIT`, `FORK`, `LOCK`, `UNLOCK`, `REOPEN`). Ambiguous nouns (`comment`, `pull`, `issue`) stay out of the deny-list so read tools like `list_comments` and `list_pull_requests` remain allowed.
-   - **Read-only verb allowlist (required)**: at least one token must match `READONLY_ACTION_VERBS` (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), matching `is_readonly_connector_tool`. Non-standard noun-only tool names without a read verb are rejected fail-closed (built-in `mobile_calendar_events` passes only on the dedicated `HermesDeviceAdapter` path via `builtin_allowlist`).
+   - **Read-only verb allowlist (required for dynamic `custom_sources`)**: at least one token must match `READONLY_ACTION_VERBS` (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), matching `is_readonly_connector_tool`. Non-standard noun-only tool names without a read verb are rejected fail-closed for dynamic `custom_sources`, while first-class source adapters may permit specific vetted tools via their `builtin_allowlist` option (for example, `mobile_calendar_events` on `HermesDeviceAdapter`).
 
 3. **Save-Time + Pre-Dispatch Enforcement & Revocation**:
    - **Save-time (`waltz_configure` and `dashboard/plugin_api.py`)**: Reject unknown kinds, missing `server` on `kind: "mcp"`, and any tool failing policy validation before writing to SQLite.
@@ -98,7 +98,7 @@ Zero Hermes imports. Defines:
   ```
 - Pure policy validators:
   - `tokenize_tool_name(name: str) -> frozenset[str]`
-  - `validate_mcp_tool_policy(server: str, tool: str) -> dict[str, Any] | None`
+  - `validate_mcp_tool_policy(server: str, tool: str, *, builtin_allowlist: frozenset[str] = frozenset()) -> dict[str, Any] | None`
   - `validate_plugin_tool_policy(tool: str, *, builtin_allowlist: frozenset[str] = frozenset()) -> dict[str, Any] | None`
 - Shared error extraction helper `extract_tool_error(response: Any) -> str | None`.
 
@@ -114,9 +114,9 @@ Extract the item discovery, dotted-path extraction, participant normalization, b
 
 Implements `HermesReadOnlyToolAdapter`:
 
-- Constructor accepts `ctx`, `owner_home`, optional `builtin_plugin_allowlist: frozenset[str] = frozenset()`, optional `timeout_sec: float = 30.0`, and optional test injection hooks (`call_mcp_fn`, `dispatch_tool_fn`).
+- Constructor accepts `ctx`, `owner_home`, optional `builtin_mcp_allowlist: frozenset[str] = frozenset()`, optional `builtin_plugin_allowlist: frozenset[str] = frozenset()`, optional `timeout_sec: float = 30.0`, and optional test injection hooks (`call_mcp_fn`, `dispatch_tool_fn`).
 - **Plain MCP dispatch (`call_readonly_mcp`)**:
-  1. Run `validate_mcp_tool_policy(server, tool)`.
+  1. Run `validate_mcp_tool_policy(server, tool, builtin_allowlist=self._builtin_mcp_allowlist)`.
   2. Inside `bind_profile_scope(self._owner_home)`, call `ctx.call_mcp(server, tool, arguments=arguments, timeout=timeout)`.
   3. Catch `PermissionError` (Hermes `mcp_allowlist` denial or revocation) and return `{"ok": False, "error": {"code": "POLICY_DENIED", "message": ...}}`.
   4. Catch other exceptions and return a redacted `PROVIDER_ERROR`.
