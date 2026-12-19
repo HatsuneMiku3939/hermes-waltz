@@ -219,7 +219,8 @@ class LoopbackOllamaServer:
                     f"Ollama pull succeeded for {model_name!r}, but model not listed in /api/tags"
                 )
 
-        details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+        raw_details = entry.get("details")
+        details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
         return OllamaModelInfo(
             name=str(entry.get("name") or model_name),
             digest=str(entry.get("digest") or ""),

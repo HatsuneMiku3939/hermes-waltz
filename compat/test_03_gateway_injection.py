@@ -101,7 +101,7 @@ async def _setup_gateway(
                 "result": bool(result),
             }
         )
-        return result
+        return bool(result)
 
     monkeypatch.setattr(adapter, "send", _recording_send)
     monkeypatch.setattr(runner, "_handle_message_with_agent", _scripted_turn)

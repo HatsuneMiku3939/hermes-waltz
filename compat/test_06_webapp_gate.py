@@ -567,7 +567,7 @@ def test_06_webapp_multi_profile_routing_and_host_isolation(
         access_log=False,
     )
     server = uvicorn.Server(uv_config)
-    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    server.install_signal_handlers = lambda: None
     server_thread = threading.Thread(target=server.run, name="compat-webapp-loopback", daemon=True)
     server_thread.start()
 

@@ -265,11 +265,11 @@ def reset_hermes_inprocess_state(hermes_home: Path, home_dir: Path) -> None:
 
     # Clear cached plugin manager and pinned process home if already imported.
     if "hermes_constants" in sys.modules:
-        hc = sys.modules["hermes_constants"]
+        hc: Any = sys.modules["hermes_constants"]
         if hasattr(hc, "_PINNED_PROCESS_HERMES_HOME"):
             hc._PINNED_PROCESS_HERMES_HOME = None
     if "hermes_cli.plugins" in sys.modules:
-        pm = sys.modules["hermes_cli.plugins"]
+        pm: Any = sys.modules["hermes_cli.plugins"]
         mgr = getattr(pm, "_plugin_manager", None)
         if mgr is not None:
             with suppress(Exception):
@@ -278,7 +278,7 @@ def reset_hermes_inprocess_state(hermes_home: Path, home_dir: Path) -> None:
     if "gateway.session_context" in sys.modules:
         sys.modules["gateway.session_context"].reset_session_vars()
     if "agent.secret_scope" in sys.modules:
-        ss = sys.modules["agent.secret_scope"]
+        ss: Any = sys.modules["agent.secret_scope"]
         if hasattr(ss, "_MULTIPLEX_ACTIVE"):
             ss._MULTIPLEX_ACTIVE = False
         if hasattr(ss, "_AUTO_PINNED_HOME"):
