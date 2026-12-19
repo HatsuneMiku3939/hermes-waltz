@@ -39,7 +39,6 @@ from compat.harness import (
     find_free_loopback_port,
     reset_hermes_inprocess_state,
 )
-from waltz.hermes_adapter.db_path import record_active_db_path
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
 from waltz.kernel.store import WaltzStore
@@ -69,7 +68,7 @@ def _seed_isolated_waltz_db(
     route_id: str = "personal",
     session_key: str = "agent:main:discord:dm:42",
     triage_instructions: str = "",
-    data_subdir: str = "agent-plugin-hermes-waltz-compat",
+    data_subdir: str = "hermes-waltz",
 ) -> tuple[Path, int]:
     """Create a real Waltz SQLite DB with one bound route and one recorded wake run."""
     data_dir = hermes_home / "plugin-data" / data_subdir
@@ -116,7 +115,6 @@ def _seed_isolated_waltz_db(
         assert total >= 1 and runs, "Expected at least one recorded run after bind_route"
         run_id = int(runs[0]["id"])
 
-    record_active_db_path(db_path, hermes_home=hermes_home)
     return db_path, run_id
 
 
@@ -537,14 +535,12 @@ def test_06_webapp_multi_profile_routing_and_host_isolation(
         route_id="shared",
         session_key="agent:main:discord:dm:profile-a",
         triage_instructions="PROFILE_A_INSTRUCTIONS",
-        data_subdir="agent-plugin-hermes-waltz-a",
     )
     db_b, _ = _seed_isolated_waltz_db(
         profile_b_home,
         route_id="shared",
         session_key="agent:main:discord:dm:profile-b",
         triage_instructions="PROFILE_B_INSTRUCTIONS",
-        data_subdir="agent-plugin-hermes-waltz-b",
     )
 
     from hermes_cli import plugins as plugins_mod

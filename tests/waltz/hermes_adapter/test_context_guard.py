@@ -25,7 +25,6 @@ from tests.waltz.hermes_adapter._fakes import (
 from tests.waltz.hermes_adapter.test_profile_scope import FakeHermesRuntime
 from waltz.hermes_adapter import (
     WaltzPluginRuntime,
-    pointer_file_path,
     register,
     resolve_active_db_path,
 )
@@ -34,39 +33,63 @@ from waltz.kernel.store import WaltzStore
 
 
 class TestContextGuard(unittest.TestCase):
-    def test_runtime_records_pointer_only_when_owner_home_or_under_hermes_home(self) -> None:
+    def test_runtime_uses_public_storage_under_plugin_data_and_migrates_legacy_db(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             hermes_home = root / "hermes-home"
             external_data = root / "external-data"
 
             with mock.patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}, clear=False):
-                # Temp data_dir outside HERMES_HOME without owner_home -> no pointer written.
+                # Temp data_dir outside HERMES_HOME without owner_home stays in external_data.
                 ctx_external = StubPluginContext(external_data)
                 rt_external = WaltzPluginRuntime(ctx_external)
                 rt_external.close()
-                self.assertFalse(pointer_file_path(hermes_home).exists())
+                self.assertTrue((external_data / "waltz.db").is_file())
+                self.assertIsNone(resolve_active_db_path(hermes_home=hermes_home))
 
-                # data_dir under HERMES_HOME but outside plugin-data -> no pointer written.
+                # data_dir under HERMES_HOME but outside plugin-data stays in that directory.
                 non_plugin_data = hermes_home / "custom-subdir"
                 ctx_non_plugin = StubPluginContext(non_plugin_data)
                 rt_non_plugin = WaltzPluginRuntime(ctx_non_plugin)
                 rt_non_plugin.close()
-                self.assertFalse(pointer_file_path(hermes_home).exists())
+                self.assertTrue((non_plugin_data / "waltz.db").is_file())
+                self.assertIsNone(resolve_active_db_path(hermes_home=hermes_home))
 
-                # data_dir canonically inside HERMES_HOME/plugin-data -> pointer written.
+                # data_dir inside HERMES_HOME/plugin-data migrates legacy DB into
+                # plugin-data/hermes-waltz/waltz.db without writing any pointer file.
                 under_home_data = hermes_home / "plugin-data" / "agent-plugin-hermes-waltz-1234"
+                legacy_db = under_home_data / "waltz.db"
+                with WaltzStore(legacy_db) as legacy_store:
+                    legacy_store.upsert_route(
+                        RouteConfig(
+                            route_id="migrated",
+                            session_key="discord:dm:legacy",
+                            sources=(),
+                            poll_interval_sec=600,
+                            timezone="UTC",
+                        ),
+                        "2026-12-18T00:00:00+00:00",
+                    )
+
                 ctx_under = StubPluginContext(under_home_data)
                 rt_under = WaltzPluginRuntime(ctx_under)
-                rt_under.close()
-                self.assertEqual(
-                    resolve_active_db_path(hermes_home=hermes_home),
-                    (under_home_data / "waltz.db").resolve(),
-                )
+                try:
+                    expected_db = (
+                        hermes_home / "plugin-data" / "hermes-waltz" / "waltz.db"
+                    ).resolve()
+                    self.assertEqual(rt_under.db_path.resolve(), expected_db)
+                    self.assertEqual(resolve_active_db_path(hermes_home=hermes_home), expected_db)
+                    self.assertIsNotNone(rt_under.store.get_route("migrated"))
+                    self.assertTrue(legacy_db.is_file())
+                    self.assertFalse(
+                        (hermes_home / "plugin-data" / "hermes-waltz-db-path.txt").exists()
+                    )
+                finally:
+                    rt_under.close()
 
                 # Explicit owner_home with external data_dir outside <owner_home>/plugin-data
-                # opens data_dir/waltz.db normally in non-multiplexed mode but MUST NOT write
-                # a pointer into owner_home/plugin-data.
+                # opens data_dir/waltz.db normally in non-multiplexed mode without touching
+                # owner_home/plugin-data.
                 owner_home = root / "explicit-owner"
                 ctx_owner_external = StubPluginContext(
                     external_data / "sub",
@@ -75,11 +98,10 @@ class TestContextGuard(unittest.TestCase):
                 rt_owner_external = WaltzPluginRuntime(ctx_owner_external)
                 rt_owner_external.close()
                 self.assertTrue((external_data / "sub" / "waltz.db").is_file())
-                self.assertFalse(pointer_file_path(owner_home).exists())
                 self.assertIsNone(resolve_active_db_path(hermes_home=owner_home))
 
                 # Explicit owner_home with data_dir canonically inside <owner_home>/plugin-data
-                # writes the pointer under owner_home.
+                # resolves to <owner_home>/plugin-data/hermes-waltz/waltz.db.
                 owner_plugin_data = owner_home / "plugin-data" / "agent-plugin-hermes-waltz-5678"
                 ctx_owner_valid = StubPluginContext(
                     owner_plugin_data,
@@ -87,9 +109,13 @@ class TestContextGuard(unittest.TestCase):
                 )
                 rt_owner_valid = WaltzPluginRuntime(ctx_owner_valid)
                 rt_owner_valid.close()
+                expected_owner_db = (
+                    owner_home / "plugin-data" / "hermes-waltz" / "waltz.db"
+                ).resolve()
+                self.assertEqual(rt_owner_valid.db_path.resolve(), expected_owner_db)
                 self.assertEqual(
                     resolve_active_db_path(hermes_home=owner_home),
-                    (owner_plugin_data / "waltz.db").resolve(),
+                    expected_owner_db,
                 )
 
     def test_runtime_rejects_conflicting_owner_home_and_storage_without_touching_dbs(self) -> None:
@@ -124,8 +150,8 @@ class TestContextGuard(unittest.TestCase):
                         StubPluginContext(b_data, config={"owner_home": str(profile_a)})
                     )
                 self.assertFalse(b_data.exists())
-                self.assertFalse(pointer_file_path(profile_a).exists())
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
 
                 # 2. Sibling profile data_dir with owner_home=A must be rejected.
                 sib_data = sibling_b / "plugin-data" / "hermes-waltz"
@@ -134,8 +160,8 @@ class TestContextGuard(unittest.TestCase):
                         StubPluginContext(sib_data, config={"owner_home": str(profile_a)})
                     )
                 self.assertFalse(sib_data.exists())
-                self.assertFalse(pointer_file_path(profile_a).exists())
-                self.assertFalse(pointer_file_path(sibling_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
+                self.assertIsNone(resolve_active_db_path(hermes_home=sibling_b))
 
                 # 3. Symlinked data_dir under B/plugin-data redirecting into A/plugin-data.
                 b_plugin_data = profile_b / "plugin-data"
@@ -146,7 +172,7 @@ class TestContextGuard(unittest.TestCase):
                     WaltzPluginRuntime(
                         StubPluginContext(b_link_data, config={"owner_home": str(profile_b)})
                     )
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
                 self.assertEqual(a_db.read_bytes(), a_db_before)
                 b_link_data.unlink()
 
@@ -160,7 +186,7 @@ class TestContextGuard(unittest.TestCase):
                         StubPluginContext(b_link_outside, config={"owner_home": str(profile_b)})
                     )
                 self.assertFalse((outside_dir / "waltz.db").exists())
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
                 b_link_outside.unlink()
 
                 # 5. Real data_dir under B/plugin-data with waltz.db symlinked to A's waltz.db.
@@ -171,7 +197,7 @@ class TestContextGuard(unittest.TestCase):
                     WaltzPluginRuntime(
                         StubPluginContext(b_real_data, config={"owner_home": str(profile_b)})
                     )
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
                 self.assertEqual(a_db.read_bytes(), a_db_before)
                 (b_real_data / "waltz.db").unlink()
                 b_real_data.rmdir()
@@ -190,7 +216,7 @@ class TestContextGuard(unittest.TestCase):
                         )
                     )
                 self.assertFalse((profile_a / "plugin-data" / "hermes-waltz").exists())
-                self.assertFalse(pointer_file_path(profile_a).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
 
             # 7. Active multiplexed Hermes context naming B rejects conflicting explicit
             #    owner_home=A and rejects external data_dir outside B/plugin-data.
@@ -214,17 +240,17 @@ class TestContextGuard(unittest.TestCase):
                     WaltzPluginRuntime(
                         StubPluginContext(a_data, config={"owner_home": str(profile_a)})
                     )
-                self.assertFalse(pointer_file_path(profile_a).exists())
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
 
                 ext_dir = root / "multiplex-external"
                 with self.assertRaisesRegex(ValueError, "multiplexed"):
                     WaltzPluginRuntime(StubPluginContext(ext_dir))
                 self.assertFalse(ext_dir.exists())
-                self.assertFalse(pointer_file_path(profile_b).exists())
+                self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
 
                 # Valid registration for active profile B succeeds, wires owner_home into all
-                # adapters, and publishes pointer strictly under B/plugin-data.
+                # adapters, and stores waltz.db strictly under B/plugin-data/hermes-waltz.
                 valid_b_data = profile_b / "plugin-data" / "agent-plugin-hermes-waltz-valid"
                 runtime_b = WaltzPluginRuntime(StubPluginContext(valid_b_data))
                 try:
@@ -235,11 +261,15 @@ class TestContextGuard(unittest.TestCase):
                     self.assertEqual(runtime_b.builtin_plugin_port._owner_home, profile_b)
                     assert runtime_b.filter_port is not None
                     self.assertEqual(runtime_b.filter_port._hermes_home, profile_b)
+                    expected_b_db = (
+                        profile_b / "plugin-data" / "hermes-waltz" / "waltz.db"
+                    ).resolve()
+                    self.assertEqual(runtime_b.db_path.resolve(), expected_b_db)
                     self.assertEqual(
                         resolve_active_db_path(hermes_home=profile_b),
-                        (valid_b_data / "waltz.db").resolve(),
+                        expected_b_db,
                     )
-                    self.assertFalse(pointer_file_path(profile_a).exists())
+                    self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
                 finally:
                     runtime_b.close()
 
@@ -273,7 +303,7 @@ class TestContextGuard(unittest.TestCase):
                     )
                 store_cls.assert_not_called()
             self.assertFalse(a_mux_data.exists())
-            self.assertFalse(pointer_file_path(profile_a).exists())
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
 
             # 1b. Multiplexing active + hermes_constants present without get_hermes_home -> fail closed.
             hc_no_getter = types.ModuleType("hermes_constants")
@@ -295,10 +325,10 @@ class TestContextGuard(unittest.TestCase):
                     )
                 store_cls.assert_not_called()
             self.assertFalse(a_mux_data_2.exists())
-            self.assertFalse(pointer_file_path(profile_a).exists())
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
 
             # 2. Hermes installed, multiplexing off, active home B known, routing-home API
-            #    unavailable -> reject explicit owner_home=A + A's storage before mkdir/store/pointer.
+            #    unavailable -> reject explicit owner_home=A + A's storage before mkdir/store.
             secret_scope.is_multiplex_active = lambda: False
             hc_no_routing = types.ModuleType("hermes_constants")
             hc_no_routing.get_hermes_home = lambda: str(profile_b)
@@ -320,8 +350,8 @@ class TestContextGuard(unittest.TestCase):
                     )
                 store_cls.assert_not_called()
             self.assertFalse(a_conflict_data.exists())
-            self.assertFalse(pointer_file_path(profile_a).exists())
-            self.assertFalse(pointer_file_path(profile_b).exists())
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_a))
+            self.assertIsNone(resolve_active_db_path(hermes_home=profile_b))
 
             # 3. Standalone mode (hermes_constants absent, multiplexing off) remains preserved.
             standalone_data = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-standalone"
@@ -337,10 +367,14 @@ class TestContextGuard(unittest.TestCase):
                     StubPluginContext(standalone_data, config={"owner_home": str(profile_a)})
                 )
                 try:
-                    self.assertTrue((standalone_data / "waltz.db").is_file())
+                    expected_standalone_db = (
+                        profile_a / "plugin-data" / "hermes-waltz" / "waltz.db"
+                    ).resolve()
+                    self.assertEqual(rt.db_path.resolve(), expected_standalone_db)
+                    self.assertTrue(expected_standalone_db.is_file())
                     self.assertEqual(
                         resolve_active_db_path(hermes_home=profile_a),
-                        (standalone_data / "waltz.db").resolve(),
+                        expected_standalone_db,
                     )
                 finally:
                     rt.close()

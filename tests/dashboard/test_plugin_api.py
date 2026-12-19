@@ -16,7 +16,6 @@ from typing import Any
 from unittest import mock
 
 from dashboard.plugin_api import WaltzDashboardService, create_router
-from waltz.hermes_adapter.db_path import pointer_file_path, record_active_db_path
 from waltz.kernel.models import (
     DEFAULT_BRIEF_INSTRUCTIONS,
     DEFAULT_TRIAGE_INSTRUCTIONS,
@@ -1034,8 +1033,8 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             profile_a = root / "profile-a"
             profile_b = profile_a / "profiles" / "work"
 
-            db_a = profile_a / "plugin-data" / "agent-plugin-hermes-waltz-aaa" / "waltz.db"
-            db_b = profile_b / "plugin-data" / "agent-plugin-hermes-waltz-bbb" / "waltz.db"
+            db_a = profile_a / "plugin-data" / "hermes-waltz" / "waltz.db"
+            db_b = profile_b / "plugin-data" / "hermes-waltz" / "waltz.db"
 
             def _seed_shared_route(
                 db_path: Path,
@@ -1080,8 +1079,6 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 label="Profile-B",
                 instructions="PROFILE_B_BRIEF",
             )
-            record_active_db_path(db_a, hermes_home=profile_a)
-            record_active_db_path(db_b, hermes_home=profile_b)
 
             home_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
                 "test_dashboard_profile_home", default=None
@@ -1189,7 +1186,6 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 # 3. Missing B storage returns empty overview and 404 on wake, never exposing A
                 #    (even when client headers attempt to spoof profile A).
                 db_b.unlink()
-                pointer_file_path(profile_b).unlink()
                 spoofed_headers = {
                     "X-Hermes-Profile": "default",
                     "X-Hermes-Home": str(profile_a),
@@ -1206,37 +1202,23 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                 )
                 self.assertEqual(missing_wake.status_code, 404)
 
-                # 4. Foreign pointer in B pointing to A's waltz.db is rejected.
-                b_ptr = pointer_file_path(profile_b)
-                b_ptr.write_text(str(db_a.resolve()) + "\n", encoding="utf-8")
-                foreign_overview = client_b.get("/api/plugins/hermes-waltz/overview")
-                self.assertEqual(foreign_overview.status_code, 200)
-                self.assertIsNone(foreign_overview.json()["db_path"])
-                self.assertEqual(foreign_overview.json()["routes"], [])
+                # 4. Stale pointer files and legacy hashed directories in B are ignored.
+                b_plugin_data = profile_b / "plugin-data"
+                (b_plugin_data / "hermes-waltz-db-path.txt").write_text(
+                    str(db_a.resolve()) + "\n", encoding="utf-8"
+                )
+                evil_hashed = b_plugin_data / "agent-plugin-hermes-waltz-evil"
+                evil_hashed.symlink_to(db_a.parent, target_is_directory=True)
+                legacy_overview = client_b.get("/api/plugins/hermes-waltz/overview")
+                self.assertEqual(legacy_overview.status_code, 200)
+                self.assertIsNone(legacy_overview.json()["db_path"])
+                self.assertEqual(legacy_overview.json()["routes"], [])
                 self.assertEqual(
                     client_b.post("/api/plugins/hermes-waltz/routes/shared/wake").status_code,
                     404,
                 )
 
-                # 5. Relative pointer in B is rejected.
-                b_ptr.write_text(
-                    "../../plugin-data/agent-plugin-hermes-waltz-aaa/waltz.db\n",
-                    encoding="utf-8",
-                )
-                rel_overview = client_b.get("/api/plugins/hermes-waltz/overview")
-                self.assertEqual(rel_overview.status_code, 200)
-                self.assertIsNone(rel_overview.json()["db_path"])
-                self.assertEqual(rel_overview.json()["routes"], [])
-
-                # 6. Symlink escaping B/plugin-data into A is rejected in pointer AND scan.
-                b_plugin_data = profile_b / "plugin-data"
-                escape_ptr_dir = b_plugin_data / "ptr-escape"
-                escape_ptr_dir.symlink_to(db_a.parent, target_is_directory=True)
-                b_ptr.write_text(str(escape_ptr_dir / "waltz.db") + "\n", encoding="utf-8")
-
-                evil_hashed = b_plugin_data / "agent-plugin-hermes-waltz-evil"
-                evil_hashed.symlink_to(db_a.parent, target_is_directory=True)
-
+                # 5. Symlinked waltz.db inside B/plugin-data/hermes-waltz escaping to A is rejected.
                 evil_direct_dir = b_plugin_data / "hermes-waltz"
                 evil_direct_dir.mkdir(parents=True, exist_ok=True)
                 (evil_direct_dir / "waltz.db").symlink_to(db_a)

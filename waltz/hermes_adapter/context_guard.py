@@ -9,9 +9,6 @@ from typing import Any
 from waltz.hermes_adapter.db_path import (
     canonical_plugin_data_dir,
     infer_plugin_data_owner_home,
-    is_within_plugin_data,
-    pointer_file_path,
-    record_active_db_path,
 )
 
 logger = logging.getLogger("waltz.hermes_adapter.plugin")
@@ -200,17 +197,3 @@ class _ContextGuardMixin:
                     f"Resolved {label} ({target}) belongs to Hermes home ({resolved_owner}), "
                     f"which conflicts with owner_home ({owner_home})"
                 )
-
-    def _maybe_record_active_db_path(
-        self,
-        *,
-        data_dir: Path,
-        owner_home: Path,
-    ) -> None:
-        pointer = pointer_file_path(owner_home)
-        if (
-            is_within_plugin_data(data_dir, owner_home)
-            and is_within_plugin_data(self.db_path, owner_home)
-            and is_within_plugin_data(pointer, owner_home)
-        ):
-            record_active_db_path(self.db_path, hermes_home=owner_home)

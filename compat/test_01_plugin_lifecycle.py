@@ -208,7 +208,7 @@ def test_01_multi_profile_lifecycle_isolation(
     """Two distinct profiles loaded via real per-home PluginManagers stay isolated through unload."""
     from hermes_yaml import safe_dump
 
-    from waltz.hermes_adapter.db_path import pointer_file_path, resolve_active_db_path
+    from waltz.hermes_adapter.db_path import resolve_active_db_path
     from waltz.kernel.store import WaltzStore
 
     profile_a = create_isolated_profile(
@@ -304,14 +304,14 @@ def test_01_multi_profile_lifecycle_isolation(
             secret_scope.reset_multiplex_context(mux_tok)
             hermes_constants.reset_hermes_home_override(home_tok)
 
-        # 3. Verify independent waltz.db files and pointer files strictly under each owner.
+        # 3. Verify independent waltz.db files strictly under each owner's plugin storage.
         db_a = runtime_a.db_path.resolve()
         db_b = runtime_b.db_path.resolve()
         assert db_a != db_b
-        assert db_a.is_relative_to((profile_a.hermes_home / "plugin-data").resolve())
-        assert db_b.is_relative_to((profile_b_home / "plugin-data").resolve())
-        assert pointer_file_path(profile_a.hermes_home).is_file()
-        assert pointer_file_path(profile_b_home).is_file()
+        assert (
+            db_a == (profile_a.hermes_home / "plugin-data" / "hermes-waltz" / "waltz.db").resolve()
+        )
+        assert db_b == (profile_b_home / "plugin-data" / "hermes-waltz" / "waltz.db").resolve()
         assert resolve_active_db_path(hermes_home=profile_a.hermes_home) == db_a
         assert resolve_active_db_path(hermes_home=profile_b_home) == db_b
 

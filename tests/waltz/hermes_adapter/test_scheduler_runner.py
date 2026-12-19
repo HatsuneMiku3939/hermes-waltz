@@ -218,6 +218,13 @@ class TestSchedulerRunner(unittest.TestCase):
                         secret_scope.reset_multiplex_context(mux_tok)
                     hermes_constants.reset_hermes_home_override(home_tok)
 
+            def _reset_profile_dbs() -> None:
+                for home in (home_a, home_b):
+                    storage_dir = home / "plugin-data" / "hermes-waltz"
+                    if storage_dir.is_dir():
+                        for db_file in storage_dir.glob("waltz.db*"):
+                            db_file.unlink(missing_ok=True)
+
             with (
                 mock.patch.dict(sys.modules, modules),
                 mock.patch.dict(os.environ, {"HERMES_HOME": ambient_env_home}, clear=False),
@@ -225,6 +232,7 @@ class TestSchedulerRunner(unittest.TestCase):
                 # 1. Task-only multiplex preservation, async tick, clean context (no retained
                 #    registering credentials), credential rotation, and active process multiplex.
                 with self.subTest("task_only_multiplex_async_tick_and_rotation"):
+                    _reset_profile_dbs()
                     clock_a = FakeClock(datetime(2026, 12, 18, 10, 0, tzinfo=UTC))
                     clock_b = FakeClock(datetime(2026, 12, 18, 10, 0, tzinfo=UTC))
                     obs_a: list[dict[str, Any]] = []
@@ -394,6 +402,7 @@ class TestSchedulerRunner(unittest.TestCase):
                 # 2. Serial execution (max_concurrent_routes=1) AND parallel ThreadPoolExecutor
                 #    execution with 2 simultaneous route workers per runtime (4 total on barrier).
                 with self.subTest("serial_and_parallel_overlapping_workers"):
+                    _reset_profile_dbs()
                     clock_serial = FakeClock(datetime(2026, 12, 18, 11, 0, tzinfo=UTC))
                     serial_obs: list[tuple[str, dict[str, Any]]] = []
                     serial_reg = SourceRegistry()
@@ -566,6 +575,7 @@ class TestSchedulerRunner(unittest.TestCase):
                 # 3. Worker exception unwinds scope cleanly and reused thread does not inherit
                 #    the prior owner's scope.
                 with self.subTest("worker_exception_unwinds_and_reused_thread_is_clean"):
+                    _reset_profile_dbs()
                     clock_ex = FakeClock(datetime(2026, 12, 18, 13, 0, tzinfo=UTC))
                     rt_ex = _make_runtime(
                         home_b,
@@ -630,6 +640,7 @@ class TestSchedulerRunner(unittest.TestCase):
                 # 4. Plain daemon threads (start_scheduler / _run_scheduler_thread_loop) and
                 #    close() on A stopping only A while B continues processing wakes.
                 with self.subTest("daemon_thread_and_close_isolation"):
+                    _reset_profile_dbs()
                     a_ticked = threading.Event()
                     b_tick_1 = threading.Event()
                     b_tick_2 = threading.Event()
@@ -737,6 +748,7 @@ class TestSchedulerRunner(unittest.TestCase):
                 # 5. Failed bind_profile_scope at tick entry must NOT consume pending manual
                 #    wakes or dispatch work.
                 with self.subTest("failed_bind_preserves_pending_manual_wake"):
+                    _reset_profile_dbs()
                     poll_count = 0
                     reg_fail = SourceRegistry()
 
