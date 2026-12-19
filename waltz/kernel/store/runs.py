@@ -6,10 +6,13 @@ import json
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from waltz.kernel.models import SourceError, TriageDecision, normalize_remind_before_map
 from waltz.kernel.store.schema import parse_utc_timestamp
+
+if TYPE_CHECKING:
+    from waltz.kernel.models import TimerRecord
 
 _SILENT_DECISIONS = frozenset({"SILENT", "TRIAGED_SILENT", "SILENT_DUPLICATE_DIGEST"})
 _ERROR_DECISIONS = frozenset({"DELIVERY_FAILED", "TRIAGE_ERROR", "OUTBOX_EXPIRED"})
@@ -19,6 +22,14 @@ _PRUNE_DELETE_BATCH_SIZE = 500
 class _RunsStoreMixin:
     _conn: sqlite3.Connection
     _lock: threading.RLock
+
+    if TYPE_CHECKING:
+
+        @staticmethod
+        def _parse_trace_json(raw: Any) -> dict[str, Any]: ...
+        def get_route_meta(self, route_id: str) -> dict[str, Any] | None: ...
+        def list_timers(self, route_id: str, *, status: str | None = None) -> list[TimerRecord]: ...
+        def get_source_states(self, route_id: str) -> dict[str, dict[str, Any]]: ...
 
     def record_run(
         self,
@@ -346,11 +357,11 @@ class _RunsStoreMixin:
                 if _is_before_cutoff(row["created_at"])
             ]
             for i in range(0, len(triage_tokens), _PRUNE_DELETE_BATCH_SIZE):
-                chunk = triage_tokens[i : i + _PRUNE_DELETE_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
+                token_chunk = triage_tokens[i : i + _PRUNE_DELETE_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in token_chunk)
                 cursor = self._conn.execute(
                     f"DELETE FROM triage_results WHERE token IN ({placeholders})",
-                    chunk,
+                    token_chunk,
                 )
                 deleted_triage += cursor.rowcount
 

@@ -9,6 +9,8 @@ requires-python = ">=3.11,<3.15"
 dev = [
     "pytest>=8.0",
     "ruff>=0.8",
+    "mypy>=1.14",
+    "types-PyYAML",
     "fastapi",
     "httpx",
 ]
@@ -45,3 +47,25 @@ line-ending = "lf"
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q --import-mode=importlib"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+show_error_codes = true
+explicit_package_bases = true
+mypy_path = "."
+files = ["__init__.py", "waltz", "dashboard", "compat"]
+
+[[tool.mypy.overrides]]
+module = [
+    "hermes_cli.*",
+    "gateway.*",
+    "tools.*",
+    "agent.*",
+    "hermes_constants",
+    "hermes_yaml",
+    "tui_gateway.*",
+    "plugins.*",
+    "uvicorn",
+]
+ignore_missing_imports = true

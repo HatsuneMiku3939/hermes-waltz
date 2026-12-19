@@ -832,9 +832,9 @@ class WaltzKernel(
 
                     deleted_count = 0
                     for del_id in refetch_result.deleted_ids:
-                        stored = candidates_by_id.get(del_id)
-                        if stored is not None and del_id not in accounted_ids:
-                            polled_items.append(_synthesize_deleted_item(stored, started_iso))
+                        deleted_item = candidates_by_id.get(del_id)
+                        if deleted_item is not None and del_id not in accounted_ids:
+                            polled_items.append(_synthesize_deleted_item(deleted_item, started_iso))
                             accounted_ids.add(del_id)
                             deleted_count += 1
 

@@ -237,9 +237,9 @@ def _sanitize_brief_coverage_note(raw: Any) -> dict[str, Any] | None:
         if val:
             note[key] = val
     for num_key in ("shown", "total", "brief_window_hours"):
-        val = raw.get(num_key)
-        if isinstance(val, int) and not isinstance(val, bool):
-            note[num_key] = val
+        num_val = raw.get(num_key)
+        if isinstance(num_val, int) and not isinstance(num_val, bool):
+            note[num_key] = num_val
     lh = _normalize_lookahead_hours(raw.get("lookahead_hours"))
     if lh is not None:
         note["lookahead_hours"] = lh
@@ -435,12 +435,12 @@ class _BriefingStageMixin:
         source_health: list[dict[str, Any]] = []
         for src in ordered_sources[:_DAILY_BRIEF_MAX_SOURCES]:
             state = source_states.get(src, {})
-            outcome = outcomes_by_source.get(src)
+            src_outcome = outcomes_by_source.get(src)
             err_text = errors_by_source.get(src, "")
             is_error = src in failed_sources or bool(err_text)
             if is_error:
                 status = "error"
-            elif outcome is not None:
+            elif src_outcome is not None:
                 status = "ok"
             else:
                 status = "not_polled"
@@ -449,12 +449,12 @@ class _BriefingStageMixin:
                 "status": status,
                 "last_ok_at": state.get("last_ok_at"),
             }
-            if outcome is not None and outcome.truncated:
+            if src_outcome is not None and src_outcome.truncated:
                 raw_entry["truncated"] = True
             if is_error and src in polled_sources_with_items:
                 raw_entry["partial"] = True
-            if outcome is not None and outcome.lookahead_hours is not None:
-                raw_entry["lookahead_hours"] = outcome.lookahead_hours
+            if src_outcome is not None and src_outcome.lookahead_hours is not None:
+                raw_entry["lookahead_hours"] = src_outcome.lookahead_hours
             if is_error:
                 raw_entry["error"] = err_text or _sanitize_single_line(
                     state.get("last_error"), max_chars=_MAX_BRIEF_ERROR_CHARS

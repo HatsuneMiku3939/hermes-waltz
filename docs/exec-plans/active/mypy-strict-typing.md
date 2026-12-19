@@ -13,7 +13,7 @@ You can observe the result by running `mypy __init__.py waltz dashboard compat` 
 ## Progress
 
 - [x] (2026-12-19 13:38Z) Baseline dry-run of `mypy --strict` across `__init__.py`, `waltz/`, `dashboard/`, and `compat/` (56 total errors: 0 in `__init__.py`, 0 in `waltz/sources/`, 11 in `waltz/kernel/`, 31 in `waltz/hermes_adapter/`, 3 in `dashboard/`, 11 in `compat/`).
-- [ ] Milestone 1: Configure `[tool.mypy]` in `pyproject.toml`, add `mypy` and `types-PyYAML` to dev dependencies, and bring `waltz/kernel/`, `waltz/sources/`, and `__init__.py` to 0 mypy errors.
+- [x] (2026-12-19 13:45Z) Milestone 1: Configured `[tool.mypy]` in `pyproject.toml`, added `mypy>=1.14` and `types-PyYAML` to dev dependencies, and resolved all 11 errors in `waltz/kernel/` (`mypy waltz/kernel waltz/sources`: 0 errors across 36 source files).
 - [ ] Milestone 2: Bring `waltz/hermes_adapter/` and `dashboard/` to 0 mypy errors and tighten adapter return types.
 - [ ] Milestone 3: Bring `compat/` to 0 mypy errors while preserving Hermes Rule 9 compliance, and archive this ExecPlan.
 - [ ] CI Follow-up: Add `mypy` gate to `.github/workflows/ci.yml` (`lint` job) on a branch ready for push with `workflow` scope.
@@ -81,7 +81,7 @@ Fix the 11 mypy errors in `waltz/kernel/`:
 - `waltz/kernel/payload.py` (1 error): resolve `no-redef` on `timer_entry`.
 - `waltz/kernel/engine.py` (1 error): resolve the remaining strict error.
 
-Verify `mypy __init__.py waltz/kernel waltz/sources` passes with 0 errors, `pytest -rs`, `ruff check .`, `ruff format --check .`, and the `waltz/kernel/` zero-Hermes-import AST check all pass.
+Verify `mypy waltz/kernel waltz/sources` passes with 0 errors, `pytest -rs`, `ruff check .`, `ruff format --check .`, and the `waltz/kernel/` zero-Hermes-import AST check all pass. (`__init__.py` imports `waltz.hermes_adapter.plugin` and is verified in Milestone 2.)
 
 ### Milestone 2: Hermes Adapter and Dashboard Strict Typing
 
@@ -116,7 +116,7 @@ All commands run from the repository root using the project Python 3.11 virtual 
 
 Milestone 1 verification:
 
-    .venv/bin/mypy __init__.py waltz/kernel waltz/sources
+    .venv/bin/mypy waltz/kernel waltz/sources
     .venv/bin/pytest -rs
     .venv/bin/ruff check .
     .venv/bin/ruff format --check .
