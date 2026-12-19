@@ -39,7 +39,13 @@ from waltz.kernel.ports import (
     SystemClock,
 )
 from waltz.kernel.scheduler import _parse_hhmm
-from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
+from waltz.kernel.store import (
+    WaltzStore,
+    bound_followup_metadata,
+    format_utc_timestamp,
+    parse_utc_timestamp,
+    resolve_followup_item_link,
+)
 
 _UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 _UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
@@ -381,13 +387,63 @@ def _compact_brief_inbox_item(item: InboxItem) -> dict[str, Any]:
     )
 
 
+def _extract_linked_item_summary(timer: TimerRecord) -> dict[str, Any] | None:
+    """Return a compact, sanitized summary of a timer's linked inbox item, if present."""
+    source = _sanitize_single_line(timer.item_source, max_chars=_MAX_BRIEF_SOURCE_CHARS)
+    item_id = _sanitize_single_line(timer.item_id, max_chars=_MAX_BRIEF_ID_CHARS)
+    if not source or not item_id:
+        return None
+    snapshot = timer.item_snapshot if isinstance(timer.item_snapshot, dict) else {}
+    entry: dict[str, Any] = {
+        "source": source,
+        "item_id": item_id,
+        "found": bool(snapshot.get("found")),
+    }
+    meta = snapshot.get("metadata")
+    if isinstance(meta, dict):
+        for key in ("title", "subject", "summary", "label"):
+            val = _sanitize_single_line(meta.get(key), max_chars=160)
+            if val:
+                entry["title"] = val
+                break
+    return entry
+
+
+def _summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
+    """Return a compact run-trace dict for a due timer."""
+    entry: dict[str, Any] = {
+        "id": timer.id,
+        "title": timer.title,
+        "due_at": timer.due_at,
+    }
+    linked = _extract_linked_item_summary(timer)
+    if linked is not None:
+        entry["linked_item"] = linked
+    return entry
+
+
 def _sanitize_brief_timer_entry(raw: dict[str, Any]) -> dict[str, Any]:
     """Return a strictly bounded pending timer dict for Daily Brief context."""
-    return {
+    entry: dict[str, Any] = {
         "id": _sanitize_single_line(raw.get("id"), max_chars=_MAX_BRIEF_ID_CHARS),
         "title": _sanitize_single_line(raw.get("title"), max_chars=160),
         "due_at": _sanitize_single_line(raw.get("due_at"), max_chars=64),
     }
+    raw_linked = raw.get("linked_item")
+    if isinstance(raw_linked, dict):
+        src = _sanitize_single_line(raw_linked.get("source"), max_chars=_MAX_BRIEF_SOURCE_CHARS)
+        iid = _sanitize_single_line(raw_linked.get("item_id"), max_chars=_MAX_BRIEF_ID_CHARS)
+        if src and iid:
+            linked: dict[str, Any] = {
+                "source": src,
+                "item_id": iid,
+                "found": bool(raw_linked.get("found")),
+            }
+            linked_title = _sanitize_single_line(raw_linked.get("title"), max_chars=160)
+            if linked_title:
+                linked["title"] = linked_title
+            entry["linked_item"] = linked
+    return entry
 
 
 def _sanitize_brief_source_health_entry(raw: dict[str, Any]) -> dict[str, Any]:
@@ -692,7 +748,7 @@ def _deserialize_inbox_item(raw: Any) -> InboxItem | None:
 
 
 def _serialize_timer_record(timer: TimerRecord) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "id": timer.id,
         "route_id": timer.route_id,
         "kind": timer.kind,
@@ -703,6 +759,13 @@ def _serialize_timer_record(timer: TimerRecord) -> dict[str, Any]:
         "created_at": timer.created_at,
         "completed_at": timer.completed_at,
     }
+    if timer.item_source is not None:
+        data["item_source"] = timer.item_source
+    if timer.item_id is not None:
+        data["item_id"] = timer.item_id
+    if timer.item_snapshot is not None:
+        data["item_snapshot"] = dict(timer.item_snapshot)
+    return data
 
 
 def _deserialize_timer_record(raw: Any) -> TimerRecord | None:
@@ -725,6 +788,9 @@ def _deserialize_timer_record(raw: Any) -> TimerRecord | None:
     raw_status = raw.get("status")
     raw_created = raw.get("created_at")
     raw_completed = raw.get("completed_at")
+    raw_item_source = raw.get("item_source")
+    raw_item_id = raw.get("item_id")
+    raw_item_snapshot = raw.get("item_snapshot")
     return TimerRecord(
         id=timer_id,
         route_id=route_id,
@@ -735,6 +801,9 @@ def _deserialize_timer_record(raw: Any) -> TimerRecord | None:
         status=raw_status if isinstance(raw_status, str) else "pending",
         created_at=raw_created if isinstance(raw_created, str) else "",
         completed_at=raw_completed if isinstance(raw_completed, str) else None,
+        item_source=raw_item_source if isinstance(raw_item_source, str) else None,
+        item_id=raw_item_id if isinstance(raw_item_id, str) else None,
+        item_snapshot=dict(raw_item_snapshot) if isinstance(raw_item_snapshot, dict) else None,
     )
 
 
@@ -944,17 +1013,27 @@ class WaltzKernel:
             seed=False,
         )
 
-    def add_followup(
+    def add_followup_with_details(
         self,
         route_id: str,
         title: str,
         due_at: str,
         payload: dict[str, Any] | None = None,
-    ) -> str:
-        """Schedule a one-shot follow-up timer for route_id and return its timer ID."""
+        *,
+        source: str | None = None,
+        item_id: str | None = None,
+    ) -> tuple[TimerRecord, str | None]:
+        """Schedule a one-shot follow-up timer, optionally linking an inbox item snapshot."""
         if self._store.get_route(route_id) is None:
             raise KeyError(f"Unknown route: {route_id}")
         now_iso = format_utc_timestamp(self._now_utc())
+        linked_source, linked_item_id, item_snapshot, warning = resolve_followup_item_link(
+            self._store,
+            route_id,
+            source=source,
+            item_id=item_id,
+            captured_at=now_iso,
+        )
         record = self._store.add_timer(
             route_id=route_id,
             kind="followup",
@@ -962,6 +1041,30 @@ class WaltzKernel:
             title=title,
             payload=payload,
             created_at=now_iso,
+            item_source=linked_source,
+            item_id=linked_item_id,
+            item_snapshot=item_snapshot,
+        )
+        return record, warning
+
+    def add_followup(
+        self,
+        route_id: str,
+        title: str,
+        due_at: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        source: str | None = None,
+        item_id: str | None = None,
+    ) -> str:
+        """Schedule a one-shot follow-up timer for route_id and return its timer ID."""
+        record, _ = self.add_followup_with_details(
+            route_id,
+            title,
+            due_at,
+            payload=payload,
+            source=source,
+            item_id=item_id,
         )
         return record.id
 
@@ -1138,10 +1241,7 @@ class WaltzKernel:
                 "sources_polled": [],
                 "fetched_count": 0,
                 "items": [],
-                "due_timers": [
-                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
-                    for timer in due_timers
-                ],
+                "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
                 "triage": {
                     "ran": False,
                     "mode": triage_mode,
@@ -1251,10 +1351,7 @@ class WaltzKernel:
                     "sources_polled": [],
                     "fetched_count": 0,
                     "items": [],
-                    "due_timers": [
-                        {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
-                        for timer in due_timers
-                    ],
+                    "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
                     "triage": {
                         "ran": False,
                         "mode": triage_mode,
@@ -1342,10 +1439,7 @@ class WaltzKernel:
                 "sources_polled": [],
                 "fetched_count": 0,
                 "items": [],
-                "due_timers": [
-                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
-                    for timer in due_timers
-                ],
+                "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
                 "triage": {
                     "ran": False,
                     "mode": triage_mode,
@@ -1799,10 +1893,7 @@ class WaltzKernel:
                 "sources_polled": sources_polled,
                 "fetched_count": len(polled_items),
                 "items": trace_items,
-                "due_timers": [
-                    {"id": timer.id, "title": timer.title, "due_at": timer.due_at}
-                    for timer in due_timers
-                ],
+                "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
                 "triage": triage_trace,
                 **({"vanished_refetch": vanished_diagnostics} if vanished_diagnostics else {}),
                 "delivery": {
@@ -2548,6 +2639,11 @@ class WaltzKernel:
                     "id": timer.id,
                     "title": timer.title,
                     "due_at": timer.due_at,
+                    **(
+                        {"linked_item": linked}
+                        if (linked := _extract_linked_item_summary(timer)) is not None
+                        else {}
+                    ),
                 }
             )
             for timer in all_pending_timers[:_DAILY_BRIEF_MAX_TIMERS]
@@ -2673,8 +2769,8 @@ class WaltzKernel:
             },
         }
 
-    @staticmethod
     def _synthesize_payload(
+        self,
         *,
         route: RouteConfig,
         trigger: str,
@@ -2822,18 +2918,79 @@ class WaltzKernel:
         if due_timers:
             lines.append("due_timers:")
             for timer in due_timers:
+                timer_entry: dict[str, Any] = {
+                    "id": timer.id,
+                    "kind": timer.kind,
+                    "due_at": timer.due_at,
+                    "title": timer.title,
+                    "payload": timer.payload,
+                }
+                has_linked_item = bool(
+                    isinstance(timer.item_source, str)
+                    and timer.item_source.strip()
+                    and isinstance(timer.item_id, str)
+                    and timer.item_id.strip()
+                )
+                untrusted_snapshot_doc: dict[str, Any] | None = None
+                if has_linked_item:
+                    assert timer.item_source is not None and timer.item_id is not None
+                    linked_source = timer.item_source.strip()
+                    linked_item_id = timer.item_id.strip()
+                    scheduled_snapshot: dict[str, Any] = (
+                        dict(timer.item_snapshot)
+                        if isinstance(timer.item_snapshot, dict)
+                        else {
+                            "source": linked_source,
+                            "item_id": linked_item_id,
+                            "found": False,
+                        }
+                    )
+                    scheduled_found = bool(scheduled_snapshot.get("found"))
+                    scheduled_hash = scheduled_snapshot.get("snapshot_hash")
+                    current_item = self._store.get_inbox_event(
+                        route.route_id,
+                        linked_source,
+                        linked_item_id,
+                    )
+                    currently_tracked = current_item is not None
+                    if scheduled_found and currently_tracked:
+                        assert current_item is not None
+                        changed_since_scheduled = current_item.snapshot_hash != scheduled_hash
+                    else:
+                        changed_since_scheduled = scheduled_found != currently_tracked
+
+                    linked_status: dict[str, Any] = {
+                        "source": linked_source,
+                        "item_id": linked_item_id,
+                        "found_when_scheduled": scheduled_found,
+                        "currently_tracked": currently_tracked,
+                        "changed_since_scheduled": changed_since_scheduled,
+                    }
+                    if currently_tracked and changed_since_scheduled and current_item is not None:
+                        linked_status["current_snapshot_hash"] = current_item.snapshot_hash
+                    timer_entry["linked_item"] = linked_status
+
+                    untrusted_snapshot_doc = {
+                        "timer_id": timer.id,
+                        "scheduled_snapshot": scheduled_snapshot,
+                    }
+                    if changed_since_scheduled and current_item is not None:
+                        untrusted_snapshot_doc["current_snapshot"] = {
+                            "source": current_item.source,
+                            "item_id": current_item.item_id,
+                            "kind": current_item.kind,
+                            "snapshot_hash": current_item.snapshot_hash,
+                            "metadata": bound_followup_metadata(current_item.metadata),
+                        }
+
                 timer_meta = json.dumps(
-                    {
-                        "id": timer.id,
-                        "kind": timer.kind,
-                        "due_at": timer.due_at,
-                        "title": timer.title,
-                        "payload": timer.payload,
-                    },
+                    timer_entry,
                     sort_keys=True,
                     default=str,
                 )
                 lines.append(f"- {timer_meta}")
+                if untrusted_snapshot_doc is not None:
+                    lines.append(_wrap_untrusted_json(untrusted_snapshot_doc))
 
         if selected_items:
             lines.append("changed_events:")

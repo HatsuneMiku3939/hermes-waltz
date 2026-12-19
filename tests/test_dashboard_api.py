@@ -341,6 +341,65 @@ class TestWaltzDashboardService(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.service.list_runs("missing", limit=20, offset=0)
 
+    def test_create_timer_with_inbox_item_link_and_warning(self) -> None:
+        from waltz.kernel.models import InboxItem
+
+        _seed_sample_db(self.db_path)
+        with WaltzStore(self.db_path) as store:
+            store.upsert_and_diff_events(
+                "personal",
+                [
+                    InboxItem(
+                        source="gmail",
+                        item_id="msg-dash-1",
+                        kind="email",
+                        snapshot_hash="hash-dash-1",
+                        metadata={"subject": "Invoice #104", "sender": "billing@example.com"},
+                    )
+                ],
+                "2026-12-14T12:30:00+00:00",
+            )
+
+        res_ok = self.service.create_timer(
+            "personal",
+            {
+                "title": "Follow up on invoice",
+                "delay": "1h",
+                "source": "gmail",
+                "item_id": "msg-dash-1",
+            },
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertNotIn("warning", res_ok)
+        self.assertEqual(res_ok["timer"]["item_source"], "gmail")
+        self.assertEqual(res_ok["timer"]["item_id"], "msg-dash-1")
+        self.assertTrue(res_ok["timer"]["item_snapshot"]["found"])
+        self.assertEqual(
+            res_ok["timer"]["item_snapshot"]["metadata"]["subject"],
+            "Invoice #104",
+        )
+
+        res_miss = self.service.create_timer(
+            "personal",
+            {
+                "title": "Follow up on missing item",
+                "delay": "2h",
+                "source": "gmail",
+                "item_id": "msg-missing",
+            },
+        )
+        self.assertTrue(res_miss["ok"])
+        self.assertIn("warning", res_miss)
+        self.assertEqual(res_miss["timer"]["item_source"], "gmail")
+        self.assertEqual(res_miss["timer"]["item_id"], "msg-missing")
+        self.assertFalse(res_miss["timer"]["item_snapshot"]["found"])
+
+        with self.assertRaises(ValueError):
+            self.service.create_timer(
+                "personal",
+                {"title": "Partial link", "delay": "30m", "source": "gmail"},
+            )
+
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi is not installed in this Python environment")
 class TestWaltzDashboardRouter(unittest.TestCase):

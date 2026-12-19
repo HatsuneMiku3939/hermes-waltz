@@ -1755,8 +1755,12 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
               }),
               jsx('div', {
                 className: 'hw-inspector-items',
-                children: dueTimers.map((timer, idx) =>
-                  jsxs(
+                children: dueTimers.map((timer, idx) => {
+                  const linked =
+                    timer && timer.linked_item && typeof timer.linked_item === 'object'
+                      ? timer.linked_item
+                      : null
+                  return jsxs(
                     'div',
                     {
                       className: 'hw-inspector-item',
@@ -1772,11 +1776,28 @@ function RunInspectorPanel({ detail, loading, error, onRetry }) {
                             jsx('code', { className: 'hw-mono', children: String(timer.id) }),
                           ],
                         }),
+                        linked && linked.source && linked.item_id
+                          ? jsxs('div', {
+                              className: 'hw-inspector-item-meta',
+                              children: [
+                                jsx('span', { children: `Item: ${linked.source}` }),
+                                jsx('code', {
+                                  className: 'hw-mono',
+                                  children: String(linked.item_id),
+                                }),
+                                linked.title
+                                  ? jsx('span', { children: String(linked.title) })
+                                  : linked.found === false
+                                    ? jsx('span', { children: 'Reference only' })
+                                    : null,
+                              ],
+                            })
+                          : null,
                       ],
                     },
                     `timer-${timer.id || idx}`
                   )
-                ),
+                }),
               }),
             ],
           })
@@ -4655,8 +4676,34 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                 ? jsx('p', { className: 'hw-hint', children: 'No pending follow-up timers.' })
                 : jsx('div', {
                     className: 'hw-timer-list',
-                    children: activeTimers.map((timer) =>
-                      jsxs(
+                    children: activeTimers.map((timer) => {
+                      const itemSource =
+                        typeof timer.item_source === 'string' && timer.item_source.trim()
+                          ? timer.item_source.trim()
+                          : ''
+                      const itemId =
+                        typeof timer.item_id === 'string' && timer.item_id.trim()
+                          ? timer.item_id.trim()
+                          : ''
+                      const snapshot =
+                        timer && timer.item_snapshot && typeof timer.item_snapshot === 'object'
+                          ? timer.item_snapshot
+                          : null
+                      const inboxMeta =
+                        snapshot && snapshot.metadata && typeof snapshot.metadata === 'object'
+                          ? snapshot.metadata
+                          : null
+                      const linkedTitle = inboxMeta
+                        ? [inboxMeta.title, inboxMeta.subject, inboxMeta.summary, inboxMeta.label].find(
+                            (v) => typeof v === 'string' && v.trim()
+                          ) || ''
+                        : ''
+                      const linkedSender = inboxMeta
+                        ? [inboxMeta.sender, inboxMeta.organizer].find(
+                            (v) => typeof v === 'string' && v.trim()
+                          ) || ''
+                        : ''
+                      return jsxs(
                         'div',
                         {
                           className: 'hw-timer-row',
@@ -4672,6 +4719,33 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                                     jsx('code', { className: 'hw-mono', children: timer.id }),
                                   ],
                                 }),
+                                itemSource && itemId
+                                  ? jsxs('span', {
+                                      className: 'hw-timer-meta',
+                                      children: [
+                                        `Item: ${itemSource} · `,
+                                        jsx('code', {
+                                          className: 'hw-mono',
+                                          children: itemId,
+                                        }),
+                                        snapshot && snapshot.found === false
+                                          ? ' · Reference only'
+                                          : [
+                                              linkedTitle,
+                                              linkedSender ? `(${linkedSender})` : '',
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' ')
+                                            ? ` · ${[
+                                                linkedTitle,
+                                                linkedSender ? `(${linkedSender})` : '',
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' ')}`
+                                            : '',
+                                      ],
+                                    })
+                                  : null,
                               ],
                             }),
                             jsx(Button, {
@@ -4686,7 +4760,7 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                         },
                         timer.id
                       )
-                    ),
+                    }),
                   }),
               jsxs('form', {
                 onSubmit: handleAddTimer,

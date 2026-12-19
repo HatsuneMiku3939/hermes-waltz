@@ -19,6 +19,7 @@ from waltz.kernel.store import (  # noqa: E402
     WaltzStore,
     format_utc_timestamp,
     parse_utc_timestamp,
+    resolve_followup_item_link,
 )
 from waltz.sources.registry import SourceRegistry  # noqa: E402
 from waltz.sources.validation import apply_route_update  # noqa: E402
@@ -37,6 +38,9 @@ def _timer_to_dict(timer: TimerRecord) -> dict[str, Any]:
         "status": timer.status,
         "created_at": timer.created_at,
         "completed_at": timer.completed_at,
+        "item_source": timer.item_source,
+        "item_id": timer.item_id,
+        "item_snapshot": timer.item_snapshot,
     }
 
 
@@ -214,6 +218,14 @@ class WaltzDashboardService:
             if payload is not None and not isinstance(payload, dict):
                 raise ValueError("Optional 'payload' must be a JSON object.")
 
+            item_source, item_id, item_snapshot, warning = resolve_followup_item_link(
+                store,
+                route_id,
+                source=body.get("source"),
+                item_id=body.get("item_id"),
+                captured_at=now_iso,
+            )
+
             timer = store.add_timer(
                 route_id,
                 "followup",
@@ -221,9 +233,15 @@ class WaltzDashboardService:
                 title,
                 payload=payload,
                 created_at=now_iso,
+                item_source=item_source,
+                item_id=item_id,
+                item_snapshot=item_snapshot,
             )
 
-        return {"ok": True, "timer": _timer_to_dict(timer)}
+        result: dict[str, Any] = {"ok": True, "timer": _timer_to_dict(timer)}
+        if warning:
+            result["warning"] = warning
+        return result
 
     def cancel_timer(self, route_id: str, timer_id: str) -> dict[str, Any]:
         """Cancel a pending timer; returns cancelled=False if missing or not pending."""
