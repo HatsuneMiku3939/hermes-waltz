@@ -1,0 +1,217 @@
+"""Offline unit tests for waltz.sources."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import UTC, datetime
+
+from tests.waltz.sources._fakes import FakeClock, StubConnector
+from waltz.kernel.models import (
+    DEFAULT_MAX_REFETCH_PER_POLL,
+)
+from waltz.sources import (
+    READONLY_CONNECTOR_ALLOWLIST,
+    GmailSource,
+    GoogleCalendarSource,
+    SourceRegistry,
+    enforce_readonly_allowlist,
+)
+from waltz.sources.connector_port import is_not_found_connector_error
+from waltz.sources.gmail import GMAIL_FETCH_MESSAGE_TOOL
+from waltz.sources.googlecalendar import GOOGLECALENDAR_EVENTS_GET_TOOL
+from waltz.sources.validation import validate_source_configs
+
+
+class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
+    def test_allowlist_and_not_found_detection(self) -> None:
+        self.assertIn("connectors__googlecalendar__EVENTS_GET", READONLY_CONNECTOR_ALLOWLIST)
+        self.assertIn(
+            "connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID",
+            READONLY_CONNECTOR_ALLOWLIST,
+        )
+        self.assertIsNone(enforce_readonly_allowlist(GOOGLECALENDAR_EVENTS_GET_TOOL))
+        self.assertIsNone(enforce_readonly_allowlist(GMAIL_FETCH_MESSAGE_TOOL))
+
+        self.assertTrue(
+            is_not_found_connector_error({"error": {"code": "NOT_FOUND", "message": "missing"}})
+        )
+        self.assertTrue(
+            is_not_found_connector_error(
+                {"response": {"successful": False, "error": "HTTP 410 Gone"}}
+            )
+        )
+        self.assertTrue(is_not_found_connector_error({"status_code": 404}))
+        self.assertTrue(
+            is_not_found_connector_error(RuntimeError("Requested entity was not found"))
+        )
+        self.assertFalse(
+            is_not_found_connector_error(
+                {"error": {"code": "RATE_LIMITED", "message": "HTTP 429 Too Many Requests"}}
+            )
+        )
+        self.assertFalse(
+            is_not_found_connector_error(
+                {"response": {"successful": True, "data": {"snippet": "gone fishing 404"}}}
+            )
+        )
+
+    def test_gmail_refetch_items_metadata_deleted_and_transient_errors(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "messageId": "m-read",
+                            "threadId": "th-1",
+                            "labelIds": ["INBOX"],
+                            "messageTimestamp": "2026-12-16T09:00:00Z",
+                            "subject": "Quarterly Update",
+                            "sender": "boss@example.com",
+                            "snippet": "Read email snippet",
+                        },
+                    }
+                },
+                {
+                    "error": {
+                        "code": "NOT_FOUND",
+                        "message": "404 Requested entity was not found",
+                    }
+                },
+                {
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": "429 Too Many Requests",
+                    }
+                },
+                {"response": {"successful": True, "data": {}}},
+            ]
+        )
+        source = GmailSource(connector=conn, clock=clock, user_id="me")
+        self.assertFalse(source.track_vanished)
+        self.assertEqual(source.max_refetch_per_poll, DEFAULT_MAX_REFETCH_PER_POLL)
+
+        result = source.refetch_items(["m-read", "m-del", "m-429", "m-bad"])
+        self.assertEqual(len(result.items), 1)
+        self.assertEqual(result.items[0].item_id, "m-read")
+        self.assertFalse(result.items[0].metadata["unread"])
+        self.assertEqual(result.items[0].metadata["labels"], ["INBOX"])
+        self.assertEqual(result.deleted_ids, ["m-del"])
+        self.assertEqual(result.failed_ids, ["m-429", "m-bad"])
+        self.assertIsNotNone(result.error)
+
+        self.assertEqual(len(conn.calls), 4)
+        self.assertEqual(conn.calls[0][0], GMAIL_FETCH_MESSAGE_TOOL)
+        self.assertEqual(
+            conn.calls[0][1],
+            {"user_id": "me", "message_id": "m-read", "format": "metadata"},
+        )
+
+    def test_googlecalendar_refetch_items_cancelled_rescheduled_gone_and_transient(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 10, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "id": "evt-cancelled",
+                            "status": "cancelled",
+                            "summary": "Standup",
+                            "updated": "2026-12-16T09:55:00Z",
+                            "start": {"dateTime": "2026-12-16T14:00:00Z"},
+                            "end": {"dateTime": "2026-12-16T14:30:00Z"},
+                        },
+                    }
+                },
+                {
+                    "data": {
+                        "id": "evt-moved",
+                        "status": "confirmed",
+                        "summary": "Design Review",
+                        "updated": "2026-12-16T09:56:00Z",
+                        "start": {"dateTime": "2026-12-20T15:00:00Z"},
+                        "end": {"dateTime": "2026-12-20T16:00:00Z"},
+                    }
+                },
+                {"response": {"successful": False, "error": "410 Gone"}},
+                RuntimeError("503 Service Unavailable"),
+            ]
+        )
+        source = GoogleCalendarSource(connector=conn, clock=clock, calendar_id="work")
+        self.assertTrue(source.track_vanished)
+        self.assertEqual(source.max_refetch_per_poll, DEFAULT_MAX_REFETCH_PER_POLL)
+
+        result = source.refetch_items(["evt-cancelled", "evt-moved", "evt-gone", "evt-503"])
+        self.assertEqual([item.item_id for item in result.items], ["evt-cancelled", "evt-moved"])
+        self.assertEqual(result.items[0].metadata["status"], "cancelled")
+        self.assertEqual(result.items[1].metadata["start"], "2026-12-20T15:00:00Z")
+        self.assertEqual(result.deleted_ids, ["evt-gone"])
+        self.assertEqual(result.failed_ids, ["evt-503"])
+        self.assertIn("503", result.error or "")
+
+        self.assertEqual(conn.calls[0][0], GOOGLECALENDAR_EVENTS_GET_TOOL)
+        self.assertEqual(
+            conn.calls[0][1],
+            {"calendar_id": "work", "event_id": "evt-cancelled"},
+        )
+
+    def test_registry_and_validation_for_track_vanished_and_max_refetch(self) -> None:
+        conn = StubConnector()
+        registry = SourceRegistry()
+
+        gmail_default = registry.build({"type": "gmail"}, connector=conn)
+        self.assertIsInstance(gmail_default, GmailSource)
+        assert isinstance(gmail_default, GmailSource)
+        self.assertFalse(gmail_default.track_vanished)
+        self.assertEqual(gmail_default.max_refetch_per_poll, 10)
+
+        gmail_custom = registry.build(
+            {"type": "gmail", "track_vanished": True, "max_refetch_per_poll": 25},
+            connector=conn,
+        )
+        assert isinstance(gmail_custom, GmailSource)
+        self.assertTrue(gmail_custom.track_vanished)
+        self.assertEqual(gmail_custom.max_refetch_per_poll, 25)
+
+        cal_default = registry.build({"type": "googlecalendar"}, connector=conn)
+        assert isinstance(cal_default, GoogleCalendarSource)
+        self.assertTrue(cal_default.track_vanished)
+        self.assertEqual(cal_default.max_refetch_per_poll, 10)
+
+        cal_off = registry.build(
+            {"type": "googlecalendar", "track_vanished": False, "max_refetch_per_poll": 5},
+            connector=conn,
+        )
+        assert isinstance(cal_off, GoogleCalendarSource)
+        self.assertFalse(cal_off.track_vanished)
+        self.assertEqual(cal_off.max_refetch_per_poll, 5)
+
+        available = registry.available_types()
+        valid = validate_source_configs(
+            {
+                "gmail": {"track_vanished": True, "max_refetch_per_poll": 15},
+                "googlecalendar": {"track_vanished": False, "max_refetch_per_poll": 50},
+            },
+            available,
+        )
+        self.assertTrue(valid["gmail"]["track_vanished"])
+        self.assertEqual(valid["gmail"]["max_refetch_per_poll"], 15)
+        self.assertFalse(valid["googlecalendar"]["track_vanished"])
+        self.assertEqual(valid["googlecalendar"]["max_refetch_per_poll"], 50)
+
+        with self.assertRaises(ValueError):
+            validate_source_configs({"gmail": {"track_vanished": "yes"}}, available)
+        with self.assertRaises(ValueError):
+            validate_source_configs({"googlecalendar": {"track_vanished": 1}}, available)
+        with self.assertRaises(ValueError):
+            validate_source_configs({"gmail": {"max_refetch_per_poll": 0}}, available)
+        with self.assertRaises(ValueError):
+            validate_source_configs({"googlecalendar": {"max_refetch_per_poll": 51}}, available)
+        with self.assertRaises(ValueError):
+            validate_source_configs({"gmail": {"max_refetch_per_poll": True}}, available)
+
+
+if __name__ == "__main__":
+    unittest.main()
