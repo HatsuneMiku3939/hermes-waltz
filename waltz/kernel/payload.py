@@ -588,7 +588,7 @@ class _PayloadStageMixin:
         if due_timers:
             lines.append("due_timers:")
             for timer in due_timers:
-                timer_entry: dict[str, Any] = {
+                due_timer_entry: dict[str, Any] = {
                     "id": timer.id,
                     "kind": timer.kind,
                     "due_at": timer.due_at,
@@ -638,7 +638,7 @@ class _PayloadStageMixin:
                     }
                     if currently_tracked and changed_since_scheduled and current_item is not None:
                         linked_status["current_snapshot_hash"] = current_item.snapshot_hash
-                    timer_entry["linked_item"] = linked_status
+                    due_timer_entry["linked_item"] = linked_status
 
                     untrusted_snapshot_doc = {
                         "timer_id": timer.id,
@@ -654,7 +654,7 @@ class _PayloadStageMixin:
                         }
 
                 timer_meta = json.dumps(
-                    timer_entry,
+                    due_timer_entry,
                     sort_keys=True,
                     default=str,
                 )

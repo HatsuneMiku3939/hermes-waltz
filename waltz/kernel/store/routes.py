@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from waltz.kernel.models import RouteConfig, normalize_route_settings
 
@@ -13,6 +13,11 @@ from waltz.kernel.models import RouteConfig, normalize_route_settings
 class _RoutesStoreMixin:
     _conn: sqlite3.Connection
     _lock: threading.RLock
+
+    if TYPE_CHECKING:
+
+        @staticmethod
+        def _parse_settings_json(raw: Any) -> dict[str, Any]: ...
 
     def upsert_route(self, config: RouteConfig, now_iso: str) -> None:
         """Insert or update a route while preserving seed, brief date, and manual wake state."""
