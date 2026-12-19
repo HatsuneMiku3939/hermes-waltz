@@ -8,26 +8,70 @@ Hermes Waltz is structured around a deterministic **Waltz Kernel** (SQLite-backe
 
 ```text
 waltz/
-├── hermes_adapter/          # All Hermes runtime coupling lives here
-│   ├── plugin.py            # register(ctx), waltz-scheduler (async + daemon thread fallback), 7 waltz_* tools
-│   ├── connector_port.py    # In-process read-only connector adapter (replaceable by ctx.call_connector)
-│   ├── filter_port.py       # Two-mode triage (light: ctx.llm + memory; full: hermes chat -Q + waltz_record_triage)
-│   ├── delivery_port.py     # Proactive delivery via ctx.inject_message
-│   └── db_path.py           # Active waltz.db path resolution shared between gateway and dashboard API
+├── hermes_adapter/          # All Hermes runtime coupling (Inbound + Outbound + Composition Root)
+│   ├── plugin.py            # Thin Composition Root: WaltzPluginRuntime wiring + register(ctx)
+│   ├── config.py            # Plugin config parsers, route normalization, source spec builder
+│   ├── context_guard.py     # Bound session key lookup and profile/storage ownership guards
+│   ├── tools.py             # Inbound Tool Adapter: 7 waltz_* tool schemas and handlers
+│   ├── scheduler_runner.py  # Inbound Scheduler Driver: async + daemon-thread loops, concurrency, pruning
+│   ├── connector_port.py    # Outbound Adapter: in-process read-only connector dispatch
+│   ├── mcp_port.py          # Outbound Adapter: plain MCP read-only tool dispatch
+│   ├── plugin_port.py       # Outbound Adapter: plugin read-only tool dispatch
+│   ├── filter_port.py       # Outbound Adapter: two-mode triage (light: ctx.llm + memory; full: hermes chat -Q)
+│   ├── delivery_port.py     # Outbound Adapter: proactive delivery via ctx.inject_message
+│   ├── db_path.py           # Active waltz.db path resolution shared between gateway and dashboard API
+│   ├── profile_scope.py     # Profile and subprocess isolation guards
+│   └── redaction.py         # Secret redaction for error/trace details
 ├── kernel/                  # Pure Python stdlib + SQLite WAL (zero hermes_cli / gateway / fastapi imports)
 │   ├── models.py            # Route settings, duration parsing, remind_before, scoped rules (triage_rules / auto_actions)
 │   ├── ports.py             # Protocols: SourceAdapter, DeliveryAdapter, FilterPort, Clock
-│   ├── store.py             # SQLite SSOT: routes, inbox_events (+ remind_before), timers, outbox, runs (+ trace_json), triage_results
 │   ├── scheduler.py         # Per-route poll intervals, quiet hours, daily briefs, 1-shot follow-ups, manual wakes
-│   └── engine.py            # 5-stage deterministic wake pipeline + per-route lock + remind_due promotion
+│   ├── ingestion.py         # Stage 2: source polling, vanished item synthesis, event time parsing
+│   ├── triage.py            # Stage 3: quiet gate, source-scoped rule filtering, triage context, FilterPort dispatch
+│   ├── briefing.py          # Daily brief context collection, lookahead sorting, sanitization, coverage notes
+│   ├── payload.py           # Stage 4: outbox payload_data codec, untrusted escaping, compact/full wake rendering
+│   ├── engine.py            # Slim 5-stage wake pipeline orchestrator + per-route lock + Stage 5 delivery/commit
+│   └── store/               # Domain-scoped SQLite SSOT behind the WaltzStore facade
+│       ├── __init__.py      # WaltzStore facade + public helper re-exports
+│       ├── schema.py        # DDL, migrations, timestamp/JSON row helpers
+│       ├── routes.py        # Route CRUD, seed state, daily brief date, manual wake queue, source poll state
+│       ├── inbox.py         # inbox_events upsert/diff, latest-poll tracking, remind_before, reference context
+│       ├── followup_links.py# Follow-up metadata bounding and inbox item snapshot link resolution
+│       ├── timers.py        # 1-shot follow-up timer persistence
+│       ├── outbox.py        # Durable outbox queue, backoff retry, TTL expiry, atomic commit_delivery
+│       └── runs.py          # runs ledger, triage_results ledger, trace parsing, route_status, pruning
 └── sources/                 # Read-only Inbox adapters & validation
-    ├── registry.py          # Config-driven source loader + GenericConnectorSource (Custom Connectors)
-    ├── validation.py        # Shared strict validation for Dashboard API and waltz_configure
+    ├── registry.py          # Config-driven source loader
+    ├── connector_port.py    # Hosted connector port protocol
+    ├── mcp_port.py          # Plain MCP tool port protocol
+    ├── plugin_port.py       # Plugin tool port protocol
+    ├── item_mapping.py      # External payload -> InboxItem mapping
+    ├── tool_policy.py       # Read-only tool policy enforcement
     ├── googlecalendar.py    # Default singleEvents=True, orderBy="startTime", extra_params
-    └── gmail.py             # Default query="in:inbox is:unread", 200-char snippet cap, extra_params
+    ├── gmail.py             # Default query="in:inbox is:unread", 200-char snippet cap, extra_params
+    ├── phone.py             # Phone Inbox adapters
+    ├── generic_connector.py # Custom Connector adapter
+    ├── generic_mcp.py       # Custom MCP adapter
+    ├── generic_plugin.py    # Custom Plugin adapter
+    └── validation/          # Shared strict validation for Dashboard API and waltz_configure
+        ├── __init__.py      # Public validation exports
+        ├── route_settings.py# Poll interval, timezone, quiet hours, brief, triage, workspace_dir
+        ├── rules.py         # triage_rules and auto_actions validation
+        ├── source_configs.py# Built-in source configs and deep_merge_source_configs
+        ├── custom_sources.py# Custom connector, MCP, and plugin source validation
+        └── apply.py         # apply_route_update orchestration
 
 dashboard/                   # FastAPI backend (/api/plugins/hermes-waltz/*) + classic dashboard fallback
-desktop/plugin.js            # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop
+desktop/
+├── src/                     # Modular .mjs sources (constants, styles, formatters, drafts, components/*, index)
+├── tests/                   # Zero-dependency Node built-in unit & compliance tests (node --test)
+└── plugin.js                # Deterministically assembled single-file ESM for Hermes Webapp / Desktop
+scripts/
+└── build_desktop_plugin.mjs # Zero-dependency Node assembly script with --check drift verification
+compat/
+├── harness/                 # Modular compatibility test harness (config, preflight, profile, ollama, gateway, evidence)
+└── test_01..06_*.py         # Release compatibility gates
+tests/                       # 1:1 mirrored offline test tree (tests/<pkg>/test_<mod>.py, pytest --import-mode=importlib)
 skills/hermes-waltz/SKILL.md # Single bundled operator skill (tools, query pitfalls, wake handling, remind_before)
 ```
 

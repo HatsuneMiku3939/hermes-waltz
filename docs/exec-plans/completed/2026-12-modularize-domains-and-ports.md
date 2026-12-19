@@ -21,7 +21,7 @@ You verify success by running the full Python test suite (`pytest -rs`), Ruff li
 - [x] (2026-12-19 13:20Z) M4 (PR 4): Added validation contract safety-net tests, split `waltz/sources/validation.py` (805 lines) into `waltz/sources/validation/` (`route_settings`, `rules`, `source_configs`, `custom_sources`, `apply`, `__init__`), and mirrored all source tests 1:1 under `tests/waltz/sources/` (`316 passed, 2 skipped`).
 - [x] (2026-12-19 13:28Z) M5 (PR 5): Added compat harness safety-net tests, split `compat/harness.py` (1,803 lines) into `compat/harness/` (`config`, `preflight`, `profile`, `ollama`, `gateway`, `evidence`, `__init__`), mirrored compat tests under `tests/compat/harness/`, and moved `tests/test_dashboard_api.py` to `tests/dashboard/test_plugin_api.py` (`319 passed, 2 skipped`).
 - [x] (2026-12-19 13:38Z) M6 (PR 6): Confirmed single-file ESM constraint for Hermes Desktop/Webapp (`/api/desktop-plugins/read` serves `desktop/plugin.js` directly with 3 specifiers), added Node built-in `node --test` suite under `desktop/tests/` (11 tests), split `desktop/plugin.js` into modular `desktop/src/*.mjs` files, added zero-dependency `scripts/build_desktop_plugin.mjs` with `--check`, and wired both into CI `dashboard-js`.
-- [ ] M7 (PR 7): Update `docs/design/001-architecture.md` to reflect the modular layout and archive this ExecPlan under `docs/exec-plans/completed/`.
+- [x] (2026-12-19 13:45Z) M7 (PR 7): Updated `docs/design/001-architecture.md` to reflect the modular domain + Ports & Adapters layout, recorded final outcomes and line counts, and archived this ExecPlan to `docs/exec-plans/completed/2026-12-modularize-domains-and-ports.md`.
 
 ## Surprises & Discoveries
 
@@ -60,7 +60,21 @@ You verify success by running the full Python test suite (`pytest -rs`), Ruff li
 
 ## Outcomes & Retrospective
 
-Pending execution of M1 through M7. Record post-milestone observations, line-count reductions, and lessons learned here as each PR merges.
+All seven milestones (M1 through M7) merged cleanly across sequential, behavior-preserving pull requests (#125 through #132) with green CI and independent code reviews on every structural PR:
+
+- `waltz/kernel/store.py` (2,547 lines) -> `waltz/kernel/store/` (8 domain modules; facade `__init__.py` is 65 lines).
+- `waltz/kernel/engine.py` (3,042 lines) -> `ingestion.py` (208 lines), `triage.py` (221 lines), `briefing.py` (553 lines), `payload.py` (698 lines), and slim `engine.py` (1,497 lines).
+- `waltz/hermes_adapter/plugin.py` (1,835 lines) -> `config.py` (109 lines), `context_guard.py` (216 lines), `scheduler_runner.py` (194 lines), `tools.py` (1,099 lines), and thin Composition Root `plugin.py` (320 lines).
+- `waltz/sources/validation.py` (805 lines) -> `waltz/sources/validation/` (6 focused modules, largest 225 lines).
+- `compat/harness.py` (1,803 lines) -> `compat/harness/` (7 modules, zero new Rule 9 private imports).
+- `desktop/plugin.js` (5,222 lines) -> modular `desktop/src/*.mjs` sources + deterministic zero-dependency `scripts/build_desktop_plugin.mjs` (`--check`) + 12 Node `node --test` unit/compliance tests under `desktop/tests/`.
+- `tests/` -> 100% 1:1 mirrored against the production source tree (`319 passed, 2 skipped, 109 subtests passed`, up from `300 passed, 2 skipped` at baseline) with `pytest --import-mode=importlib`.
+
+Remaining manual follow-up (blocked only by OAuth token lacking GitHub `workflow` scope): add two lines (`node scripts/build_desktop_plugin.mjs --check` and `node --test desktop/tests/*.test.mjs`) to `.github/workflows/ci.yml` (`dashboard-js` job).
+
+Lessons learned:
+- Independent AST-verifying code reviews caught subtle refactor slips before merge (duplicated truncation constants in M2, missing standalone ESM imports in M6, and a `"backend"` vs `"kind"` key mismatch in a new M4 test).
+- Mirroring `tests/` 1:1 with `--import-mode=importlib` eliminated giant flat test files (`6,579` and `4,932` lines) without `__init__.py` boilerplate.
 
 ## Context and Orientation
 
