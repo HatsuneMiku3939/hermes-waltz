@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from waltz.hermes_adapter.config import _PRUNE_INTERVAL_SEC
 from waltz.hermes_adapter.profile_scope import bind_profile_scope
@@ -29,6 +29,19 @@ class _SchedulerRunnerMixin:
     scheduler: WaltzScheduler
     clock: Clock
     _owner_home: Path
+
+    if TYPE_CHECKING:
+        _requires_task_multiplex: bool
+        _retention_days: int
+        _max_concurrent_routes: int
+        _tick_interval_sec: float
+        _last_prune_monotonic: float | None
+        _scheduler_task: asyncio.Task[Any] | None
+        _scheduler_thread: threading.Thread | None
+        _stop_event: threading.Event
+        _stopped: bool
+
+        def _sync_route_sources_from_store(self, route_id: str) -> None: ...
 
     def start_scheduler(self) -> None:
         """Spawn the background scheduler loop (asyncio task or daemon thread fallback)."""

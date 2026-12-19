@@ -12,7 +12,7 @@ import os
 import re
 from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 _BASE_SUBPROCESS_ENV_ALLOWLIST: tuple[str, ...] = (
     "PATH",
@@ -149,7 +149,7 @@ def _require_callable(module: Any, attr_name: str) -> Callable[..., Any]:
     if not callable(attr):
         module_name = getattr(module, "__name__", repr(module))
         raise RuntimeError(f"Required Hermes binding API {module_name}.{attr_name} is unavailable")
-    return attr
+    return cast(Callable[..., Any], attr)
 
 
 def _load_launch_owner_secret_scope() -> Callable[[Path | str], Mapping[str, str]]:
@@ -165,7 +165,7 @@ def _load_launch_owner_secret_scope() -> Callable[[Path | str], Mapping[str, str
             "Required Hermes launch policy API "
             "tui_gateway.launch_profile_policy.owner_secret_scope is unavailable"
         )
-    return owner_secret_scope
+    return cast(Callable[[Path | str], Mapping[str, str]], owner_secret_scope)
 
 
 def _load_launch_body() -> Callable[[], contextlib.AbstractContextManager[None]]:
@@ -181,7 +181,7 @@ def _load_launch_body() -> Callable[[], contextlib.AbstractContextManager[None]]
             "Required Hermes launch policy API "
             "tui_gateway.launch_profile_policy.launch_body is unavailable"
         )
-    return launch_body
+    return cast(Callable[[], contextlib.AbstractContextManager[None]], launch_body)
 
 
 def _build_validated_scope(
@@ -229,7 +229,7 @@ def _is_process_home(home: Path) -> bool:
         hermes_constants, "get_routing_process_hermes_home"
     )
     hermes_home_key = _require_callable(hermes_constants, "hermes_home_key")
-    return hermes_home_key(Path(home)) == hermes_home_key(get_routing_process_hermes_home())
+    return bool(hermes_home_key(Path(home)) == hermes_home_key(get_routing_process_hermes_home()))
 
 
 @contextlib.contextmanager
