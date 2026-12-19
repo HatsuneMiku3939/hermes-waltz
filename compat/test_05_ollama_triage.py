@@ -214,12 +214,27 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
         monkeypatch.setattr(filter_port_mod, "_extract_final_json_object", _forbid_stdout_fallback)
 
         child_logs: dict[str, Any] = {}
+        subprocess_invocations: list[dict[str, Any]] = []
 
         def _observing_subprocess_run(*args: Any, **kwargs: Any) -> Any:
             proc = subprocess.run(*args, **kwargs)
-            child_logs["returncode"] = proc.returncode
-            child_logs["stdout_tail"] = (proc.stdout or "")[-1200:]
-            child_logs["stderr_tail"] = (proc.stderr or "")[-1200:]
+            cmd = (
+                [str(part) for part in args[0]]
+                if args and isinstance(args[0], (list, tuple))
+                else []
+            )
+            record: dict[str, Any] = {
+                "cmd": cmd,
+                "returncode": proc.returncode,
+                "stdout": proc.stdout or "",
+                "stderr": proc.stderr or "",
+            }
+            subprocess_invocations.append(record)
+            if len(subprocess_invocations) == 1:
+                child_logs["returncode"] = proc.returncode
+                child_logs["stdout_tail"] = record["stdout"][-1200:]
+                child_logs["stderr_tail"] = record["stderr"][-1200:]
+            child_logs["invocation_count"] = len(subprocess_invocations)
             return proc
 
         triage_filter = HermesTriageFilter(
@@ -298,6 +313,54 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
             api_port=owned_gw_port,
         )
 
+        # Verify Full Triage CLI contract:
+        # 1. `hermes chat --oneshot -Q` succeeds and emits a parseable `session_id: <id>` on stderr.
+        # 2. Best-effort cleanup invokes `hermes sessions delete --yes <id>` and succeeds.
+        # 3. No orphaned ephemeral session remains listed in the isolated profile.
+        assert len(subprocess_invocations) == 2, (
+            f"Expected 2 CLI invocations (chat --oneshot -Q + sessions delete --yes), "
+            f"got {len(subprocess_invocations)}: {[inv['cmd'] for inv in subprocess_invocations]}"
+        )
+        chat_call, cleanup_call = subprocess_invocations
+        assert chat_call["returncode"] == 0, chat_call
+        assert "chat" in chat_call["cmd"]
+        assert "--oneshot" in chat_call["cmd"]
+        assert "-Q" in chat_call["cmd"]
+        ephemeral_session_id = filter_port_mod._extract_session_id(chat_call["stderr"])
+        assert ephemeral_session_id, (
+            "Expected `hermes chat --oneshot -Q` stderr to emit a parseable `session_id: <id>` line. "
+            f"stderr={chat_call['stderr'][-800:]!r}"
+        )
+
+        assert cleanup_call["cmd"][-4:] == [
+            "sessions",
+            "delete",
+            "--yes",
+            ephemeral_session_id,
+        ], cleanup_call["cmd"]
+        assert cleanup_call["returncode"] == 0, (
+            f"Expected `hermes sessions delete --yes {ephemeral_session_id}` to succeed, "
+            f"got rc={cleanup_call['returncode']} stdout={cleanup_call['stdout']!r} "
+            f"stderr={cleanup_call['stderr']!r}"
+        )
+
+        sessions_list_proc = subprocess.run(
+            [str(profile.launcher_path), "sessions", "list"],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=False,
+            env=profile.env,
+        )
+        assert sessions_list_proc.returncode == 0, (
+            f"`hermes sessions list` failed with rc={sessions_list_proc.returncode}: "
+            f"stderr={sessions_list_proc.stderr!r}"
+        )
+        assert ephemeral_session_id not in sessions_list_proc.stdout, (
+            f"Orphaned ephemeral session {ephemeral_session_id!r} remained after cleanup: "
+            f"stdout={sessions_list_proc.stdout!r}"
+        )
+
         assert isinstance(decision.should_notify, bool)
         assert decision.urgency in {"high", "medium", "normal", "low"}
         assert isinstance(decision.reason, str) and decision.reason.strip()
@@ -339,6 +402,9 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
                 "owned_gateway_start_sec": round(owned_gw_start_sec, 3),
                 "reaped_extra_gateway_pids": reaped_extra,
                 "no_leftover_gateway_verified": True,
+                "ephemeral_session_id": ephemeral_session_id,
+                "session_cleanup_returncode": cleanup_call["returncode"],
+                "orphaned_session_absent": True,
             },
         )
     finally:

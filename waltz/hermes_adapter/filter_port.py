@@ -490,6 +490,7 @@ class HermesTriageFilter:
         cmd.extend(["-q", prompt])
         cwd = trimmed_workspace if trimmed_workspace and Path(trimmed_workspace).is_dir() else None
         captured_stderr: str | bytes | None = None
+        chat_succeeded = False
         try:
             try:
                 proc = self._subprocess_runner(
@@ -543,6 +544,7 @@ class HermesTriageFilter:
                     stderr,
                 )
                 raise RuntimeError(detail)
+            chat_succeeded = True
 
             if self._store is not None:
                 recorded = self._store.get_triage_result(triage_token)
@@ -584,6 +586,7 @@ class HermesTriageFilter:
                 captured_stderr,
                 child_env=child_env,
                 profile_args=profile_args,
+                warn_if_missing_session_id=chat_succeeded,
             )
 
     def _cleanup_ephemeral_session(
@@ -593,10 +596,17 @@ class HermesTriageFilter:
         *,
         child_env: Mapping[str, str] | None = None,
         profile_args: Sequence[str] = (),
+        warn_if_missing_session_id: bool = False,
     ) -> None:
         """Best-effort delete of the ephemeral `hermes chat --oneshot -Q` session."""
         session_id = _extract_session_id(stderr)
         if session_id is None:
+            if warn_if_missing_session_id:
+                logger.warning(
+                    "HermesTriageFilter full mode completed for route %s without a parseable "
+                    "`session_id:` line on stderr; ephemeral session cleanup skipped",
+                    route_id,
+                )
             return
         if child_env is None:
             owner_home = resolve_hermes_home(self._hermes_home)

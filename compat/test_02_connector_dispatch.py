@@ -456,7 +456,7 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
 
     import hermes_cli.plugins as plugins_mod
     import tools.mcp.handlers as mcp_handlers
-    import yaml
+    from hermes_yaml import safe_dump, safe_load
 
     profile_a = create_isolated_profile(
         tmp_path / "mcp-profile-a",
@@ -473,11 +473,11 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
 
     # Grant github server in profile A only; profile B stays default-deny.
     cfg_a_path = profile_a.hermes_home / "config.yaml"
-    cfg_a = yaml.safe_load(cfg_a_path.read_text(encoding="utf-8")) or {}
+    cfg_a = safe_load(cfg_a_path.read_text(encoding="utf-8")) or {}
     cfg_a.setdefault("plugins", {}).setdefault("entries", {}).setdefault("hermes-waltz", {})[
         "mcp_allowlist"
     ] = ["github"]
-    cfg_a_path.write_text(yaml.safe_dump(cfg_a, sort_keys=False), encoding="utf-8")
+    cfg_a_path.write_text(safe_dump(cfg_a, sort_keys=False), encoding="utf-8")
 
     # Substitute only the external MCP transport handler so zero network/subprocess is required.
     observed_calls: list[tuple[str, str, dict[str, Any]]] = []
@@ -499,7 +499,7 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
     manager = plugins_mod.get_plugin_manager()
     try:
         loaded = manager._plugins["hermes-waltz"]
-        ctx = loaded.context
+        ctx = plugins_mod.PluginContext(loaded.manifest, manager)
 
         adapter_a = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_a.hermes_home)
         adapter_b = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_b.hermes_home)
@@ -522,7 +522,7 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
         assert denied_resp["error"]["code"] == "POLICY_DENIED"
         assert len(observed_calls) == 1
     finally:
-        manager.unload_all()
+        manager.unload(None)
 
     evidence_recorder.record(
         "test_02_mcp_allowlist_multiprofile",
@@ -556,7 +556,7 @@ def test_02_plugin_tool_dispatch_real_context(
     manager = plugins_mod.get_plugin_manager()
     try:
         loaded = manager._plugins["hermes-waltz"]
-        ctx = loaded.context
+        ctx = plugins_mod.PluginContext(loaded.manifest, manager)
 
         def _compat_list_items(args: dict[str, Any], **kwargs: Any) -> str:
             del kwargs
@@ -581,7 +581,7 @@ def test_02_plugin_tool_dispatch_real_context(
         assert blocked_mcp["ok"] is False
         assert blocked_mcp["error"]["code"] == "POLICY_DENIED"
     finally:
-        manager.unload_all()
+        manager.unload(None)
 
     evidence_recorder.record(
         "test_02_plugin_tool_dispatch",
