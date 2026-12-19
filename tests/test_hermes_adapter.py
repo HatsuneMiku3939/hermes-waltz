@@ -3058,6 +3058,95 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_followup_tool_links_inbox_item_and_warns_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2026, 12, 19, 9, 0, tzinfo=UTC))
+            gmail_src = FakeSource(
+                "gmail",
+                items=[_make_item("gmail", "m-linked", "Vendor quote")],
+            )
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            registry = SourceRegistry()
+            registry.register("gmail", lambda _cfg, _conn, _clk: gmail_src)
+            runtime = WaltzPluginRuntime(ctx, clock=clock, registry=registry)
+            runtime.register_tools()
+            try:
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:77",
+                            "sources": ["gmail"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                # Valid link -> snapshot attached, no warning
+                linked_resp = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Follow up on vendor quote",
+                            "delay": "1h",
+                            "source": "gmail",
+                            "item_id": "m-linked",
+                        }
+                    )
+                )
+                self.assertTrue(linked_resp["ok"])
+                self.assertEqual(linked_resp["item_source"], "gmail")
+                self.assertEqual(linked_resp["item_id"], "m-linked")
+                self.assertTrue(linked_resp["item_snapshot"]["found"])
+                self.assertEqual(
+                    linked_resp["item_snapshot"]["metadata"]["title"],
+                    "Vendor quote",
+                )
+                self.assertNotIn("warning", linked_resp)
+
+                # Missing item -> reference-only + warning
+                missing_resp = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Check missing item",
+                            "delay": "2h",
+                            "source": "gmail",
+                            "item_id": "m-absent",
+                        }
+                    )
+                )
+                self.assertTrue(missing_resp["ok"])
+                self.assertEqual(missing_resp["item_source"], "gmail")
+                self.assertEqual(missing_resp["item_id"], "m-absent")
+                self.assertFalse(missing_resp["item_snapshot"]["found"])
+                self.assertIn("warning", missing_resp)
+
+                # Partial link -> INVALID_ARGUMENT
+                bad_resp = json.loads(
+                    ctx.tools["waltz_followup"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "title": "Broken link",
+                            "delay": "30m",
+                            "source": "gmail",
+                        }
+                    )
+                )
+                self.assertFalse(bad_resp["ok"])
+                self.assertEqual(bad_resp["error"], "INVALID_ARGUMENT")
+
+                # waltz_status exposes item columns on active_timers
+                status = json.loads(ctx.tools["waltz_status"]["handler"]({"route_id": "personal"}))
+                self.assertTrue(status["ok"])
+                self.assertEqual(len(status["active_timers"]), 2)
+                self.assertEqual(status["active_timers"][0]["item_source"], "gmail")
+                self.assertEqual(status["active_timers"][0]["item_id"], "m-linked")
+                self.assertTrue(status["active_timers"][0]["item_snapshot"]["found"])
+            finally:
+                runtime.close()
+
 
 class TestDbPathHelper(unittest.TestCase):
     def test_pointer_write_resolve_and_fallback_scan(self) -> None:

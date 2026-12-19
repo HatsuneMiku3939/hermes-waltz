@@ -156,6 +156,21 @@ _WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
             "description": "Alternative to due_at / delay: minutes from now until the follow-up fires.",
             "minimum": 0,
         },
+        "source": {
+            "type": "string",
+            "description": (
+                "Optional source name (e.g. 'gmail', 'googlecalendar') of the inbox item "
+                "this follow-up refers to. Must be provided together with 'item_id'."
+            ),
+        },
+        "item_id": {
+            "type": "string",
+            "description": (
+                "Optional item_id of the inbox item this follow-up refers to. When provided "
+                "with 'source', Waltz stores a bounded snapshot of that item from durable "
+                "state (or saves the reference with a warning if not found)."
+            ),
+        },
         "payload": {
             "type": "object",
             "description": "Optional structured metadata attached to the follow-up timer.",
@@ -1568,12 +1583,25 @@ class WaltzPluginRuntime:
                 }
             )
 
+        raw_source = args.get("source")
+        raw_item_id = args.get("item_id")
+
         try:
-            timer_id = self.kernel.add_followup(
+            record, warning = self.kernel.add_followup_with_details(
                 route_id,
                 title,
                 resolved_due_at,
                 payload=payload,
+                source=raw_source,
+                item_id=raw_item_id,
+            )
+        except ValueError as exc:
+            return _json_dumps(
+                {
+                    "ok": False,
+                    "error": "INVALID_ARGUMENT",
+                    "message": str(exc),
+                }
             )
         except KeyError:
             return _json_dumps(
@@ -1584,15 +1612,20 @@ class WaltzPluginRuntime:
                 }
             )
 
-        return _json_dumps(
-            {
-                "ok": True,
-                "timer_id": timer_id,
-                "route_id": route_id,
-                "due_at": resolved_due_at,
-                "title": title,
-            }
-        )
+        response: dict[str, Any] = {
+            "ok": True,
+            "timer_id": record.id,
+            "route_id": route_id,
+            "due_at": resolved_due_at,
+            "title": title,
+        }
+        if record.item_source is not None and record.item_id is not None:
+            response["item_source"] = record.item_source
+            response["item_id"] = record.item_id
+            response["item_snapshot"] = record.item_snapshot
+        if warning:
+            response["warning"] = warning
+        return _json_dumps(response)
 
     def handle_wake_now(self, args: dict[str, Any], **kwargs: Any) -> str:
         """Tool handler for waltz_wake_now."""

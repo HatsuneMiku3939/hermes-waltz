@@ -21,7 +21,7 @@ from waltz.kernel.models import (
     parse_duration_minutes,
     parse_remind_before_durations,
 )
-from waltz.kernel.store import WaltzStore, format_utc_timestamp
+from waltz.kernel.store import WaltzStore, bound_followup_metadata, format_utc_timestamp
 
 
 class TestSnapshotHash(unittest.TestCase):
@@ -1311,6 +1311,151 @@ class TestWaltzStore(unittest.TestCase):
                 self.assertEqual(store.list_latest_poll_items("personal", "gmail"), [])
                 cal_latest = store.list_latest_poll_items("personal", "googlecalendar")
                 self.assertEqual([item.item_id for item in cal_latest], ["evt-1"])
+
+    def test_get_inbox_event_and_timer_item_columns_roundtrip(self) -> None:
+        with WaltzStore(":memory:") as store:
+            now = "2026-12-19T10:00:00+00:00"
+            store.upsert_route(
+                RouteConfig(route_id="personal", session_key="discord:1"),
+                now,
+            )
+            item = InboxItem(
+                source="gmail",
+                item_id="msg-42",
+                kind="email",
+                snapshot_hash="hash-v1",
+                metadata={"subject": "Flight itinerary", "sender": "airline@example.com"},
+            )
+            store.upsert_and_diff_events("personal", [item], now)
+
+            fetched = store.get_inbox_event("personal", "gmail", "msg-42")
+            self.assertIsNotNone(fetched)
+            assert fetched is not None
+            self.assertEqual(fetched.snapshot_hash, "hash-v1")
+            self.assertEqual(fetched.metadata["subject"], "Flight itinerary")
+
+            # Case-insensitive source fallback
+            fetched_ci = store.get_inbox_event("personal", "GMAIL", "msg-42")
+            self.assertIsNotNone(fetched_ci)
+            assert fetched_ci is not None
+            self.assertEqual(fetched_ci.source, "gmail")
+
+            # Missing item
+            self.assertIsNone(store.get_inbox_event("personal", "gmail", "missing"))
+
+            snapshot = {
+                "source": "gmail",
+                "item_id": "msg-42",
+                "kind": "email",
+                "snapshot_hash": "hash-v1",
+                "captured_at": now,
+                "found": True,
+                "metadata": item.metadata,
+            }
+            timer = store.add_timer(
+                "personal",
+                "followup",
+                "2026-12-19T11:00:00+00:00",
+                "Check flight reply",
+                payload={"note": "urgent"},
+                created_at=now,
+                item_source="gmail",
+                item_id="msg-42",
+                item_snapshot=snapshot,
+            )
+            self.assertEqual(timer.item_source, "gmail")
+            self.assertEqual(timer.item_id, "msg-42")
+            self.assertEqual(timer.item_snapshot, snapshot)
+
+            listed = store.list_timers("personal", status="pending")
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0].item_source, "gmail")
+            self.assertEqual(listed[0].item_id, "msg-42")
+            self.assertEqual(listed[0].item_snapshot, snapshot)
+
+            status = store.route_status("personal")
+            self.assertEqual(status["active_timers"][0]["item_source"], "gmail")
+            self.assertEqual(status["active_timers"][0]["item_id"], "msg-42")
+            self.assertEqual(status["active_timers"][0]["item_snapshot"], snapshot)
+
+    def test_timers_schema_migration_adds_item_columns_to_legacy_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy.db"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE routes (
+                    route_id TEXT PRIMARY KEY,
+                    session_key TEXT NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    poll_interval_sec INTEGER NOT NULL DEFAULT 600,
+                    daily_brief_time TEXT,
+                    timezone TEXT NOT NULL DEFAULT 'UTC',
+                    last_daily_brief_date TEXT,
+                    seeded_at TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE timers (
+                    id TEXT PRIMARY KEY,
+                    route_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    due_at TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT
+                );
+                INSERT INTO routes (route_id, session_key, sources_json, updated_at)
+                VALUES ('personal', 'discord:1', '["gmail"]', '2026-12-19T00:00:00+00:00');
+                INSERT INTO timers (id, route_id, kind, due_at, title, payload_json, status, created_at)
+                VALUES (
+                    'legacy-t1', 'personal', 'followup', '2026-12-19T12:00:00+00:00',
+                    'Legacy reminder', '{}', 'pending', '2026-12-19T00:00:00+00:00'
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            with WaltzStore(db_path) as store:
+                timers = store.list_timers("personal", status="pending")
+                self.assertEqual(len(timers), 1)
+                self.assertEqual(timers[0].id, "legacy-t1")
+                self.assertIsNone(timers[0].item_source)
+                self.assertIsNone(timers[0].item_id)
+                self.assertIsNone(timers[0].item_snapshot)
+
+    def test_bound_followup_metadata_enforces_size_and_structure_limits(self) -> None:
+        huge = {
+            "subject": "A" * 1000,
+            "items": list(range(50)),
+            "nested": {"a": {"b": {"c": {"d": {"e": "deep"}}}}},
+            **{f"extra_{idx:02d}": "x" * 400 for idx in range(50)},
+        }
+        bounded = bound_followup_metadata(huge)
+        self.assertTrue(bounded.get("_truncated"))
+        import json as _json
+
+        encoded = _json.dumps(bounded, sort_keys=True, default=str).encode("utf-8")
+        self.assertLessEqual(len(encoded), 8192)
+        self.assertLessEqual(len(bounded["items"]), 20)
+
+        # An alphabetically-early oversized key (>8KB alone) must not drop smaller later keys.
+        oversized_early = {
+            "aaa_blob": [{"k1": "y" * 160, "k2": "y" * 160, "k3": "y" * 160} for _ in range(20)],
+            "sender": "alice@example.com",
+            "subject": "Quarterly review",
+        }
+        bounded_early = bound_followup_metadata(oversized_early)
+        self.assertTrue(bounded_early.get("_truncated"))
+        self.assertNotIn("aaa_blob", bounded_early)
+        self.assertEqual(bounded_early.get("sender"), "alice@example.com")
+        self.assertEqual(bounded_early.get("subject"), "Quarterly review")
+        self.assertLessEqual(
+            len(_json.dumps(bounded_early, sort_keys=True, default=str).encode("utf-8")),
+            8192,
+        )
 
 
 if __name__ == "__main__":

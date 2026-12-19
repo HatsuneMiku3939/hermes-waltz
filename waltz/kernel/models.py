@@ -502,6 +502,9 @@ class TimerRecord:
     status: str = "pending"
     created_at: str = ""
     completed_at: str | None = None
+    item_source: str | None = None
+    item_id: str | None = None
+    item_snapshot: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

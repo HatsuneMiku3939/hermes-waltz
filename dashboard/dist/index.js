@@ -534,8 +534,38 @@
             : h(
                 "div",
                 { className: "space-y-2" },
-                activeTimers.map((timer) =>
-                  h(
+                activeTimers.map((timer) => {
+                  const itemSource =
+                    typeof timer.item_source === "string" && timer.item_source.trim()
+                      ? timer.item_source.trim()
+                      : "";
+                  const itemId =
+                    typeof timer.item_id === "string" && timer.item_id.trim()
+                      ? timer.item_id.trim()
+                      : "";
+                  const snapshot =
+                    timer && timer.item_snapshot && typeof timer.item_snapshot === "object"
+                      ? timer.item_snapshot
+                      : null;
+                  const inboxMeta =
+                    snapshot && snapshot.metadata && typeof snapshot.metadata === "object"
+                      ? snapshot.metadata
+                      : null;
+                  const linkedTitle = inboxMeta
+                    ? [inboxMeta.title, inboxMeta.subject, inboxMeta.summary, inboxMeta.label].find(
+                        (v) => typeof v === "string" && v.trim()
+                      ) || ""
+                    : "";
+                  const linkedSender = inboxMeta
+                    ? [inboxMeta.sender, inboxMeta.organizer].find(
+                        (v) => typeof v === "string" && v.trim()
+                      ) || ""
+                    : "";
+                  const linkedSnippet =
+                    inboxMeta && typeof inboxMeta.snippet === "string"
+                      ? inboxMeta.snippet.trim()
+                      : "";
+                  return h(
                     "div",
                     {
                       key: timer.id,
@@ -544,14 +574,41 @@
                     },
                     h(
                       "div",
-                      { className: "min-w-0 space-y-0.5" },
+                      { className: "min-w-0 space-y-1" },
                       h("div", { className: "font-medium" }, timer.title),
                       h(
                         "div",
                         { className: "text-xs text-muted-foreground" },
                         `Due: ${formatTimestamp(timer.due_at)} · ID: `,
                         h("code", { className: "font-mono text-[11px]" }, timer.id)
-                      )
+                      ),
+                      itemSource &&
+                        itemId &&
+                        h(
+                          "div",
+                          {
+                            className:
+                              "flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground",
+                          },
+                          h(Badge, { tone: "secondary" }, itemSource),
+                          h("code", { className: "font-mono text-[11px]" }, itemId),
+                          snapshot &&
+                            snapshot.found === false &&
+                            h(
+                              "span",
+                              { className: "italic" },
+                              "· Reference only (not in inbox when scheduled)"
+                            ),
+                          linkedTitle && h("span", { className: "truncate" }, `· ${linkedTitle}`),
+                          linkedSender &&
+                            h("span", { className: "truncate" }, `(${linkedSender})`)
+                        ),
+                      linkedSnippet &&
+                        h(
+                          "div",
+                          { className: "truncate text-xs text-muted-foreground/80" },
+                          linkedSnippet
+                        )
                     ),
                     h(
                       Button,
@@ -564,8 +621,8 @@
                       },
                       cancellingTimerId === timer.id ? "Cancelling…" : "Cancel"
                     )
-                  )
-                )
+                  );
+                })
               ),
           h(
             "form",
