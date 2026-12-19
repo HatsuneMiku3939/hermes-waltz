@@ -25,6 +25,12 @@ from waltz.hermes_adapter.context_guard import (
     _normalize_explicit_owner_home,
     _requires_task_multiplex,
 )
+from waltz.hermes_adapter.db_path import (
+    DB_FILENAME,
+    is_within_plugin_data,
+    migrate_legacy_db_if_needed,
+    resolve_plugin_storage_dir,
+)
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.hermes_adapter.mcp_port import HermesMcpToolAdapter
@@ -75,24 +81,39 @@ class WaltzPluginRuntime(
         self.ctx = ctx
         self.clock: Clock = clock or SystemClock()
 
-        data_dir = Path(ctx.state.data_dir)
+        ctx_data_dir = Path(ctx.state.data_dir)
         explicit_owner_home = _normalize_explicit_owner_home(ctx.get_config("owner_home", None))
         self._owner_home: Path = resolve_hermes_home(explicit_owner_home)
         self._requires_task_multiplex: bool = _requires_task_multiplex(self._owner_home)
-        self.db_path = data_dir / "waltz.db"
+        legacy_db_path = ctx_data_dir / DB_FILENAME
         self._validate_storage_ownership(
-            data_dir=data_dir,
-            db_path=self.db_path,
+            data_dir=ctx_data_dir,
+            db_path=legacy_db_path,
             owner_home=self._owner_home,
             explicit_owner_home=explicit_owner_home,
         )
 
-        data_dir.mkdir(parents=True, exist_ok=True)
+        if is_within_plugin_data(ctx_data_dir, self._owner_home):
+            storage_dir = resolve_plugin_storage_dir(hermes_home=explicit_owner_home)
+            if storage_dir is None:
+                raise ValueError(
+                    f"Plugin storage directory could not be resolved under owner_home "
+                    f"({self._owner_home})"
+                )
+            self.db_path = storage_dir / DB_FILENAME
+            self._validate_storage_ownership(
+                data_dir=storage_dir,
+                db_path=self.db_path,
+                owner_home=self._owner_home,
+                explicit_owner_home=explicit_owner_home,
+            )
+            storage_dir.mkdir(parents=True, exist_ok=True)
+            migrate_legacy_db_if_needed(legacy_db_path, self.db_path)
+        else:
+            ctx_data_dir.mkdir(parents=True, exist_ok=True)
+            self.db_path = legacy_db_path
+
         self.store = WaltzStore(self.db_path)
-        self._maybe_record_active_db_path(
-            data_dir=data_dir,
-            owner_home=self._owner_home,
-        )
         self.connector: ConnectorPort = connector or HermesConnectorAdapter(
             owner_home=self._owner_home,
         )

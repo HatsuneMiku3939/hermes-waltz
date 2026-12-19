@@ -2,9 +2,9 @@
 
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
 from waltz.hermes_adapter.db_path import (
-    pointer_file_path,
-    record_active_db_path,
+    migrate_legacy_db_if_needed,
     resolve_active_db_path,
+    resolve_plugin_storage_dir,
 )
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
@@ -29,11 +29,11 @@ __all__ = [
     "WaltzPluginRuntime",
     "bind_profile_scope",
     "build_subprocess_env",
-    "pointer_file_path",
-    "record_active_db_path",
+    "migrate_legacy_db_if_needed",
     "register",
     "resolve_active_db_path",
     "resolve_cli_profile_args",
     "resolve_hermes_home",
+    "resolve_plugin_storage_dir",
     "sanitize_error_detail",
 ]

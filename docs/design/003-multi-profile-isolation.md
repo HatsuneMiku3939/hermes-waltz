@@ -73,15 +73,15 @@ build_subprocess_env(owner_home: Path) -> dict[str, str]
 
 ## Storage & Dashboard Ownership Boundary
 
-### Runtime Storage & Pointer Publication
+### Runtime Storage & Migration
 
-`ctx.state.data_dir` determines where the runtime opens `waltz.db`; `owner_home` determines which profile may own that directory. Before creating storage or publishing a pointer, validate the multiplexed context and data directory against the canonical `<owner_home>/plugin-data` root. Checking only that a path is below A's home would accept `A/profiles/B/plugin-data`. Reject conflicting configuration, symlink redirects and path escapes without touching either database.
+`WaltzPluginRuntime` validates `ctx.state.data_dir` and `owner_home` against the canonical `<owner_home>/plugin-data` root before creating or opening storage. Checking only that a path is below A's home would accept `A/profiles/B/plugin-data`. Reject conflicting configuration, symlink redirects and path escapes without touching either database.
 
-`_maybe_record_active_db_path` atomically replaces the owner's `plugin-data/hermes-waltz-db-path.txt` only after validation. A pointer is a discovery hint, not permission to open its target.
+When `ctx.state.data_dir` resides under `<owner_home>/plugin-data`, the runtime stores `waltz.db` in Hermes's public per-plugin storage directory (`plugins.plugin_storage.plugin_data_dir("hermes-waltz")`, resolving to `<owner_home>/plugin-data/hermes-waltz/waltz.db`). If that database does not yet exist and a legacy `ctx.state.data_dir/waltz.db` exists, the runtime runs a one-time SQLite online backup (`sqlite3.Connection.backup`) into a sibling temp file and atomically replaces the target path, preserving the legacy file on disk.
 
 ### Request-Time Discovery
 
-`WaltzDashboardService._resolve_db_path` resolves the database lazily for every operation. The default service must not cache the first request's owner or database. `db_path.py` checks the selected owner's pointer, then hashed `agent-plugin-hermes-waltz-*/waltz.db` and direct `hermes-waltz/waltz.db` candidates under that owner's plugin data. Reject relative pointer targets, foreign or stale targets and symlink escapes at every step, including the scan. Missing B storage never triggers a search in A. Explicitly trusted standalone custom paths remain separate from automatic dashboard discovery.
+`WaltzDashboardService._resolve_db_path` resolves the database lazily for every operation. The default service must not cache the first request's owner or database. `db_path.py` resolves `<owner_home>/plugin-data/hermes-waltz/waltz.db` via `plugins.plugin_storage.plugin_data_dir("hermes-waltz")` (falling back to `<owner_home>/plugin-data/hermes-waltz/waltz.db` in standalone environments without Hermes), rejecting symlinked `plugin-data` roots and symlink escapes at every step. Missing B storage never triggers a search in A.
 
 An in-process router can supply the active home override. Hermes may instead forward a secondary user plugin to a separate dashboard plugin host, even when the launch router runs in process. Gateway `ContextVar` values do not cross that boundary. Resolve against the home established by Hermes in the receiving host, not a header, URL segment or request body interpreted by Waltz. If Hermes cannot establish the selected owner, the request must fail rather than reach the launch database.
 
