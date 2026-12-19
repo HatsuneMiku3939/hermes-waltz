@@ -165,4 +165,6 @@ jobs:
             echo "ERROR: desktop/plugin.js must not contain hardcoded hex color literals." >&2
             exit 1
           fi
-          echo "desktop/plugin.js ESM syntax and theme compliance OK."
+          node scripts/build_desktop_plugin.mjs --check
+          node --test desktop/tests/*.test.mjs
+          echo "desktop/plugin.js ESM syntax, drift check, unit tests, and theme compliance OK."
