@@ -118,7 +118,7 @@ Move phone tool constants (`PHONE_REMINDERS_TOOL`, `PHONE_CALENDAR_TOOL`, `PHONE
 
 Configure the official `github/github-mcp-server` in a Hermes test environment with `plugins.entries.<plugin_id>.mcp_allowlist: ["github"]`. Add a `github_notifications` route custom source dynamically via `waltz_configure`, run a silent baseline seed (`waltz_bind` / `seed=True`), verify unchanged notifications produce zero alerts, trigger a new or updated notification and verify it reaches normal triage without a model turn during polling, and verify removing `github` from `mcp_allowlist` produces an isolated `POLICY_DENIED` source error on the next poll without blocking Gmail/Calendar.
 
-Document the operator configuration example (GitHub MCP `list_notifications`) in repository docs (`README.md` or `skills/hermes-waltz/SKILL.md` as appropriate) without adding any GitHub-specific code or private paths. Update `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective`, then move this plan to `docs/exec-plans/completed/2026-12-readonly-tool-polling.md`.
+Document the operator configuration example (GitHub MCP `list_notifications`) in repository docs (`README.md`) and update the bundled operator skill (`skills/hermes-waltz/SKILL.md`) to document Waltz's `custom_sources` (`kind: "mcp" | "plugin"`) schema and the required `plugins.entries.<plugin_id>.mcp_allowlist` entry in `config.yaml` (leaving `mcp_servers` setup and authentication to Hermes's own docs/skills), without adding any GitHub-specific code or private paths. Update `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective`, then move this plan to `docs/exec-plans/completed/2026-12-readonly-tool-polling.md`.
 
 
 ## Concrete Steps
