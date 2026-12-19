@@ -9,7 +9,7 @@ Two common Hermes tool classes remain outside the generic polling layer:
 - **Plain MCP servers**: Tools exposed by configured Hermes MCP servers, such as `github/list_notifications` from the official GitHub MCP server, cannot be configured as Waltz Inbox sources.
 - **Other Hermes plugin tools**: External plugins such as `hermes-mobile-app-connector` register regular Hermes tools rather than `connectors__*` tools. Adding a dedicated port and adapter per external plugin does not scale.
 
-This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issues/75) defines dedicated read-only MCP and plugin tool ports and adapters (`mcp_port.py`, `plugin_port.py`) alongside `connector_port.py`, reuses one shared item-mapping layer for `GenericToolSource` and `GenericConnectorSource`, and refactors `phone_reminders` and `phone_calendar` onto `PluginToolPort`.
+This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issues/75) defines symmetric read-only MCP and plugin tool ports, generic sources, and Hermes adapters (`mcp_port.py`, `plugin_port.py`, `generic_mcp.py`, `generic_plugin.py`) alongside `connector_port.py` and `generic_connector.py`, reuses one shared item-mapping layer (`item_mapping.py`), and refactors `phone_reminders` and `phone_calendar` onto `PluginToolPort`.
 
 ---
 
@@ -18,7 +18,7 @@ This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issu
 ### In Scope
 
 - Pure-Python shared policy helpers (`waltz/sources/tool_policy.py`) and separate port protocols (`waltz/sources/mcp_port.py` for `McpToolPort`, `waltz/sources/plugin_port.py` for `PluginToolPort`).
-- Shared item mapping and snapshot-hash extraction reused by `GenericConnectorSource` and `GenericToolSource`.
+- Shared item mapping and snapshot-hash extraction (`waltz/sources/item_mapping.py`) reused by `GenericConnectorSource`, `GenericMcpSource` (`waltz/sources/generic_mcp.py`), and `GenericPluginSource` (`waltz/sources/generic_plugin.py`).
 - Dedicated Hermes runtime adapters in `waltz/hermes_adapter/mcp_port.py` (`HermesMcpToolAdapter` backed by `ctx.call_mcp`) and `waltz/hermes_adapter/plugin_port.py` (`HermesPluginToolAdapter` backed by `ctx.dispatch_tool`), both executing inside `bind_profile_scope(owner_home)`.
 - Save-time validation in both `waltz_configure` and `dashboard/plugin_api.py`, plus pre-dispatch policy re-validation on every poll.
 - Refactoring `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort` and retiring `DevicePort` / `HermesDeviceAdapter` while keeping route configuration backward-compatible.
@@ -45,7 +45,7 @@ Operators add and remove read-only MCP or plugin sources dynamically per route t
 
 ### Deterministic Read-Only Policy (Save-Time + Pre-Dispatch)
 
-Every plain MCP or plugin tool configured in `custom_sources` must pass deterministic policy checks both when saved (`waltz_configure` and `dashboard/plugin_api.py`) and immediately before every dispatch (`HermesMcpToolAdapter`, `HermesPluginToolAdapter`). Server-supplied `readOnlyHint` metadata is never treated as authorization.
+Every plain MCP or plugin tool configured in `custom_sources` must pass deterministic policy checks at save time (`waltz_configure` and `dashboard/plugin_api.py`), inside the source (`GenericMcpSource.poll` / `GenericPluginSource.poll`), and immediately before every dispatch (`HermesMcpToolAdapter` / `HermesPluginToolAdapter`). Server-supplied `readOnlyHint` metadata is never treated as authorization.
 
 1. **Identifier & Namespace Checks**:
    - `tool` (and `server` when `kind == "mcp"`) must be non-empty strings without leading/trailing or internal whitespace.
@@ -62,7 +62,7 @@ Every plain MCP or plugin tool configured in `custom_sources` must pass determin
 
 3. **Save-Time + Pre-Dispatch Enforcement & Revocation**:
    - **Save-time (`waltz_configure` and `dashboard/plugin_api.py`)**: Reject unknown kinds, missing `server` on `kind: "mcp"`, and any tool failing policy validation before writing to SQLite.
-   - **Pre-dispatch (before every poll)**: Re-run the policy check in `HermesMcpToolAdapter` or `HermesPluginToolAdapter` before calling `ctx.call_mcp` or `ctx.dispatch_tool` (defending against direct DB edits or stale source instances). For MCP tools, `ctx.call_mcp` also re-reads `plugins.entries.<plugin_id>.mcp_allowlist` from the owning profile's `config.yaml` on every call; removing a server from `mcp_allowlist` or removing the entry from `custom_sources` takes effect immediately on the next poll without a gateway restart.
+   - **Pre-dispatch (before every poll)**: Re-run the policy check in `GenericMcpSource` / `GenericPluginSource` and in `HermesMcpToolAdapter` / `HermesPluginToolAdapter` before calling `ctx.call_mcp` or `ctx.dispatch_tool` (defending against direct DB edits or stale source instances). For MCP tools, `ctx.call_mcp` also re-reads `plugins.entries.<plugin_id>.mcp_allowlist` from the owning profile's `config.yaml` on every call; removing a server from `mcp_allowlist` or removing the entry from `custom_sources` takes effect immediately on the next poll without a gateway restart.
 
 ### Profile Isolation, Redaction & Untrusted Data
 
@@ -74,12 +74,16 @@ Every plain MCP or plugin tool configured in `custom_sources` must pass determin
 
 ## Architecture & Module Layout
 
-The module layout mirrors the existing `connector_port.py` symmetry:
+Every layer keeps full three-way symmetry across Hosted Connectors, Plain MCP tools, and Plugin tools:
 
 | Layer | Hosted Connector (existing) | Plain MCP | Plugin Tool |
 | --- | --- | --- | --- |
 | Port (`waltz/sources/`) | `connector_port.py` (`ConnectorPort`) | `mcp_port.py` (`McpToolPort`) | `plugin_port.py` (`PluginToolPort`) |
+| Generic Source (`waltz/sources/`) | `generic_connector.py` (`GenericConnectorSource`) | `generic_mcp.py` (`GenericMcpSource`) | `generic_plugin.py` (`GenericPluginSource`) |
+| `InboxItem.kind` | `"connector_item"` | `"mcp_item"` | `"plugin_item"` |
 | Adapter (`waltz/hermes_adapter/`) | `connector_port.py` (`HermesConnectorAdapter`) | `mcp_port.py` (`HermesMcpToolAdapter`) | `plugin_port.py` (`HermesPluginToolAdapter`) |
+
+Shared pure-Python helpers live in `waltz/sources/tool_policy.py` (tokenization, denylist constants, error extraction) and `waltz/sources/item_mapping.py` (item discovery, field extraction, untrusted caps, snapshot hashing).
 
 ### 1. Pure-Python Policy & Ports (`waltz/sources/tool_policy.py`, `mcp_port.py`, `plugin_port.py`)
 
@@ -93,13 +97,15 @@ Zero Hermes imports.
   - `PluginToolPort(Protocol)` with `call_readonly(self, tool: str, arguments: dict[str, Any], call_id: str) -> dict[str, Any]`
   - `validate_plugin_tool_policy(tool: str, *, builtin_allowlist: frozenset[str] = frozenset()) -> dict[str, Any] | None`
 
-### 2. Shared Mapping & Generic Tool Source (`waltz/sources/generic_tool.py`)
+### 2. Shared Mapping & Generic Sources (`item_mapping.py`, `generic_mcp.py`, `generic_plugin.py`)
 
-Extract the item discovery, dotted-path extraction, participant normalization, bounded field caps, and `InboxItem` snapshot-hash construction shared with `waltz/sources/generic_connector.py` into reusable helpers (`discover_items`, `normalize_mapped_items`, `FieldMapping`).
+Extract item discovery, dotted-path extraction, participant normalization, bounded untrusted-data caps, and `InboxItem` snapshot-hash construction from `waltz/sources/generic_connector.py` into `waltz/sources/item_mapping.py` (`FieldMapping`, `discover_items`, `normalize_mapped_items`).
 
-- `GenericConnectorSource` delegates mapping to these shared helpers with zero behavior change for `connectors__*`.
-- `GenericToolSource` accepts `kind` (`"mcp"` or `"plugin"`), the matching port (`mcp_port: McpToolPort | None` or `plugin_port: PluginToolPort | None`), `tool`, optional `server` (required when `kind == "mcp"`), `name`, `params`, and the same field-mapping options (`items_path`, `id_field`, `title_field`, `timestamp_field`, `snippet_field`, `thread_field`, `participants_field`, `due_field`).
-- `GenericToolSource.poll()` emits `InboxItem` records with `kind="mcp_item"` or `kind="plugin_item"`, integrating automatically with silent baseline seeding, `snapshot_hash` change detection, historical absorption, and `light`/`full` triage.
+- `GenericConnectorSource` (`waltz/sources/generic_connector.py`): delegates mapping to `item_mapping.py` with zero behavior change for `connectors__*`.
+- `GenericMcpSource` (`waltz/sources/generic_mcp.py`): mirrors `GenericConnectorSource` with `(mcp_port: McpToolPort, server: str, tool: str, name: str, params=None, ...)` and emits `InboxItem` records with `kind="mcp_item"`.
+- `GenericPluginSource` (`waltz/sources/generic_plugin.py`): mirrors `GenericConnectorSource` with `(plugin_port: PluginToolPort, tool: str, name: str, params=None, ...)` and emits `InboxItem` records with `kind="plugin_item"`.
+
+All three automatically support silent baseline seeding, `snapshot_hash` change detection, historical absorption, and `light`/`full` triage.
 
 ### 3. Hermes Runtime Adapters (`waltz/hermes_adapter/mcp_port.py`, `waltz/hermes_adapter/plugin_port.py`)
 
@@ -124,8 +130,8 @@ Extract the item discovery, dotted-path extraction, participant normalization, b
 ### 4. Phone Sources Refactoring & Retiring `DevicePort` (`waltz/sources/phone.py`)
 
 - Retire `waltz/sources/device_port.py` (`DevicePort`) and `waltz/hermes_adapter/device_port.py` (`HermesDeviceAdapter`), moving phone tool constants (`PHONE_REMINDERS_TOOL`, `PHONE_CALENDAR_TOOL`, `PHONE_LOOKAHEAD_HOURS_MAX`, `READONLY_PHONE_TOOLS`) into `waltz/sources/phone.py`.
-- `PhoneRemindersSource` and `PhoneCalendarSource` accept `PluginToolPort` directly, call `call_readonly(...)`, and keep their existing `_extract_error` / `_extract_list` handling (`succeeded`, `pending`, `running`, `expired`, `result.data`) and route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`) unchanged.
-- `SourceRegistry` removes the dedicated `device` parameter and `_needs_device` branch, accepting `mcp_port: McpToolPort | None = None` and `plugin_port: PluginToolPort | None = None` alongside `connector: ConnectorPort | None = None`. `WaltzPluginRuntime` passes a first-class `HermesPluginToolAdapter(builtin_allowlist=READONLY_PHONE_TOOLS)` for built-in sources and strict `HermesMcpToolAdapter()` / `HermesPluginToolAdapter()` instances (empty `builtin_allowlist`) for dynamic `custom_sources`.
+- `PhoneRemindersSource` and `PhoneCalendarSource` accept `PluginToolPort` directly, validate with `validate_plugin_tool_policy(..., builtin_allowlist=READONLY_PHONE_TOOLS)`, call `call_readonly(...)`, and keep their existing `_extract_error` / `_extract_list` handling (`succeeded`, `pending`, `running`, `expired`, `result.data`) and route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`) unchanged.
+- `SourceRegistry` removes the dedicated `device` parameter and `_needs_device` branch, accepting `mcp_port: McpToolPort | None = None` and `plugin_port: PluginToolPort | None = None` alongside `connector: ConnectorPort | None = None`. `WaltzPluginRuntime` passes first-class adapters (`builtin_plugin_port = HermesPluginToolAdapter(builtin_allowlist=READONLY_PHONE_TOOLS)`) for built-in sources and strict adapters (`mcp_port = HermesMcpToolAdapter()`, `plugin_port = HermesPluginToolAdapter()`, both with empty `builtin_allowlist`) for dynamic `custom_sources`.
 
 ---
 
@@ -141,10 +147,10 @@ Extract the item discovery, dotted-path extraction, participant normalization, b
 
 ### Registry & Validation Integration
 
-- `SourceRegistry` registers `"mcp"` (requiring `McpToolPort`) and `"plugin"` (requiring `PluginToolPort`) factories alongside `"connector"`.
+- `SourceRegistry` registers `"mcp"` (`GenericMcpSource`, requiring `McpToolPort`) and `"plugin"` (`GenericPluginSource`, requiring `PluginToolPort`) factories alongside `"connector"` (`GenericConnectorSource`, requiring `ConnectorPort`).
 - `validate_sources` and `validate_source_configs` exclude `{"connector", "mcp", "plugin"}` from built-in `sources` so custom-only types cannot be added to `route.sources`.
 - `validate_custom_sources(raw_custom)` validates all three kinds through one shared function called by `apply_route_update`.
-- `WaltzPluginRuntime._configure_route_sources` maps each `custom_sources` entry to `type = entry.get("kind") or "connector"` and passes `mcp_port=self.mcp_port` and `plugin_port=self.plugin_port` to `SourceRegistry.build_many`.
+- `WaltzPluginRuntime._configure_route_sources` maps each `custom_sources` entry to `type = entry.get("kind") or "connector"` and passes `connector=self.connector`, `mcp_port=self.mcp_port`, and `plugin_port=self.plugin_port` to `SourceRegistry.build_many`.
 
 ### Example: Official GitHub MCP (`list_notifications`)
 

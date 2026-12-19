@@ -15,8 +15,8 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 ## Progress
 
 - [x] (2026-12-18 15:00Z) Milestone 1: Authored `docs/design/004-readonly-tool-polling.md`, updated `docs/design/README.md` and `docs/prd/003-sources-triage-automation.md`, and created this ExecPlan at `docs/exec-plans/active/readonly-tool-polling.md`.
-- [x] (2026-12-19 01:08Z) Revised Milestone 1 docs during review: removed retired `weather` reference, simplified the trust model to dynamic `custom_sources` opt-in + Hermes `mcp_allowlist`, generalized first-class `builtin_allowlist`, retired `DevicePort` / `HermesDeviceAdapter` in M4, and split MCP and plugin ports/adapters into dedicated `mcp_port.py` and `plugin_port.py` modules.
-- [ ] Milestone 2: Implement pure-Python `tool_policy.py`, `mcp_port.py`, `plugin_port.py`, shared item mapping helpers, `GenericToolSource`, and `SourceRegistry` / `validation.py` extensions with unit tests.
+- [x] (2026-12-19 10:15Z) Revised Milestone 1 docs during review: removed retired `weather` reference, simplified the trust model to dynamic `custom_sources` opt-in + Hermes `mcp_allowlist`, generalized first-class `builtin_allowlist`, retired `DevicePort` / `HermesDeviceAdapter` in M4, and established full three-way symmetry (`connector` / `mcp` / `plugin`) across ports, generic sources, and Hermes adapters.
+- [ ] Milestone 2: Implement pure-Python `tool_policy.py`, `mcp_port.py`, `plugin_port.py`, `item_mapping.py`, `generic_mcp.py`, `generic_plugin.py`, and `SourceRegistry` / `validation.py` extensions with unit tests.
 - [ ] Milestone 3: Implement `HermesMcpToolAdapter` (`waltz/hermes_adapter/mcp_port.py`), `HermesPluginToolAdapter` (`waltz/hermes_adapter/plugin_port.py`), shared error redaction, and runtime + Dashboard wiring with multi-profile, revocation, and error-isolation tests.
 - [ ] Milestone 4: Refactor `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort`, retire `DevicePort` and `HermesDeviceAdapter`, and verify backward-compatible route configuration.
 - [ ] Milestone 5: Verify one real read-only integration against `github/github-mcp-server` (`list_notifications`), add operator configuration documentation, and move this ExecPlan to `docs/exec-plans/completed/`.
@@ -38,6 +38,10 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 
 
 ## Decision Log
+
+- Decision: Split generic sources into `GenericMcpSource` (`waltz/sources/generic_mcp.py`) and `GenericPluginSource` (`waltz/sources/generic_plugin.py`) sharing `waltz/sources/item_mapping.py` with `GenericConnectorSource`, instead of a single branching `GenericToolSource`.
+  Rationale: Matches `GenericConnectorSource` constructor signatures without optional port/server branching, keeps each generic source thin and strongly typed, and preserves complete three-way symmetry (`connector` / `mcp` / `plugin`) across ports, sources, and Hermes adapters.
+  Date/Author: 2026-12-19 / Review revision
 
 - Decision: Split MCP and plugin ports and adapters into separate modules (`waltz/sources/mcp_port.py`, `waltz/sources/plugin_port.py`, `waltz/hermes_adapter/mcp_port.py`, `waltz/hermes_adapter/plugin_port.py`) with shared pure policy helpers in `waltz/sources/tool_policy.py`.
   Rationale: MCP (`ctx.call_mcp`, `_mcp_envelope`, `truncated: True`, `PermissionError`, `timeout_sec`) and plugin tools (`ctx.dispatch_tool`, plain JSON/dict) have distinct contracts. Separating them mirrors `connector_port.py`, keeps constructors minimal, and lets `PhoneRemindersSource` / `PhoneCalendarSource` depend only on `PluginToolPort`.
@@ -62,7 +66,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 
 ## Outcomes & Retrospective
 
-Milestone 1 is complete and revised to the dynamic `custom_sources` opt-in model with dedicated `mcp_port.py` and `plugin_port.py` modules (`docs/design/004-readonly-tool-polling.md`, `docs/prd/003-sources-triage-automation.md`, and this ExecPlan). Implementation outcomes for Milestones 2 through 5 will be recorded as each milestone lands.
+Milestone 1 is complete and revised to full three-way symmetry (`connector` / `mcp` / `plugin`) across ports, generic sources, and Hermes adapters (`docs/design/004-readonly-tool-polling.md`, `docs/prd/003-sources-triage-automation.md`, and this ExecPlan). Implementation outcomes for Milestones 2 through 5 will be recorded as each milestone lands.
 
 
 ## Context and Orientation
@@ -84,15 +88,15 @@ Work proceeds in five reviewable, PR-sized milestones.
 
 Create `docs/design/004-readonly-tool-polling.md`, register it in `docs/design/README.md`, update Section 1 of `docs/prd/003-sources-triage-automation.md` to cover `phone_reminders`, `phone_calendar`, and `custom_sources` kinds (`connector`, `mcp`, `plugin`) with deterministic read-only validation, and author this ExecPlan.
 
-### Milestone 2: Pure-Python Policy, MCP/Plugin Ports, GenericToolSource, and Validation
+### Milestone 2: Pure-Python Policy, MCP/Plugin Ports, Generic Sources, and Validation
 
-Create three pure-Python modules with zero Hermes imports: `waltz/sources/tool_policy.py` (`tokenize_tool_name`, shared write/execution verb and high-risk core tool constants, `extract_tool_error`), `waltz/sources/mcp_port.py` (`McpToolPort`, `validate_mcp_tool_policy`), and `waltz/sources/plugin_port.py` (`PluginToolPort`, `validate_plugin_tool_policy`). Enforce identifier checks, reserved prefix blocks (`waltz_*`, `connectors__*`, and `mcp_*` on plugin tools), the high-risk core tool denylist, tokenized write/execution verb blocking across camelCase and delimiter boundaries, and required `READONLY_ACTION_VERBS` token presence (with `builtin_allowlist` bypass available only on first-class source adapter instances).
+Create three pure-Python policy and port modules with zero Hermes imports: `waltz/sources/tool_policy.py` (`tokenize_tool_name`, shared write/execution verb and high-risk core tool constants, `extract_tool_error`), `waltz/sources/mcp_port.py` (`McpToolPort`, `validate_mcp_tool_policy`), and `waltz/sources/plugin_port.py` (`PluginToolPort`, `validate_plugin_tool_policy`). Enforce identifier checks, reserved prefix blocks (`waltz_*`, `connectors__*`, and `mcp_*` on plugin tools), the high-risk core tool denylist, tokenized write/execution verb blocking across camelCase and delimiter boundaries, and required `READONLY_ACTION_VERBS` token presence (with `builtin_allowlist` bypass available only on first-class source adapter instances).
 
-Extract shared item discovery, dotted-path extraction, participant extraction, bounded untrusted-data caps (`MAX_ITEMS_PER_POLL = 200`, `MAX_ID_LENGTH = 256`, `MAX_TITLE_LENGTH = 300`, `MAX_SNIPPET_LENGTH = 200`, `MAX_PARTICIPANTS = 15`), and `InboxItem` snapshot-hash construction from `waltz/sources/generic_connector.py` into reusable helpers in `waltz/sources/generic_tool.py` (or a dedicated private helper module imported by both). Keep `GenericConnectorSource` behavior unchanged for existing hosted connectors. Implement `GenericToolSource` in `waltz/sources/generic_tool.py` supporting `kind="mcp"` (against `McpToolPort`) and `kind="plugin"` (against `PluginToolPort`).
+Extract shared item discovery, dotted-path extraction, participant extraction, bounded untrusted-data caps (`MAX_ITEMS_PER_POLL = 200`, `MAX_ID_LENGTH = 256`, `MAX_TITLE_LENGTH = 300`, `MAX_SNIPPET_LENGTH = 200`, `MAX_PARTICIPANTS = 15`), and `InboxItem` snapshot-hash construction from `waltz/sources/generic_connector.py` into `waltz/sources/item_mapping.py` (`FieldMapping`, `discover_items`, `normalize_mapped_items`). Keep `GenericConnectorSource` behavior unchanged for existing hosted connectors. Create `waltz/sources/generic_mcp.py` (`GenericMcpSource`, emitting `kind="mcp_item"`) and `waltz/sources/generic_plugin.py` (`GenericPluginSource`, emitting `kind="plugin_item"`), both mirroring `GenericConnectorSource`'s constructor signature and calling `validate_mcp_tool_policy` / `validate_plugin_tool_policy` before polling.
 
-Extend `waltz/sources/registry.py` (`SourceRegistry`) to register `"mcp"` and `"plugin"` factories and accept `mcp_port: McpToolPort | None = None` and `plugin_port: PluginToolPort | None = None` in `build` and `build_many`. Extend `waltz/sources/validation.py` so `validate_sources` and `validate_source_configs` exclude `{"connector", "mcp", "plugin"}` from built-in source lists, and extend `validate_custom_sources` to validate `kind` (`"connector"`, `"mcp"`, `"plugin"`), required `server` for `"mcp"`, and deterministic read-only policy checks at save time.
+Extend `waltz/sources/registry.py` (`SourceRegistry`) to register `"mcp"` (`GenericMcpSource`) and `"plugin"` (`GenericPluginSource`) factories and accept `mcp_port: McpToolPort | None = None` and `plugin_port: PluginToolPort | None = None` in `build` and `build_many`. Extend `waltz/sources/validation.py` so `validate_sources` and `validate_source_configs` exclude `{"connector", "mcp", "plugin"}` from built-in source lists, and extend `validate_custom_sources` to validate `kind` (`"connector"`, `"mcp"`, `"plugin"`), required `server` for `"mcp"`, and deterministic read-only policy checks at save time.
 
-Add comprehensive unit tests covering read-only verb enforcement, camelCase/kebab-case write-verb blocking, reserved prefixes, core tool blocking, `GenericToolSource` polling and change detection, untrusted output caps, `SourceRegistry` factories, and `validation.py` save-time checks.
+Add comprehensive unit tests covering read-only verb enforcement, camelCase/kebab-case write-verb blocking, reserved prefixes, core tool blocking, `GenericMcpSource` and `GenericPluginSource` polling and change detection, untrusted output caps, `SourceRegistry` factories, and `validation.py` save-time checks.
 
 ### Milestone 3: Hermes MCP & Plugin Adapters, Redaction, and Runtime/Dashboard Wiring
 
@@ -102,13 +106,13 @@ Create `waltz/hermes_adapter/mcp_port.py` implementing `HermesMcpToolAdapter`. I
 
 Create `waltz/hermes_adapter/plugin_port.py` implementing `HermesPluginToolAdapter`. Inside `call_readonly(tool, arguments, call_id)`, run `validate_plugin_tool_policy(tool, builtin_allowlist=self._builtin_allowlist)`, enter `bind_profile_scope(self._owner_home)`, invoke `ctx.dispatch_tool(tool, arguments)`, normalize string JSON or dict payloads, and redact all error strings (leaving source-specific envelope checks such as mobile `pending`/`running`/`expired` inside `waltz/sources/phone.py`).
 
-Wire `HermesMcpToolAdapter` and `HermesPluginToolAdapter` into `WaltzPluginRuntime` in `waltz/hermes_adapter/plugin.py`: pass `mcp_port=self.mcp_port` and `plugin_port=self.plugin_port` when building `custom_sources` with `type = entry.get("kind") or "connector"`, and update the `waltz_configure` tool schema description to document optional `kind` and `server` fields. Verify `dashboard/plugin_api.py` shares the exact same `apply_route_update` / `validate_custom_sources` validation path.
+Wire `HermesMcpToolAdapter` and `HermesPluginToolAdapter` into `WaltzPluginRuntime` in `waltz/hermes_adapter/plugin.py`: pass `connector=self.connector`, `mcp_port=self.mcp_port`, and `plugin_port=self.plugin_port` when building `custom_sources` with `type = entry.get("kind") or "connector"`, and update the `waltz_configure` tool schema description to document optional `kind` and `server` fields. Verify `dashboard/plugin_api.py` shares the exact same `apply_route_update` / `validate_custom_sources` validation path.
 
 Add tests verifying multi-profile isolation (`bind_profile_scope`), save-time rejection in both `waltz_configure` and Dashboard API, pre-dispatch rejection and `mcp_allowlist` / `custom_sources` revocation without restarting the gateway, `PermissionError` / `truncated: True` / invalid JSON handling, error redaction, and sibling source error isolation (failing MCP/plugin source does not block `gmail`/`googlecalendar`).
 
 ### Milestone 4: Refactor Phone Sources onto `PluginToolPort` and Retire `DevicePort` / `HermesDeviceAdapter`
 
-Move phone tool constants (`PHONE_REMINDERS_TOOL`, `PHONE_CALENDAR_TOOL`, `PHONE_LOOKAHEAD_HOURS_MAX`, `READONLY_PHONE_TOOLS`) into `waltz/sources/phone.py` and delete `waltz/sources/device_port.py` and `waltz/hermes_adapter/device_port.py` (removing their re-exports from `waltz/sources/__init__.py` and `waltz/hermes_adapter/__init__.py`). Update `PhoneRemindersSource` and `PhoneCalendarSource` to accept `PluginToolPort` directly and invoke `call_readonly(...)`, preserving their existing `_extract_error` / `_extract_list` status handling (`succeeded`, `pending`, `running`, `expired`, `result.data`) and route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`). Remove `device` and `_needs_device` from `SourceRegistry` so built-in phone sources and dynamic `plugin` sources both take `plugin_port: PluginToolPort`; have `WaltzPluginRuntime` pass a first-class `HermesPluginToolAdapter(builtin_allowlist=READONLY_PHONE_TOOLS)` for built-in sources and a strict `HermesPluginToolAdapter()` (empty `builtin_allowlist`) for dynamic `custom_sources`. Migrate existing `HermesDeviceAdapter` and `DevicePort` tests to `HermesPluginToolAdapter` and `PluginToolPort` and verify that `custom_sources` with `kind: "plugin"` still rejects `mobile_calendar_events` while built-in `phone_reminders` and `phone_calendar` keep working identically.
+Move phone tool constants (`PHONE_REMINDERS_TOOL`, `PHONE_CALENDAR_TOOL`, `PHONE_LOOKAHEAD_HOURS_MAX`, `READONLY_PHONE_TOOLS`) into `waltz/sources/phone.py` and delete `waltz/sources/device_port.py` and `waltz/hermes_adapter/device_port.py` (removing their re-exports from `waltz/sources/__init__.py` and `waltz/hermes_adapter/__init__.py`). Update `PhoneRemindersSource` and `PhoneCalendarSource` to accept `PluginToolPort` directly, validate with `validate_plugin_tool_policy(..., builtin_allowlist=READONLY_PHONE_TOOLS)`, and invoke `call_readonly(...)`, preserving their existing `_extract_error` / `_extract_list` status handling (`succeeded`, `pending`, `running`, `expired`, `result.data`) and route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`). Remove `device` and `_needs_device` from `SourceRegistry` so built-in phone sources and dynamic `plugin` sources both take `plugin_port: PluginToolPort`; have `WaltzPluginRuntime` pass a first-class `HermesPluginToolAdapter(builtin_allowlist=READONLY_PHONE_TOOLS)` for built-in sources and a strict `HermesPluginToolAdapter()` (empty `builtin_allowlist`) for dynamic `custom_sources`. Migrate existing `HermesDeviceAdapter` and `DevicePort` tests to `HermesPluginToolAdapter` and `PluginToolPort` and verify that `custom_sources` with `kind: "plugin"` still rejects `mobile_calendar_events` while built-in `phone_reminders` and `phone_calendar` keep working identically.
 
 ### Milestone 5: Live GitHub MCP Verification, Operator Documentation, and ExecPlan Completion
 
@@ -132,7 +136,7 @@ To run lint and format checks matching CI:
 
 To run targeted tests during Milestones 2 through 4:
 
-    pytest -rs tests/test_mcp_port.py tests/test_plugin_port.py tests/test_generic_tool.py tests/test_validation.py tests/test_dashboard_api.py tests/test_phone_sources.py
+    pytest -rs tests/test_mcp_port.py tests/test_plugin_port.py tests/test_generic_mcp.py tests/test_generic_plugin.py tests/test_validation.py tests/test_dashboard_api.py tests/test_phone_sources.py
 
 To validate the plugin manifest and Rule 9 (no private core imports) against an installed Hermes CLI:
 
@@ -173,6 +177,28 @@ In `waltz/sources/tool_policy.py` (pure Python, zero Hermes imports), define:
     def tokenize_tool_name(name: str) -> frozenset[str]: ...
     def extract_tool_error(response: Any) -> str | None: ...
 
+In `waltz/sources/item_mapping.py` (pure Python, zero Hermes imports), define:
+
+    @dataclass(frozen=True)
+    class FieldMapping:
+        items_path: str = ""
+        id_field: str = "id"
+        title_field: str = "title"
+        timestamp_field: str = ""
+        snippet_field: str = ""
+        thread_field: str = ""
+        participants_field: str = ""
+        due_field: str = ""
+
+    def discover_items(payload: Any, items_path: str) -> tuple[list[Any] | None, str | None]: ...
+    def normalize_mapped_items(
+        raw_items: list[Any],
+        *,
+        source_name: str,
+        item_kind: str,
+        mapping: FieldMapping,
+    ) -> list[InboxItem]: ...
+
 In `waltz/sources/mcp_port.py` (pure Python, zero Hermes imports), define:
 
     class McpToolPort(Protocol):
@@ -207,18 +233,37 @@ In `waltz/sources/plugin_port.py` (pure Python, zero Hermes imports), define:
         builtin_allowlist: frozenset[str] = frozenset(),
     ) -> dict[str, Any] | None: ...
 
-In `waltz/sources/generic_tool.py` (pure Python, zero Hermes imports), define:
+In `waltz/sources/generic_mcp.py` (pure Python, zero Hermes imports), define:
 
-    class GenericToolSource:
+    class GenericMcpSource:
         def __init__(
             self,
-            *,
-            kind: str,
+            mcp_port: McpToolPort,
+            server: str,
             tool: str,
             name: str,
-            server: str = "",
-            mcp_port: McpToolPort | None = None,
-            plugin_port: PluginToolPort | None = None,
+            params: dict[str, Any] | None = None,
+            items_path: str = "",
+            id_field: str = "id",
+            title_field: str = "title",
+            timestamp_field: str = "",
+            snippet_field: str = "",
+            thread_field: str = "",
+            participants_field: str = "",
+            due_field: str = "",
+            clock: Clock | None = None,
+        ) -> None: ...
+
+        def poll(self) -> tuple[list[InboxItem], str | None]: ...
+
+In `waltz/sources/generic_plugin.py` (pure Python, zero Hermes imports), define:
+
+    class GenericPluginSource:
+        def __init__(
+            self,
+            plugin_port: PluginToolPort,
+            tool: str,
+            name: str,
             params: dict[str, Any] | None = None,
             items_path: str = "",
             id_field: str = "id",
@@ -276,6 +321,7 @@ In `waltz/hermes_adapter/plugin_port.py` (lazy Hermes imports only), define:
 
 ## Revision Notes
 
+- 2026-12-19: Split `GenericToolSource` into `GenericMcpSource` (`generic_mcp.py`) and `GenericPluginSource` (`generic_plugin.py`) sharing `item_mapping.py` with `GenericConnectorSource`, completing three-way symmetry across ports, generic sources, signatures, and adapters.
 - 2026-12-19: Split MCP and plugin ports/adapters into dedicated `mcp_port.py` and `plugin_port.py` modules (with shared pure policy helpers in `waltz/sources/tool_policy.py`), mirroring `connector_port.py`.
 - 2026-12-19: Retired `DevicePort` and `HermesDeviceAdapter` in the Milestone 4 plan so `PhoneRemindersSource` and `PhoneCalendarSource` use `PluginToolPort` / `HermesPluginToolAdapter` directly without duplicate wrapper layers.
 - 2026-12-19: Replaced duplicate `config.yaml` tool allowlists (`allowed_readonly_mcp_tools`, `allowed_readonly_plugin_tools`) with dynamic route-level `custom_sources` opt-in + Hermes `mcp_allowlist` + strict `READONLY_ACTION_VERBS` / write-verb / reserved-prefix enforcement, matching `GenericConnectorSource` UX while keeping save-time and pre-dispatch read-only guarantees.
