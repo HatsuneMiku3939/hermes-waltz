@@ -1,61 +1,68 @@
 # Upstream Issue Candidates for Hermes Agent
 
-This document records candidate upstream improvements for `NousResearch/hermes-agent`, based on historical Waltz spikes and local Gateway usage during Waltz v0.1 through v0.5.
+This document records candidate upstream improvements for `NousResearch/hermes-agent`, verified against `NousResearch/hermes-agent` (`main` @ `364f658`) and `hermes-waltz` v0.15.0.
 
 > [!NOTE]
-> These entries are proposals derived from observed behavior in earlier development spikes, not claims about every current Hermes Agent release. Before filing any upstream issue, verify the current API and behavior and search for existing upstream issues.
+> Before filing any upstream issue, re-verify against the latest `NousResearch/hermes-agent` `main` and search existing upstream issues and PRs for duplicates.
 
 ## Summary
 
-| # | Candidate | Priority / Impact | Group | Current Workaround |
-| --- | --- | --- | --- | --- |
-| 1 | Official background connector API (`ctx.call_connector`, `connectors.read`) | High (host isolation) | Background APIs | Private `tools.connectors.dispatch.dispatch_connector_call` in `waltz/hermes_adapter/connector_port.py` |
-| 2 | Lease-free background `ctx.fork_session(session_key=...)` or `ctx.run_background_agent` | High (performance & session context) | Background APIs | Light mode manually passes `MEMORY.md`/`USER.md` to `ctx.llm`; full mode uses `hermes chat -q` |
-| 3 | Public `ctx.session_key()` | Medium (host isolation) | Context & consent | In-process `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` in `waltz/hermes_adapter/context_guard.py` |
-| 4 | Standard capability/install consent for `allow_gateway_injection` | Medium (installation UX) | Context & consent | `hermes config set plugins.entries.<id>.allow_gateway_injection true` |
-| 5 | Support `ctx.spawn_task` from synchronous `register(ctx)` or deferred scheduling | Medium | Loader / runtime DX | Fallback to a daemon `threading.Thread` |
-| 6 | Improve standalone plugin loading and reload DX | Low to medium | Loader / runtime DX | Bootstrap `sys.path`, run `hermes gateway restart` on reload, call `ctx.register_skill(...)` explicitly |
+| # | Candidate | Priority / Impact | Group | Tracking | Current Workaround |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Official background connector API (`ctx.call_connector`, `connectors.read`) | High (host isolation) | Background APIs | #93 | Private `tools.connectors.dispatch.dispatch_connector_call` in `waltz/hermes_adapter/connector_port.py` |
+| 2 | Lease-free background session fork or `ctx.run_background_agent` | High (performance & session context) | Background APIs | #95 | Light mode passes `MEMORY.md`/`USER.md` to `ctx.llm`; full mode runs `hermes chat --oneshot -Q` |
+| 3 | Public `ctx.session_key()` with host-isolation RPC | Medium (host isolation) | Context & consent | #93 | In-process `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` in `waltz/hermes_adapter/context_guard.py` |
+| 4 | Standard capability and install consent for `allow_gateway_injection` | Medium (installation UX) | Context & consent | #96 | `hermes config set plugins.entries.<id>.allow_gateway_injection true` |
+| 5 | Support `ctx.spawn_task` from synchronous `register(ctx)` or deferred scheduling | Medium | Loader / runtime DX | — | Daemon `threading.Thread` fallback in `waltz/hermes_adapter/scheduler_runner.py` |
+| 6 | Standalone plugin validation and relative-import docs | Low | Loader / runtime DX | — | `sys.path` bootstrap in `__init__.py`, `hermes gateway restart` on reload, explicit `ctx.register_skill(...)` |
 
 ---
 
 ## 1. Official Background Connector API (`ctx.call_connector` and `connectors.read`)
 
 - **Priority / Impact:** High (host isolation)
-- **Observed Behavior & Workaround:** Waltz polls Gmail and Google Calendar in read-only mode. Currently, `waltz/hermes_adapter/connector_port.py` calls the private `tools.connectors.dispatch.dispatch_connector_call` function. Plugin validation flags private core imports (catalog rule 9), and the default `plugins.isolation: host` process boundary complicates this workaround.
+- **Tracking:** #93
+- **Observed Behavior & Workaround:** Waltz polls Gmail and Google Calendar in read-only mode. Currently, `waltz/hermes_adapter/connector_port.py` calls the private `tools.connectors.dispatch.dispatch_connector_call` function (`tools.connectors` is not listed in `hermes_cli/data/plugin_api.json`). Plugin validation flags this under catalog rule 9 (private core imports), and it breaks under `plugins.isolation: host` (the opt-in subprocess isolation mode; default is `in_process`).
 - **Proposed Improvement:** Introduce `connectors.read` and `connectors.invoke` capabilities alongside a public `ctx.call_connector(tool_name, arguments, *, readonly=True)` method exposed over host RPC.
 
-## 2. Lease-Free Background `ctx.fork_session(session_key=...)` or `ctx.run_background_agent`
+## 2. Lease-Free Background Session Fork or `ctx.run_background_agent`
 
 - **Priority / Impact:** High (performance and session context)
-- **Observed Behavior & Workaround:** `ctx.llm.complete_structured` executes a raw turn without memory, `AGENTS.md`, skills, or tools. `ctx.fork_session` can preserve session context, warmth, and scoped tools without mutating the transcript, but the observed API requires a 60-second `side_question_token` after `post_llm_call`, which is incompatible with autonomous polling every 5–10 minutes. As a workaround, light mode manually supplies `MEMORY.md` and `USER.md` to `ctx.llm`, while full mode invokes `hermes chat -q`.
-- **Proposed Improvement:** Add an `llm.session_fork` capability (or `ctx.run_background_agent`) for bounded background forks targeting a session with read-only tools and explicit limits (such as `session_key`, `prompt`, `tools`, and `max_iterations`).
+- **Tracking:** #95
+- **Observed Behavior & Workaround:** Hermes already provides the `llm.session_fork` capability and experimental `ctx.fork_session(...)` (as well as session-less `ctx.register_idle_task(...)`), but three constraints keep `ctx.fork_session` from replacing Waltz's autonomous background polling:
+  - It requires a 60-second `side_question_token` lease issued only from `post_llm_call` or a slash command, which does not work for autonomous periodic polling every 5 to 10 minutes.
+  - Its tool allowlist excludes `connectors__*` and MCP tools.
+  - Under `plugins.isolation: host`, `ctx.fork_session` raises `PluginHostUnsupported`.
+  As a workaround, light mode manually supplies `MEMORY.md` and `USER.md` to `ctx.llm`, while full mode invokes `hermes chat --oneshot -Q`, parses `session_id:` from stderr, and cleans up via `hermes sessions delete --yes` (`waltz/hermes_adapter/filter_port.py`).
+- **Proposed Improvement:** Extend `llm.session_fork` with a lease-free background fork (or add `ctx.run_background_agent`) targeting a session with explicit bounds (`session_key`, `prompt`, `tools`, `max_iterations`, `timeout`) and host-isolation support.
 
-## 3. Public `ctx.session_key()`
+## 3. Public `ctx.session_key()` with Host-Isolation RPC
 
 - **Priority / Impact:** Medium (host isolation)
-- **Observed Behavior & Workaround:** `ctx.session_surface()` and `ctx.session_cwd()` do not expose the current tool invocation's session key. Waltz currently reads `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")`, which is public in-process but cannot read the gateway's `ContextVar` under `plugins.isolation: host`.
-- **Proposed Improvement:** Provide a public `PluginContext.session_key() -> str` method backed by the gateway, including under host isolation.
+- **Tracking:** #93
+- **Observed Behavior & Workaround:** `hermes_cli/plugin_session.py` already defines an internal `session_key()` helper, and sibling session-context helpers (`turn_client`, `turn_origin`, `session_viewers`, `active_clients`, `webhook_delivery_platforms`, `session_source`, `in_delegated_child`, `fork_origin`) are exposed on `PluginContext` with gateway RPC support under `plugins.isolation: host`. However, `session_key()` is neither listed in `hermes_cli/data/plugin_api.json` nor exposed on `PluginContext`. Waltz currently reads `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` in `waltz/hermes_adapter/context_guard.py`, which is public in-process but cannot read the gateway's `ContextVar` under `plugins.isolation: host`.
+- **Proposed Improvement:** Expose `PluginContext.session_key() -> str` backed by the gateway, including over RPC under `plugins.isolation: host`.
 
 ## 4. Standard Capability / Install Consent for `allow_gateway_injection`
 
 - **Priority / Impact:** Medium (installation UX)
-- **Observed Behavior & Workaround:** Spike 002 found that `ctx.inject_message(...)` retained native channel UX and session continuity, whereas `ctx.post_message` refuses calls from background work and `ctx.post_card` refuses group channels and does not expose the full card to the next model turn. The current workaround requires manually running `hermes config set plugins.entries.<id>.allow_gateway_injection true`.
-- **Proposed Improvement:** Surface a standard capability such as `gateway.inject_message` in the plugin manifest install-consent flow.
+- **Tracking:** #96
+- **Observed Behavior & Workaround:** `ctx.inject_message(...)` preserves native channel UX and session continuity, whereas `ctx.post_message` refuses calls from background work and `ctx.post_card` does not expose card text to the next model turn (and both are unsupported under `plugins.isolation: host`). In `hermes_cli/plugin_capabilities.py`, `gateway.platform_actions` has already been migrated from its legacy `allow_platform_actions` config key to a standard capability, while `allow_gateway_injection` remains a legacy config key checked directly in `hermes_cli/plugins_context.py`, requiring users to run `hermes config set plugins.entries.<id>.allow_gateway_injection true`.
+- **Proposed Improvement:** Migrate `allow_gateway_injection` to a standard capability (such as `gateway.inject_message`) in `CAPABILITY_REGISTRY` with backward-compatible `legacy_path` mapping in the install-consent flow.
 
 ## 5. Support `ctx.spawn_task` from Synchronous `register(ctx)` or Deferred Scheduling
 
 - **Priority / Impact:** Medium
-- **Observed Behavior & Workaround:** During plugin loading and reloading, the observed thread had no running `asyncio` event loop (`RuntimeError: no running event loop`). Because `ctx.spawn_task` could not be called there, Waltz falls back to starting a daemon `threading.Thread`.
-- **Proposed Improvement:** Provide a gateway-ready lifecycle hook or automatically drain deferred `ctx.spawn_task` requests once the event loop starts.
+- **Observed Behavior & Workaround:** `PluginContext.spawn_task` in `hermes_cli/plugins_context.py` calls `asyncio.get_running_loop()` directly. When `register(ctx)` runs on a synchronous thread without a running event loop, `ctx.spawn_task` raises `RuntimeError: no running event loop`. Waltz falls back to a daemon `threading.Thread` in `waltz/hermes_adapter/scheduler_runner.py`.
+- **Proposed Improvement:** Provide a gateway-ready lifecycle hook or queue deferred `ctx.spawn_task` coroutines until the event loop starts.
 
-## 6. Improve Standalone Plugin Loading and Reload DX
+## 6. Standalone Plugin Validation and Relative-Import Docs
 
-- **Priority / Impact:** Low to medium
-- **Observed Behavior & Workaround:** Several standalone plugin ergonomics issues were observed:
-  - The standalone plugin root is absent from `sys.path`, so sibling imports require manual bootstrapping.
-  - Unloading or reloading leaves `waltz.*` modules cached in `sys.modules`, requiring `hermes gateway restart`.
-  - Standalone manifest `skills:` declarations alone did not register skills without explicit `ctx.register_skill(...)` calls.
-- **Proposed Improvement:** Add package-root import support (or clearer validation guidance), optional unloading of plugin-owned submodules on reload, and validation of manifest `skills:` declarations against `ctx.register_skill`.
+- **Priority / Impact:** Low
+- **Observed Behavior & Workaround:**
+  - `hermes_cli/plugins_loader.py` loads directory plugins under `hermes_plugins.<slug>` (`submodule_search_locations=[str(plugin_dir)]`) and evicts `hermes_plugins.<slug>.*` submodules on reload via `_evict_modules`. Plugins that use top-level absolute imports (like Waltz's `waltz.*`) must bootstrap `sys.path` in `__init__.py`, and their top-level modules remain outside `hermes_plugins.<slug>.*`, so hot-reload does not evict them and `hermes gateway restart` is required.
+  - Manifest `skills:` auto-registration only runs for portable Agent Plugins (`_load_portable_plugin`); standalone Python plugins must call `ctx.register_skill(...)` explicitly, while a `skills:` entry in a standalone `plugin.yaml` is silently ignored.
+- **Proposed Improvement:** Warn in `hermes plugins validate` when a standalone `plugin.yaml` declares `skills:` without registering them, and document relative imports under `hermes_plugins.<slug>` as the recommended pattern for hot-reloadable directory plugins.
 
 ---
 
@@ -63,10 +70,9 @@ This document records candidate upstream improvements for `NousResearch/hermes-a
 
 Before filing any of these candidates upstream on `NousResearch/hermes-agent`:
 
-- **Public reproduction readiness:** Historically, filing with public reproduction links was planned only after a public Waltz repository and 1–2 weeks of operational stabilization (not yet claimed as completed).
-- **Verify current behavior & duplicates:** Check the target `NousResearch/hermes-agent` release's current APIs and search existing upstream issues and PRs for duplicates.
-- **Consider historical grouping:**
-  - Group 1 (Background APIs): Candidates 1–2
-  - Group 2 (Context and consent): Candidates 3–4
-  - Group 3 (Loader / runtime DX): Candidates 5–6
+- **Verify current behavior & duplicates:** Check the latest `NousResearch/hermes-agent` `main` APIs and search existing upstream issues and PRs for duplicates.
+- **Suggested grouping:**
+  - Group 1 (Background APIs): Candidates 1 and 2
+  - Group 2 (Context and consent): Candidates 3 and 4
+  - Group 3 (Loader / runtime DX): Candidates 5 and 6
 - **Sanitize public reports:** Omit local host paths, credentials, and any private tracker or internal document links.
