@@ -18,7 +18,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 - [x] (2026-12-19 10:15Z) Revised Milestone 1 docs during review: removed retired `weather` reference, simplified the trust model to dynamic `custom_sources` opt-in + Hermes `mcp_allowlist`, generalized first-class `builtin_allowlist`, retired `DevicePort` / `HermesDeviceAdapter` in M4, and established full three-way symmetry (`connector` / `mcp` / `plugin`) across ports, generic sources, and Hermes adapters.
 - [x] (2026-12-19 10:42Z) Milestone 2: Implemented pure-Python `tool_policy.py`, `mcp_port.py`, `plugin_port.py`, `item_mapping.py`, `generic_mcp.py`, `generic_plugin.py`, and `SourceRegistry` / `validation.py` extensions with unit tests.
 - [x] (2026-12-19 10:52Z) Milestone 3: Implemented `HermesMcpToolAdapter` (`waltz/hermes_adapter/mcp_port.py`), `HermesPluginToolAdapter` (`waltz/hermes_adapter/plugin_port.py`), shared `redaction.py`, runtime + Dashboard wiring, unit tests, and offline `compat/test_02_connector_dispatch.py` runtime contract tests.
-- [ ] Milestone 4: Refactor `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort`, retire `DevicePort` and `HermesDeviceAdapter`, and verify backward-compatible route configuration.
+- [x] (2026-12-19 10:58Z) Milestone 4: Refactored `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort`, retired `DevicePort` and `HermesDeviceAdapter`, and migrated/expanded regression tests.
 - [ ] Milestone 5: Verify one real read-only integration against `github/github-mcp-server` (`list_notifications`), add operator configuration documentation, and move this ExecPlan to `docs/exec-plans/completed/`.
 
 

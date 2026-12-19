@@ -8,7 +8,6 @@ from typing import Any
 from waltz.kernel.models import DEFAULT_MAX_REFETCH_PER_POLL
 from waltz.kernel.ports import Clock, SourceAdapter
 from waltz.sources.connector_port import ConnectorPort
-from waltz.sources.device_port import DevicePort
 from waltz.sources.generic_connector import GenericConnectorSource
 from waltz.sources.generic_mcp import GenericMcpSource
 from waltz.sources.generic_plugin import GenericPluginSource
@@ -190,13 +189,13 @@ def _build_phone_reminders(
     config: dict[str, Any],
     connector: ConnectorPort | None,
     clock: Clock | None,
-    device: DevicePort | None,
+    plugin_port: PluginToolPort | None,
 ) -> SourceAdapter:
     del connector
-    if device is None:
-        raise ValueError("Source 'phone_reminders' requires a DevicePort instance.")
+    if plugin_port is None:
+        raise ValueError("Source 'phone_reminders' requires a PluginToolPort instance.")
     return PhoneRemindersSource(
-        device=device,
+        plugin_port=plugin_port,
         clock=clock,
         include_undated=bool(config.get("include_undated", True)),
         max_results=int(config.get("max_results", 20)),
@@ -210,13 +209,13 @@ def _build_phone_calendar(
     config: dict[str, Any],
     connector: ConnectorPort | None,
     clock: Clock | None,
-    device: DevicePort | None,
+    plugin_port: PluginToolPort | None,
 ) -> SourceAdapter:
     del connector
-    if device is None:
-        raise ValueError("Source 'phone_calendar' requires a DevicePort instance.")
+    if plugin_port is None:
+        raise ValueError("Source 'phone_calendar' requires a PluginToolPort instance.")
     return PhoneCalendarSource(
-        device=device,
+        plugin_port=plugin_port,
         clock=clock,
         lookahead_hours=int(config.get("lookahead_hours", 24)),
         max_results=int(config.get("max_results", 20)),
@@ -230,7 +229,6 @@ class SourceRegistry:
 
     def __init__(self, *, register_builtins: bool = True) -> None:
         self._factories: dict[str, SourceFactory] = {}
-        self._needs_device: set[str] = set()
         self._needs_mcp_port: set[str] = set()
         self._needs_plugin_port: set[str] = set()
         if register_builtins:
@@ -239,15 +237,14 @@ class SourceRegistry:
             self.register("connector", _build_connector)
             self.register("mcp", _build_mcp, needs_mcp_port=True)
             self.register("plugin", _build_plugin, needs_plugin_port=True)
-            self.register("phone_reminders", _build_phone_reminders, needs_device=True)
-            self.register("phone_calendar", _build_phone_calendar, needs_device=True)
+            self.register("phone_reminders", _build_phone_reminders, needs_plugin_port=True)
+            self.register("phone_calendar", _build_phone_calendar, needs_plugin_port=True)
 
     def register(
         self,
         source_type: str,
         factory: SourceFactory,
         *,
-        needs_device: bool = False,
         needs_mcp_port: bool = False,
         needs_plugin_port: bool = False,
     ) -> None:
@@ -256,10 +253,6 @@ class SourceRegistry:
         if not key:
             raise ValueError("source_type must be a non-empty string")
         self._factories[key] = factory
-        if needs_device:
-            self._needs_device.add(key)
-        else:
-            self._needs_device.discard(key)
         if needs_mcp_port:
             self._needs_mcp_port.add(key)
         else:
@@ -279,7 +272,6 @@ class SourceRegistry:
         *,
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
-        device: DevicePort | None = None,
         mcp_port: McpToolPort | None = None,
         plugin_port: PluginToolPort | None = None,
     ) -> SourceAdapter:
@@ -301,10 +293,6 @@ class SourceRegistry:
             available = ", ".join(self.available_types())
             raise ValueError(f"Unknown source type: {source_type!r}. Available: {available}")
 
-        if source_type in self._needs_device:
-            if device is None:
-                raise ValueError(f"Source '{source_type}' requires a DevicePort instance.")
-            return factory(config, connector, clock, device)
         if source_type in self._needs_mcp_port:
             if mcp_port is None:
                 raise ValueError(f"Source '{source_type}' requires an McpToolPort instance.")
@@ -321,7 +309,6 @@ class SourceRegistry:
         *,
         connector: ConnectorPort | None = None,
         clock: Clock | None = None,
-        device: DevicePort | None = None,
         mcp_port: McpToolPort | None = None,
         plugin_port: PluginToolPort | None = None,
     ) -> list[SourceAdapter]:
@@ -331,7 +318,6 @@ class SourceRegistry:
                 spec,
                 connector=connector,
                 clock=clock,
-                device=device,
                 mcp_port=mcp_port,
                 plugin_port=plugin_port,
             )

@@ -28,8 +28,8 @@ from waltz.kernel.models import (
     normalize_route_settings,
 )
 from waltz.sources.connector_port import enforce_generic_readonly
-from waltz.sources.device_port import PHONE_LOOKAHEAD_HOURS_MAX
 from waltz.sources.mcp_port import validate_mcp_tool_policy
+from waltz.sources.phone import PHONE_LOOKAHEAD_HOURS_MAX
 from waltz.sources.plugin_port import validate_plugin_tool_policy
 
 _CUSTOM_ONLY_SOURCE_TYPES: frozenset[str] = frozenset({"connector", "mcp", "plugin"})

@@ -472,6 +472,70 @@ class TestRuntimeAndDashboardM3Wiring(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_builtin_phone_calendar_works_while_custom_plugin_rejects_mobile_calendar_events(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            owner_home = Path(tmp) / "home"
+            data_dir = owner_home / "plugin-data" / "hermes-waltz"
+            data_dir.mkdir(parents=True)
+
+            def fake_dispatch(tool: str, arguments: dict[str, Any]) -> str:
+                del arguments
+                if tool == "mobile_calendar_events":
+                    return json.dumps(
+                        {
+                            "status": "succeeded",
+                            "result": {
+                                "status": "succeeded",
+                                "data": {
+                                    "events": [
+                                        {
+                                            "id": "ev-1",
+                                            "summary": "Dentist",
+                                            "start": "2026-12-19T12:00:00Z",
+                                        }
+                                    ]
+                                },
+                            },
+                        }
+                    )
+                return json.dumps({"items": []})
+
+            ctx = FakeCtx(data_dir, owner_home, dispatch_tool_fn=fake_dispatch)
+            runtime = WaltzPluginRuntime(ctx, clock=FakeClock(), connector=FakeConnector())
+            try:
+                bind_res = json.loads(
+                    runtime.handle_bind(
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:123",
+                            "sources": ["phone_calendar"],
+                            "seed": True,
+                        }
+                    )
+                )
+                self.assertTrue(bind_res["ok"])
+                self.assertEqual(bind_res["wake"]["source_errors"], [])
+
+                bad_custom = json.loads(
+                    runtime.handle_configure(
+                        {
+                            "route_id": "personal",
+                            "custom_sources": [
+                                {
+                                    "name": "sneaky_cal",
+                                    "kind": "plugin",
+                                    "tool": "mobile_calendar_events",
+                                }
+                            ],
+                        }
+                    )
+                )
+                self.assertFalse(bad_custom["ok"])
+            finally:
+                runtime.close()
+
     def test_sanitize_error_detail_redacts_github_pat(self) -> None:
         out = sanitize_error_detail("token=github_pat_11AA22BB33CC44DD55EE")
         self.assertEqual(out, "token=[REDACTED]")

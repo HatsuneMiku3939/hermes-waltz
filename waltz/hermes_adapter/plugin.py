@@ -22,7 +22,6 @@ from waltz.hermes_adapter.db_path import (
     record_active_db_path,
 )
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
-from waltz.hermes_adapter.device_port import HermesDeviceAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.hermes_adapter.mcp_port import HermesMcpToolAdapter
 from waltz.hermes_adapter.plugin_port import HermesPluginToolAdapter
@@ -44,8 +43,8 @@ from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.connector_port import ConnectorPort
-from waltz.sources.device_port import DevicePort
 from waltz.sources.mcp_port import McpToolPort
+from waltz.sources.phone import READONLY_PHONE_TOOLS
 from waltz.sources.plugin_port import PluginToolPort
 from waltz.sources.registry import SourceRegistry
 from waltz.sources.validation import (
@@ -695,9 +694,9 @@ class WaltzPluginRuntime:
         *,
         clock: Clock | None = None,
         connector: ConnectorPort | None = None,
-        device: DevicePort | None = None,
         mcp_port: McpToolPort | None = None,
         plugin_port: PluginToolPort | None = None,
+        builtin_plugin_port: PluginToolPort | None = None,
         registry: SourceRegistry | None = None,
         max_concurrent_routes: int | None = None,
         retention_days: int | None = None,
@@ -726,10 +725,6 @@ class WaltzPluginRuntime:
         self.connector: ConnectorPort = connector or HermesConnectorAdapter(
             owner_home=self._owner_home,
         )
-        self.device: DevicePort = device or HermesDeviceAdapter(
-            ctx=self.ctx,
-            owner_home=self._owner_home,
-        )
         self.mcp_port: McpToolPort = mcp_port or HermesMcpToolAdapter(
             ctx=self.ctx,
             owner_home=self._owner_home,
@@ -737,6 +732,11 @@ class WaltzPluginRuntime:
         self.plugin_port: PluginToolPort = plugin_port or HermesPluginToolAdapter(
             ctx=self.ctx,
             owner_home=self._owner_home,
+        )
+        self.builtin_plugin_port: PluginToolPort = builtin_plugin_port or HermesPluginToolAdapter(
+            ctx=self.ctx,
+            owner_home=self._owner_home,
+            builtin_allowlist=READONLY_PHONE_TOOLS,
         )
         self.registry = registry or SourceRegistry()
 
@@ -950,7 +950,8 @@ class WaltzPluginRuntime:
             source_specs,
             connector=self.connector,
             clock=self.clock,
-            device=self.device,
+            mcp_port=self.mcp_port,
+            plugin_port=self.builtin_plugin_port,
         )
         custom_specs = [
             {
@@ -965,7 +966,6 @@ class WaltzPluginRuntime:
                 custom_specs,
                 connector=self.connector,
                 clock=self.clock,
-                device=self.device,
                 mcp_port=self.mcp_port,
                 plugin_port=self.plugin_port,
             )

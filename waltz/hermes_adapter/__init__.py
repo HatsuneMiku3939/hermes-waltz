@@ -7,7 +7,6 @@ from waltz.hermes_adapter.db_path import (
     resolve_active_db_path,
 )
 from waltz.hermes_adapter.delivery_port import HermesDeliveryAdapter
-from waltz.hermes_adapter.device_port import HermesDeviceAdapter
 from waltz.hermes_adapter.filter_port import HermesTriageFilter
 from waltz.hermes_adapter.mcp_port import HermesMcpToolAdapter
 from waltz.hermes_adapter.plugin import WaltzPluginRuntime, register
@@ -23,7 +22,6 @@ from waltz.hermes_adapter.redaction import SECRET_TOKEN_RE, sanitize_error_detai
 __all__ = [
     "HermesConnectorAdapter",
     "HermesDeliveryAdapter",
-    "HermesDeviceAdapter",
     "HermesMcpToolAdapter",
     "HermesPluginToolAdapter",
     "HermesTriageFilter",

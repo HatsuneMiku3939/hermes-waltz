@@ -18,17 +18,18 @@ from waltz.sources import (
     PHONE_CALENDAR_TOOL,
     PHONE_REMINDERS_TOOL,
     READONLY_CONNECTOR_ALLOWLIST,
+    READONLY_PHONE_TOOLS,
     GenericConnectorSource,
     GmailSource,
     GoogleCalendarSource,
     PhoneCalendarSource,
     PhoneRemindersSource,
     SourceRegistry,
-    enforce_device_allowlist,
     enforce_generic_readonly,
     enforce_readonly_allowlist,
     is_readonly_connector_tool,
     normalize_connector_tool_name,
+    validate_plugin_tool_policy,
 )
 from waltz.sources.connector_port import is_not_found_connector_error
 from waltz.sources.gmail import GMAIL_FETCH_MESSAGE_TOOL
@@ -1190,9 +1191,15 @@ class StubDevice:
 
 
 class TestPhoneSources(unittest.TestCase):
-    def test_device_allowlist_blocks_writes(self) -> None:
-        self.assertIsNone(enforce_device_allowlist(PHONE_REMINDERS_TOOL))
-        self.assertIsNone(enforce_device_allowlist(PHONE_CALENDAR_TOOL))
+    def test_phone_policy_blocks_writes_and_allows_builtin_phone_tools(self) -> None:
+        self.assertIsNone(
+            validate_plugin_tool_policy(
+                PHONE_REMINDERS_TOOL, builtin_allowlist=READONLY_PHONE_TOOLS
+            )
+        )
+        self.assertIsNone(
+            validate_plugin_tool_policy(PHONE_CALENDAR_TOOL, builtin_allowlist=READONLY_PHONE_TOOLS)
+        )
         for blocked in (
             "mobile_reminder_create",
             "mobile_reminder_update",
@@ -1200,10 +1207,10 @@ class TestPhoneSources(unittest.TestCase):
             "mobile_calendar_create",
             "mobile_alarm_set",
         ):
-            denied = enforce_device_allowlist(blocked)
+            denied = validate_plugin_tool_policy(blocked, builtin_allowlist=READONLY_PHONE_TOOLS)
             self.assertIsNotNone(denied)
             assert denied is not None
-            self.assertEqual(denied["error"]["code"], "POLICY_DENIED")
+            self.assertIn(denied["error"]["code"], {"POLICY_DENIED", "WRITE_TOOL_BLOCKED"})
 
     def test_reminders_poll_maps_timed_allday_and_undated(self) -> None:
         device = StubDevice(
@@ -1442,7 +1449,7 @@ class TestPhoneSources(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(len(items), 3)
 
-    def test_registry_builds_phone_sources_and_requires_device(self) -> None:
+    def test_registry_builds_phone_sources_and_requires_plugin_port(self) -> None:
         registry = SourceRegistry()
         device = StubDevice()
         clock = FakeClock(datetime(2026, 12, 16, 8, 0, tzinfo=UTC))
@@ -1452,7 +1459,7 @@ class TestPhoneSources(unittest.TestCase):
                 {"type": "phone_calendar", "lookahead_hours": 48, "name": "cal"},
             ],
             clock=clock,
-            device=device,
+            plugin_port=device,
         )
         self.assertIsInstance(reminders, PhoneRemindersSource)
         self.assertIsInstance(calendar, PhoneCalendarSource)
@@ -1465,10 +1472,10 @@ class TestPhoneSources(unittest.TestCase):
 
         with self.assertRaises(ValueError) as ctx:
             registry.build("phone_reminders")
-        self.assertIn("DevicePort", str(ctx.exception))
+        self.assertIn("PluginToolPort", str(ctx.exception))
         with self.assertRaises(ValueError) as ctx2:
             registry.build("phone_calendar")
-        self.assertIn("DevicePort", str(ctx2.exception))
+        self.assertIn("PluginToolPort", str(ctx2.exception))
 
     def test_validation_accepts_and_rejects_phone_configs(self) -> None:
         available = SourceRegistry().available_types()

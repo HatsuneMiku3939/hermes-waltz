@@ -13,14 +13,6 @@ from waltz.sources.connector_port import (
     is_readonly_connector_tool,
     normalize_connector_tool_name,
 )
-from waltz.sources.device_port import (
-    PHONE_CALENDAR_TOOL,
-    PHONE_LOOKAHEAD_HOURS_MAX,
-    PHONE_REMINDERS_TOOL,
-    READONLY_DEVICE_ALLOWLIST,
-    DevicePort,
-    enforce_device_allowlist,
-)
 from waltz.sources.generic_connector import GenericConnectorSource
 from waltz.sources.generic_mcp import GenericMcpSource
 from waltz.sources.generic_plugin import GenericPluginSource
@@ -40,7 +32,14 @@ from waltz.sources.item_mapping import (
     normalize_mapped_items,
 )
 from waltz.sources.mcp_port import McpToolPort, validate_mcp_tool_policy
-from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
+from waltz.sources.phone import (
+    PHONE_CALENDAR_TOOL,
+    PHONE_LOOKAHEAD_HOURS_MAX,
+    PHONE_REMINDERS_TOOL,
+    READONLY_PHONE_TOOLS,
+    PhoneCalendarSource,
+    PhoneRemindersSource,
+)
 from waltz.sources.plugin_port import PluginToolPort, validate_plugin_tool_policy
 from waltz.sources.registry import SourceFactory, SourceRegistry
 from waltz.sources.tool_policy import (
@@ -53,7 +52,6 @@ from waltz.sources.tool_policy import (
 __all__ = [
     "BLOCKED_CORE_TOOLS",
     "ConnectorPort",
-    "DevicePort",
     "DEFAULT_GMAIL_QUERY",
     "FieldMapping",
     "GMAIL_FETCH_EMAILS_TOOL",
@@ -77,13 +75,12 @@ __all__ = [
     "PluginToolPort",
     "READONLY_ACTION_VERBS",
     "READONLY_CONNECTOR_ALLOWLIST",
-    "READONLY_DEVICE_ALLOWLIST",
+    "READONLY_PHONE_TOOLS",
     "SourceFactory",
     "SourceRegistry",
     "UNSAFE_ACTION_VERBS",
     "WRITE_ACTION_VERBS",
     "discover_items",
-    "enforce_device_allowlist",
     "enforce_generic_readonly",
     "enforce_readonly_allowlist",
     "extract_connector_error",
