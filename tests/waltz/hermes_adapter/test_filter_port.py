@@ -1558,6 +1558,65 @@ class TestHermesTriageFilter(unittest.TestCase):
                 self.assertFalse(entries_mut[1]["checks"]["has_a_only_provider_key"])
                 self.assertEqual(dict(os.environ), env_before)
 
+    def test_full_mode_warns_when_successful_chat_omits_session_id_on_stderr(self) -> None:
+        item = _make_item("gmail", "msg-no-sid", "Urgent alert")
+        calls: list[list[str]] = []
+
+        def _fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            calls.append(list(cmd))
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=0,
+                stdout='{"notify": false, "urgency": "low", "reason": "ok", "selected_item_ids": []}',
+                stderr="completed without session id line\n",
+            )
+
+        triage_filter = HermesTriageFilter(
+            hermes_bin="hermes",
+            subprocess_runner=_fake_runner,
+        )
+        with self.assertLogs("waltz.hermes_adapter.filter_port", level="WARNING") as cm:
+            decision = triage_filter.triage(
+                "personal", [item], "route=personal", triage_mode="full"
+            )
+
+        self.assertFalse(decision.should_notify)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(
+            any("without a parseable `session_id:` line on stderr" in msg for msg in cm.output),
+            cm.output,
+        )
+
+    def test_full_mode_failed_chat_without_session_id_does_not_emit_missing_sid_warning(
+        self,
+    ) -> None:
+        item = _make_item("gmail", "msg-fail-no-sid", "Failure case")
+
+        def _fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=1,
+                stdout="",
+                stderr="fatal error before session creation\n",
+            )
+
+        triage_filter = HermesTriageFilter(
+            hermes_bin="hermes",
+            subprocess_runner=_fake_runner,
+        )
+        with (
+            self.assertLogs("waltz.hermes_adapter.filter_port", level="WARNING") as cm,
+            self.assertRaises(RuntimeError),
+        ):
+            triage_filter.triage("personal", [item], "route=personal", triage_mode="full")
+
+        self.assertFalse(
+            any("without a parseable `session_id:` line on stderr" in msg for msg in cm.output),
+            cm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
