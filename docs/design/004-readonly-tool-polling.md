@@ -21,7 +21,7 @@ This design for [issue #75](https://github.com/HatsuneMiku3939/hermes-waltz/issu
 - Shared item mapping and snapshot-hash extraction reused by `GenericConnectorSource` and `GenericToolSource`.
 - `HermesReadOnlyToolAdapter` in `waltz/hermes_adapter/tool_port.py` backed by `ctx.call_mcp` and `ctx.dispatch_tool` inside `bind_profile_scope(owner_home)`.
 - Save-time validation in both `waltz_configure` and `dashboard/plugin_api.py`, plus pre-dispatch policy re-validation on every poll.
-- Refactoring `PhoneRemindersSource`, `PhoneCalendarSource`, and `HermesDeviceAdapter` onto the shared read-only tool layer with backward-compatible configuration.
+- Refactoring `PhoneRemindersSource` and `PhoneCalendarSource` onto `ReadOnlyToolPort` and retiring `DevicePort` / `HermesDeviceAdapter` while keeping route configuration backward-compatible.
 - Verification and documentation of one real read-only integration using the official `github/github-mcp-server` `list_notifications` tool.
 
 ### Out of Scope
@@ -58,7 +58,7 @@ Every plain MCP or plugin tool configured in `custom_sources` must pass determin
 2. **Tokenized Read-Only Verb Requirement & Write/Execution Deny-List**:
    - Tokenize `tool` across camelCase boundaries and delimiters (`_`, `-`, `.`, `/`, `:`) into uppercase tokens.
    - **Write/execution deny-list (checked first)**: reject if any token matches `WRITE_ACTION_VERBS` or execution/mutation verbs (`EXECUTE`, `EXEC`, `RUN`, `EVAL`, `SHELL`, `BASH`, `INSTALL`, `UNINSTALL`, `AUTHORIZE`, `CONNECT`, `DISCONNECT`, `BIND`, `UNBIND`, `CONFIGURE`, `MARK`, `MUTE`, `UNMUTE`, `SUBSCRIBE`, `UNSUBSCRIBE`, `TRIGGER`, `INVOKE`, `SPAWN`, `KILL`, `STOP`, `START`, `RESTART`, `ENABLE`, `DISABLE`, `REVOKE`, `GRANT`, `SUBMIT`, `ASSIGN`, `UNASSIGN`, `EDIT`, `RENAME`, `COPY`, `UPLOAD`, `IMPORT`, `MUTATE`, `PUSH`, `COMMIT`, `FORK`, `LOCK`, `UNLOCK`, `REOPEN`). Ambiguous nouns (`comment`, `pull`, `issue`) stay out of the deny-list so read tools like `list_comments` and `list_pull_requests` remain allowed.
-   - **Read-only verb allowlist (required for dynamic `custom_sources`)**: at least one token must match `READONLY_ACTION_VERBS` (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), matching `is_readonly_connector_tool`. Non-standard noun-only tool names without a read verb are rejected fail-closed for dynamic `custom_sources`, while first-class source adapters may permit specific vetted tools via their `builtin_allowlist` option (for example, `mobile_calendar_events` on `HermesDeviceAdapter`).
+   - **Read-only verb allowlist (required for dynamic `custom_sources`)**: at least one token must match `READONLY_ACTION_VERBS` (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), matching `is_readonly_connector_tool`. Non-standard noun-only tool names without a read verb are rejected fail-closed for dynamic `custom_sources`, while first-class source adapters may permit specific vetted tools via their `builtin_allowlist` option (for example, `mobile_calendar_events` on the first-class `HermesReadOnlyToolAdapter` instance used by `phone_calendar`).
 
 3. **Save-Time + Pre-Dispatch Enforcement & Revocation**:
    - **Save-time (`waltz_configure` and `dashboard/plugin_api.py`)**: Reject unknown kinds, missing `server` on `kind: "mcp"`, and any tool failing policy validation before writing to SQLite.
@@ -127,12 +127,13 @@ Implements `HermesReadOnlyToolAdapter`:
 - **Plugin tool dispatch (`call_readonly_plugin`)**:
   1. Run `validate_plugin_tool_policy(tool, builtin_allowlist=self._builtin_plugin_allowlist)`.
   2. Inside `bind_profile_scope(self._owner_home)`, call `ctx.dispatch_tool(tool, arguments)`.
-  3. Normalize string JSON or dict results, preserving device status semantics (`succeeded`, `pending`, `running`, `expired`, `failed`) and redacting error details.
+  3. Normalize string JSON or dict results into a dict payload and redact error details. Source-specific envelope semantics (such as mobile `pending`/`running`/`expired` statuses) stay inside the source adapter (`waltz/sources/phone.py`) rather than leaking into the generic tool adapter.
 
-### 4. Phone Sources Refactoring (`waltz/sources/phone.py`, `waltz/hermes_adapter/device_port.py`)
+### 4. Phone Sources Refactoring & Retiring `DevicePort` (`waltz/sources/phone.py`)
 
-- `HermesDeviceAdapter` delegates execution, profile binding, JSON normalization, and error redaction to `HermesReadOnlyToolAdapter` configured with `builtin_plugin_allowlist=READONLY_DEVICE_ALLOWLIST`.
-- `PhoneRemindersSource` and `PhoneCalendarSource` continue accepting `DevicePort` and keep identical route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`).
+- Retire `waltz/sources/device_port.py` (`DevicePort`) and `waltz/hermes_adapter/device_port.py` (`HermesDeviceAdapter`), moving phone tool constants (`PHONE_REMINDERS_TOOL`, `PHONE_CALENDAR_TOOL`, `PHONE_LOOKAHEAD_HOURS_MAX`, `READONLY_PHONE_TOOLS`) into `waltz/sources/phone.py`.
+- `PhoneRemindersSource` and `PhoneCalendarSource` accept `ReadOnlyToolPort` directly, call `call_readonly_plugin(...)`, and keep their existing `_extract_error` / `_extract_list` handling (`succeeded`, `pending`, `running`, `expired`, `result.data`) and route configuration keys (`phone_reminders`, `phone_calendar`, `include_undated`, `lookahead_hours`, `max_results`, `wait_seconds`, `status`) unchanged.
+- `SourceRegistry` removes the dedicated `device` parameter and `_needs_device` branch; `phone_reminders`, `phone_calendar`, `mcp`, and `plugin` all take `tool_port: ReadOnlyToolPort`. `WaltzPluginRuntime` passes a first-class `HermesReadOnlyToolAdapter(builtin_plugin_allowlist=READONLY_PHONE_TOOLS)` for built-in sources and a strict `HermesReadOnlyToolAdapter()` (empty builtin allowlists) for dynamic `custom_sources`.
 
 ---
 
