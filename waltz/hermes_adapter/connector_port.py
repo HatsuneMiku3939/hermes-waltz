@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from waltz.hermes_adapter.profile_scope import bind_profile_scope
 from waltz.sources.connector_port import (
@@ -114,4 +114,4 @@ class HermesConnectorAdapter:
             return self._dispatch_fn
         from tools.connectors.dispatch import dispatch_connector_call
 
-        return dispatch_connector_call
+        return cast(DispatchFn, dispatch_connector_call)

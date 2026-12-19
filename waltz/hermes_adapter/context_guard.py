@@ -115,7 +115,7 @@ def _owner_is_foreign_home(owner_home: Path) -> bool:
         return False
     home_key = getattr(hermes_constants, "hermes_home_key", None)
     if callable(home_key):
-        return home_key(owner_home) != home_key(process_home)
+        return bool(home_key(owner_home) != home_key(process_home))
     return owner_home.resolve() != process_home.resolve()
 
 

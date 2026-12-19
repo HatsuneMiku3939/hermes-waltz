@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from waltz.hermes_adapter.config import (
     _build_source_specs,
@@ -32,6 +32,9 @@ from waltz.sources.validation import (
     validate_daily_brief_time,
     validate_workspace_dir,
 )
+
+if TYPE_CHECKING:
+    from waltz.sources.registry import SourceRegistry
 
 logger = logging.getLogger("waltz.hermes_adapter.plugin")
 
@@ -477,6 +480,22 @@ class _ToolsAdapterMixin:
     kernel: WaltzKernel
     clock: Clock
 
+    if TYPE_CHECKING:
+        registry: SourceRegistry
+        _routes_config: dict[str, dict[str, Any]]
+
+        def _configure_route_sources(
+            self,
+            route_id: str,
+            source_specs: list[Any],
+            *,
+            source_configs: dict[str, Any] | None = None,
+            custom_sources: list[dict[str, Any]] | None = None,
+            route_sources: tuple[str, ...] | None = None,
+            skip_unknown: bool = False,
+        ) -> tuple[str, ...]: ...
+        def _sync_route_sources_from_store(self, route_id: str) -> None: ...
+
     def register_tools(self) -> None:
         """Register the waltz_* plugin tools."""
         self.ctx.register_tool(
@@ -818,7 +837,7 @@ class _ToolsAdapterMixin:
             )
         elif raw_delay is not None:
             try:
-                delay_min = float(raw_delay)
+                delay_minutes_float = float(raw_delay)
             except (TypeError, ValueError):
                 return _json_dumps(
                     {
@@ -827,7 +846,7 @@ class _ToolsAdapterMixin:
                         "message": "delay_minutes must be a non-negative number.",
                     }
                 )
-            if delay_min < 0:
+            if delay_minutes_float < 0:
                 return _json_dumps(
                     {
                         "ok": False,
@@ -836,7 +855,7 @@ class _ToolsAdapterMixin:
                     }
                 )
             resolved_due_at = format_utc_timestamp(
-                self.clock.now_utc() + timedelta(minutes=delay_min)
+                self.clock.now_utc() + timedelta(minutes=delay_minutes_float)
             )
         else:
             return _json_dumps(
@@ -1074,6 +1093,12 @@ class _ToolsAdapterMixin:
     def _handle_get_wake_payload(self, args: dict[str, Any]) -> dict[str, Any]:
         """Resolve the bound session context and fetch a wake payload by outbox_id."""
         outbox_id = args.get("outbox_id")
+        if isinstance(outbox_id, bool) or not isinstance(outbox_id, int) or outbox_id <= 0:
+            return {
+                "ok": False,
+                "error": "invalid_outbox_id",
+                "message": "outbox_id must be a positive integer.",
+            }
         raw_route_id = args.get("route_id")
         if raw_route_id is None:
             route_id: str | None = None

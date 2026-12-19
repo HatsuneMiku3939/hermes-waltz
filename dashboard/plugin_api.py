@@ -7,7 +7,11 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter as _FastAPIRouter
+    from fastapi import HTTPException as _FastAPIHTTPException
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 if str(PLUGIN_DIR) not in sys.path:
@@ -205,12 +209,18 @@ class WaltzDashboardService:
                 if isinstance(raw_delay, bool):
                     raise ValueError("'delay_minutes' must be a non-negative number.")
                 try:
-                    delay_min = float(raw_delay)
+                    delay_minutes_float = float(raw_delay)
                 except (TypeError, ValueError) as exc:
                     raise ValueError("'delay_minutes' must be a non-negative number.") from exc
-                if delay_min < 0 or math.isnan(delay_min) or math.isinf(delay_min):
+                if (
+                    delay_minutes_float < 0
+                    or math.isnan(delay_minutes_float)
+                    or math.isinf(delay_minutes_float)
+                ):
                     raise ValueError("'delay_minutes' must be a non-negative number.")
-                resolved_due_at = format_utc_timestamp(now_utc + timedelta(minutes=delay_min))
+                resolved_due_at = format_utc_timestamp(
+                    now_utc + timedelta(minutes=delay_minutes_float)
+                )
             else:
                 raise ValueError("Provide 'due_at', 'delay' (e.g. '1h30m'), or 'delay_minutes'.")
 
@@ -303,12 +313,21 @@ class WaltzDashboardService:
 
 _default_service = WaltzDashboardService()
 
+APIRouter: type[_FastAPIRouter] | None
+Body: Any
+HTTPException: type[_FastAPIHTTPException] | None
 try:
-    from fastapi import APIRouter, Body, HTTPException
+    from fastapi import APIRouter as _APIRouter
+    from fastapi import Body as _Body
+    from fastapi import HTTPException as _HTTPException
+
+    APIRouter = _APIRouter
+    Body = _Body
+    HTTPException = _HTTPException
 except ImportError:  # pragma: no cover - optional in minimal test environments
-    APIRouter = None  # type: ignore[assignment]
-    Body = None  # type: ignore[assignment]
-    HTTPException = None  # type: ignore[assignment]
+    APIRouter = None
+    Body = None
+    HTTPException = None
 
 
 def create_router(service: WaltzDashboardService | None = None) -> Any:
