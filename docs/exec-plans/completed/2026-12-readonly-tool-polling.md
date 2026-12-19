@@ -19,7 +19,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 - [x] (2026-12-19 10:42Z) Milestone 2: Implemented pure-Python `tool_policy.py`, `mcp_port.py`, `plugin_port.py`, `item_mapping.py`, `generic_mcp.py`, `generic_plugin.py`, and `SourceRegistry` / `validation.py` extensions with unit tests.
 - [x] (2026-12-19 10:52Z) Milestone 3: Implemented `HermesMcpToolAdapter` (`waltz/hermes_adapter/mcp_port.py`), `HermesPluginToolAdapter` (`waltz/hermes_adapter/plugin_port.py`), shared `redaction.py`, runtime + Dashboard wiring, unit tests, and offline `compat/test_02_connector_dispatch.py` runtime contract tests.
 - [x] (2026-12-19 10:58Z) Milestone 4: Refactored `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort`, retired `DevicePort` and `HermesDeviceAdapter`, and migrated/expanded regression tests.
-- [ ] Milestone 5 (in progress — completed: `README.md` GitHub MCP example and `skills/hermes-waltz/SKILL.md` `custom_sources` + `mcp_allowlist` guidance; remaining: live verification against `github/github-mcp-server` `list_notifications` in an authenticated Hermes environment and moving this plan to `docs/exec-plans/completed/`).
+- [x] (2026-12-19 11:45Z) Milestone 5: Added operator docs (`README.md` GitHub MCP example, `skills/hermes-waltz/SKILL.md` `custom_sources` + `mcp_allowlist` + 64 KB `perPage`/`limit` sizing guidance), verified live GitHub MCP polling (`search_pull_requests` + `TRUNCATED_RESPONSE` fail-closed at `perPage: 100` -> `DELIVERED` at `perPage: 20` with reduced fields), and archived this ExecPlan to `docs/exec-plans/completed/2026-12-readonly-tool-polling.md`.
 
 
 ## Surprises & Discoveries
@@ -32,6 +32,9 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 
 - Observation: `waltz/sources/validation.py` currently filters only `t != "connector"` out of `validate_sources`.
   Evidence: `waltz/sources/validation.py` line 45. Adding `"mcp"` and `"plugin"` factories to `SourceRegistry` requires excluding `{"connector", "mcp", "plugin"}` from built-in `route.sources` validation so custom-only kinds cannot be saved as built-in sources.
+
+- Observation: Live GitHub MCP verification (`search_pull_requests`) confirmed Hermes's 64 KB `ctx.call_mcp` truncation guard in practice.
+  Evidence: Polling with `perPage: 100` returned `TRUNCATED_RESPONSE: MCP tool response was truncated and rejected fail-closed.` as designed; lowering `perPage` to `20` and projecting required fields (`number`, `title`, `state`, `draft`, `html_url`, `updated_at`) succeeded with `changed_events: 20`, `decision: DELIVERED`, and `source_errors: []`. Added page-size and field-projection guidance to `skills/hermes-waltz/SKILL.md`.
 
 - Observation: `waltz/hermes_adapter/plugin.py` currently hardcodes `{"type": "connector"}` when building `custom_sources` adapters in `_configure_route_sources`.
   Evidence: `waltz/hermes_adapter/plugin.py` line 919. This must switch to `entry.get("kind") or "connector"` and pass `mcp_port` and `plugin_port`.
@@ -66,7 +69,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 
 ## Outcomes & Retrospective
 
-Milestones 1 through 4 are merged (`#115`, `#119`, `#120`, `#121`), delivering the pure-Python MCP/plugin ports and policy engine, `GenericMcpSource` and `GenericPluginSource`, `HermesMcpToolAdapter` and `HermesPluginToolAdapter` with shared secret redaction, offline `compat/test_02_connector_dispatch.py` contract tests, and `PhoneRemindersSource`/`PhoneCalendarSource` refactoring onto `PluginToolPort` with `DevicePort`/`HermesDeviceAdapter` retired. Milestone 5 operator documentation (`README.md` and `skills/hermes-waltz/SKILL.md`) is complete; live end-to-end verification against `github/github-mcp-server` (`list_notifications`) in an authenticated Hermes runtime remains before moving this ExecPlan to `docs/exec-plans/completed/`.
+All five milestones for issue `#75` are complete and merged (`#115`, `#119`, `#120`, `#121`, `#122`, plus this closure PR). Waltz now provides full three-way symmetry across hosted connectors (`connector_port.py`, `generic_connector.py`), plain MCP tools (`mcp_port.py`, `generic_mcp.py`, `HermesMcpToolAdapter`), and plugin tools (`plugin_port.py`, `generic_plugin.py`, `HermesPluginToolAdapter`), using only public `PluginContext` APIs (`ctx.call_mcp`, `ctx.dispatch_tool`) with zero new private core imports. `PhoneRemindersSource` and `PhoneCalendarSource` run directly on `PluginToolPort` via a first-class `builtin_allowlist` (`READONLY_PHONE_TOOLS`), retiring `DevicePort` and `HermesDeviceAdapter` without breaking existing route configurations. Live end-to-end verification against a connected GitHub MCP server confirmed `mcp_allowlist` gating, `TRUNCATED_RESPONSE` fail-closed protection on oversized payloads (`perPage: 100`), field mapping, snapshot tracking, and wake delivery (`perPage: 20`).
 
 
 ## Context and Orientation
@@ -321,6 +324,7 @@ In `waltz/hermes_adapter/plugin_port.py` (lazy Hermes imports only), define:
 
 ## Revision Notes
 
+- 2026-12-19: Recorded live GitHub MCP verification results (`search_pull_requests` with `TRUNCATED_RESPONSE` fail-closed at `perPage: 100` and `DELIVERED` at `perPage: 20`), added 64 KB response-sizing guidance to `skills/hermes-waltz/SKILL.md`, and archived this plan to `docs/exec-plans/completed/2026-12-readonly-tool-polling.md`.
 - 2026-12-19: Split `GenericToolSource` into `GenericMcpSource` (`generic_mcp.py`) and `GenericPluginSource` (`generic_plugin.py`) sharing `item_mapping.py` with `GenericConnectorSource`, completing three-way symmetry across ports, generic sources, signatures, and adapters.
 - 2026-12-19: Split MCP and plugin ports/adapters into dedicated `mcp_port.py` and `plugin_port.py` modules (with shared pure policy helpers in `waltz/sources/tool_policy.py`), mirroring `connector_port.py`.
 - 2026-12-19: Retired `DevicePort` and `HermesDeviceAdapter` in the Milestone 4 plan so `PhoneRemindersSource` and `PhoneCalendarSource` use `PluginToolPort` / `HermesPluginToolAdapter` directly without duplicate wrapper layers.
