@@ -2,7 +2,7 @@
 
 ## Purpose & Problem Statement
 
-Waltz currently polls external data through three paths: first-class adapters (`gmail`, `googlecalendar`, `weather`), hosted connector polling (`GenericConnectorSource` for `connectors__<app>__<ACTION>`), and dedicated device adapters (`phone_reminders`, `phone_calendar` via `DevicePort`).
+Waltz currently polls external data through three paths: first-class adapters (`gmail`, `googlecalendar`), hosted connector polling (`GenericConnectorSource` for `connectors__<app>__<ACTION>`), and dedicated device adapters (`phone_reminders`, `phone_calendar` via `DevicePort`).
 
 Two common Hermes tool classes remain outside the generic polling layer:
 
