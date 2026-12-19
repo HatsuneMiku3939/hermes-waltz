@@ -15,8 +15,8 @@ You can observe the result by running `mypy __init__.py waltz dashboard compat` 
 - [x] (2026-12-19 13:38Z) Baseline dry-run of `mypy --strict` across `__init__.py`, `waltz/`, `dashboard/`, and `compat/` (56 total errors: 0 in `__init__.py`, 0 in `waltz/sources/`, 11 in `waltz/kernel/`, 31 in `waltz/hermes_adapter/`, 3 in `dashboard/`, 11 in `compat/`).
 - [x] (2026-12-19 13:45Z) Milestone 1: Configured `[tool.mypy]` in `pyproject.toml`, added `mypy>=1.14` and `types-PyYAML` to dev dependencies, and resolved all 11 errors in `waltz/kernel/` (`mypy waltz/kernel waltz/sources`: 0 errors across 36 source files).
 - [x] (2026-12-19 13:50Z) Milestone 2: Resolved all 34 errors across `waltz/hermes_adapter/` (31) and `dashboard/` (3), added explicit `outbox_id` validation in `_handle_get_wake_payload`, and removed all `# type: ignore` comments from `dashboard/plugin_api.py` (`mypy __init__.py waltz dashboard`: 0 errors across 53 source files).
-- [ ] Milestone 3: Bring `compat/` to 0 mypy errors while preserving Hermes Rule 9 compliance, and archive this ExecPlan.
-- [ ] CI Follow-up: Add `mypy` gate to `.github/workflows/ci.yml` (`lint` job) on a branch ready for push with `workflow` scope.
+- [x] (2026-12-19 13:55Z) Milestone 3: Resolved all 10 remaining errors in `compat/` with zero new private core imports, verified `mypy` across all 69 source files (`Success: no issues found in 69 source files`), and archived this ExecPlan.
+- [ ] CI Follow-up: Add `mypy` gate to `.github/workflows/ci.yml` (`lint` job) on branch `ci/mypy-strict-gate` (prepared locally for user push with `workflow` scope).
 
 ## Surprises & Discoveries
 
@@ -28,6 +28,12 @@ You can observe the result by running `mypy __init__.py waltz dashboard compat` 
 
 - Observation: Dry-run surfaced real type-safety bugs hidden by dynamic typing, including `waltz/hermes_adapter/tools.py:1091` passing `Any | None` where `int` is required, `compat/harness/ollama.py:227-228` calling `.get()` on a `None`-able value, and `waltz/kernel/store/runs.py:349` reassigning a `list[int]` variable to `list[str]`.
   Evidence: Captured from baseline `mypy --strict --show-error-codes` run.
+
+- Observation: Typing optional FastAPI imports in `dashboard/plugin_api.py` as `Any` triggers `untyped-decorator` on every `@api_router.get(...)` handler, whereas annotating `APIRouter: type[_FastAPIRouter] | None` under `TYPE_CHECKING` preserves both full decorator typing and the runtime `None` fallback while eliminating all 3 legacy `# type: ignore` comments.
+  Evidence: Verified by `mypy __init__.py waltz dashboard` (0 errors) and runtime import test with `sys.modules["fastapi"] = None`.
+
+- Observation: Using `setattr(module, "const", value)` in `compat/harness/profile.py` triggers Ruff rule `B010`; annotating the `sys.modules[...]` handle as `Any` satisfies both `mypy --strict` and Ruff without `# type: ignore`.
+  Evidence: Verified by `.venv/bin/mypy` and `.venv/bin/ruff check .` exiting 0.
 
 ## Decision Log
 
@@ -49,7 +55,13 @@ You can observe the result by running `mypy __init__.py waltz dashboard compat` 
 
 ## Outcomes & Retrospective
 
-Pending execution of Milestones 1 through 3 and CI follow-up.
+All three code milestones (PR #135, PR #136, and Milestone 3) completed with 0 regressions:
+
+- `.venv/bin/mypy` passes cleanly across all 69 production and compatibility source files (`__init__.py`, `waltz/`, `dashboard/`, `compat/`) under `strict = true` on Python 3.11.
+- `waltz/kernel/` and `waltz/sources/` pass strict mode with zero `ignore_missing_imports` overrides and zero Hermes core imports.
+- All 3 legacy `# type: ignore` comments in `dashboard/plugin_api.py` and the unused `# type: ignore` in `compat/test_06_webapp_gate.py` were removed; zero new `# type: ignore` comments were introduced anywhere in the codebase.
+- `.venv/bin/pytest -rs` passes (`319 passed, 2 skipped, 109 subtests passed`) alongside `.venv/bin/ruff check .` and `.venv/bin/ruff format --check .`.
+- Remaining operational step: push the prepared `ci/mypy-strict-gate` branch (touching `.github/workflows/ci.yml`) with `workflow` scope and merge its PR so GitHub Actions enforces `mypy` on every commit.
 
 ## Context and Orientation
 
