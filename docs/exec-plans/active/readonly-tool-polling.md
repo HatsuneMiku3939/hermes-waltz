@@ -19,7 +19,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 - [x] (2026-12-19 10:42Z) Milestone 2: Implemented pure-Python `tool_policy.py`, `mcp_port.py`, `plugin_port.py`, `item_mapping.py`, `generic_mcp.py`, `generic_plugin.py`, and `SourceRegistry` / `validation.py` extensions with unit tests.
 - [x] (2026-12-19 10:52Z) Milestone 3: Implemented `HermesMcpToolAdapter` (`waltz/hermes_adapter/mcp_port.py`), `HermesPluginToolAdapter` (`waltz/hermes_adapter/plugin_port.py`), shared `redaction.py`, runtime + Dashboard wiring, unit tests, and offline `compat/test_02_connector_dispatch.py` runtime contract tests.
 - [x] (2026-12-19 10:58Z) Milestone 4: Refactored `PhoneRemindersSource` and `PhoneCalendarSource` onto `PluginToolPort`, retired `DevicePort` and `HermesDeviceAdapter`, and migrated/expanded regression tests.
-- [ ] Milestone 5: Verify one real read-only integration against `github/github-mcp-server` (`list_notifications`), add operator configuration documentation, and move this ExecPlan to `docs/exec-plans/completed/`.
+- [ ] Milestone 5 (in progress — completed: `README.md` GitHub MCP example and `skills/hermes-waltz/SKILL.md` `custom_sources` + `mcp_allowlist` guidance; remaining: live verification against `github/github-mcp-server` `list_notifications` in an authenticated Hermes environment and moving this plan to `docs/exec-plans/completed/`).
 
 
 ## Surprises & Discoveries
@@ -66,7 +66,7 @@ Route-level `custom_sources` entries act as the dynamic explicit opt-in, matchin
 
 ## Outcomes & Retrospective
 
-Milestone 1 is complete and revised to full three-way symmetry (`connector` / `mcp` / `plugin`) across ports, generic sources, and Hermes adapters (`docs/design/004-readonly-tool-polling.md`, `docs/prd/003-sources-triage-automation.md`, and this ExecPlan). Implementation outcomes for Milestones 2 through 5 will be recorded as each milestone lands.
+Milestones 1 through 4 are merged (`#115`, `#119`, `#120`, `#121`), delivering the pure-Python MCP/plugin ports and policy engine, `GenericMcpSource` and `GenericPluginSource`, `HermesMcpToolAdapter` and `HermesPluginToolAdapter` with shared secret redaction, offline `compat/test_02_connector_dispatch.py` contract tests, and `PhoneRemindersSource`/`PhoneCalendarSource` refactoring onto `PluginToolPort` with `DevicePort`/`HermesDeviceAdapter` retired. Milestone 5 operator documentation (`README.md` and `skills/hermes-waltz/SKILL.md`) is complete; live end-to-end verification against `github/github-mcp-server` (`list_notifications`) in an authenticated Hermes runtime remains before moving this ExecPlan to `docs/exec-plans/completed/`.
 
 
 ## Context and Orientation
