@@ -11,7 +11,7 @@ This document records candidate upstream improvements for `NousResearch/hermes-a
 | --- | --- | --- | --- | --- |
 | 1 | Official background connector API (`ctx.call_connector`, `connectors.read`) | High (host isolation) | Background APIs | Private `tools.connectors.dispatch.dispatch_connector_call` in `waltz/hermes_adapter/connector_port.py` |
 | 2 | Lease-free background `ctx.fork_session(session_key=...)` or `ctx.run_background_agent` | High (performance & session context) | Background APIs | Light mode manually passes `MEMORY.md`/`USER.md` to `ctx.llm`; full mode uses `hermes chat -q` |
-| 3 | Public `ctx.session_key()` | Medium (validation warnings) | Context & consent | Private `gateway.session_context.bound_session_key` in `waltz_bind` |
+| 3 | Public `ctx.session_key()` | Medium (host isolation) | Context & consent | In-process `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")` in `waltz/hermes_adapter/context_guard.py` |
 | 4 | Standard capability/install consent for `allow_gateway_injection` | Medium (installation UX) | Context & consent | `hermes config set plugins.entries.<id>.allow_gateway_injection true` |
 | 5 | Support `ctx.spawn_task` from synchronous `register(ctx)` or deferred scheduling | Medium | Loader / runtime DX | Fallback to a daemon `threading.Thread` |
 | 6 | Improve standalone plugin loading and reload DX | Low to medium | Loader / runtime DX | Bootstrap `sys.path`, run `hermes gateway restart` on reload, call `ctx.register_skill(...)` explicitly |
@@ -32,8 +32,8 @@ This document records candidate upstream improvements for `NousResearch/hermes-a
 
 ## 3. Public `ctx.session_key()`
 
-- **Priority / Impact:** Medium (validation warnings)
-- **Observed Behavior & Workaround:** `ctx.session_surface()` and `ctx.session_cwd()` do not expose the current tool invocation's session key. As a workaround, `waltz_bind` reads the private `gateway.session_context.bound_session_key`.
+- **Priority / Impact:** Medium (host isolation)
+- **Observed Behavior & Workaround:** `ctx.session_surface()` and `ctx.session_cwd()` do not expose the current tool invocation's session key. Waltz currently reads `gateway.session_context:get_session_env("HERMES_SESSION_KEY", "")`, which is public in-process but cannot read the gateway's `ContextVar` under `plugins.isolation: host`.
 - **Proposed Improvement:** Provide a public `PluginContext.session_key() -> str` method backed by the gateway, including under host isolation.
 
 ## 4. Standard Capability / Install Consent for `allow_gateway_injection`

@@ -19,11 +19,11 @@ logger = logging.getLogger("waltz.hermes_adapter.plugin")
 
 def _resolve_bound_session_key() -> str | None:
     try:
-        from gateway.session_context import bound_session_key
+        from gateway.session_context import get_session_env
     except Exception:
         return None
     try:
-        key = bound_session_key()
+        key = get_session_env("HERMES_SESSION_KEY", "")
     except Exception:
         return None
     if isinstance(key, str) and key.strip():

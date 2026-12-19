@@ -776,7 +776,14 @@ class TestAdapterTools(unittest.TestCase):
                 )
                 fake_gateway = types.ModuleType("gateway")
                 fake_session_ctx = types.ModuleType("gateway.session_context")
-                fake_session_ctx.bound_session_key = session_var.get  # type: ignore[attr-defined]
+
+                def _fake_get_session_env(name: str, default: str = "") -> str:
+                    if name == "HERMES_SESSION_KEY":
+                        val = session_var.get()
+                        return default if val is None else val
+                    return default
+
+                fake_session_ctx.get_session_env = _fake_get_session_env  # type: ignore[attr-defined]
                 fake_gateway.session_context = fake_session_ctx  # type: ignore[attr-defined]
 
                 with mock.patch.dict(

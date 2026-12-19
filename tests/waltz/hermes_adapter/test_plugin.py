@@ -327,7 +327,9 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
     def test_bind_resolves_bound_session_key_lazily(self) -> None:
         fake_gateway: Any = types.ModuleType("gateway")
         fake_session_ctx: Any = types.ModuleType("gateway.session_context")
-        fake_session_ctx.bound_session_key = lambda: "telegram:chat:999"
+        fake_session_ctx.get_session_env = lambda name, default="": (
+            "telegram:chat:999" if name == "HERMES_SESSION_KEY" else default
+        )
         fake_gateway.session_context = fake_session_ctx
 
         with tempfile.TemporaryDirectory() as tmpdir:
