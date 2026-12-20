@@ -14,7 +14,7 @@ After this change, an operator will see three concrete improvements. First, when
 
 - [x] (2026-12-20 03:55Z) Completed architecture review, verified Hermes Core `ctx.inject_message` admissibility semantics, and published `docs/design/005-unreachable-channel-and-rebind.md` and candidate #7 in `docs/upstream-issue-candidates.md`.
 - [x] (2026-12-20 04:55Z) Milestone 1 (PR 1): Implemented kernel delivery-health persistence, `route_status().delivery_health`, daily-brief hot-loop guard, Stage 4/5 route re-read, and kernel/store unit tests.
-- [ ] Milestone 2 (PR 2): Implement lock-safe lossless route re-binding in `WaltzStore`, `WaltzKernel`, and `waltz_bind` (with `must_exist`, dynamic `seed` default, and delegated-child/Full-Triage prompt-injection guards) plus adapter/kernel tests.
+- [x] (2026-12-20 05:05Z) Milestone 2 (PR 2): Implemented lock-safe lossless route re-binding in `WaltzStore`, `WaltzKernel`, and `waltz_bind` (with `must_exist`, dynamic `seed` default, and delegated-child/Full-Triage prompt-injection guards) plus adapter/kernel tests.
 - [ ] Milestone 3 (PR 3): Implement Settings UI warning and verification banners with Copy Re-bind Prompt in `desktop/src/components/RouteCard.mjs`, rebuild `desktop/plugin.js`, add JS unit tests, and update `SKILL.md` and product/architecture docs.
 
 ## Surprises & Discoveries

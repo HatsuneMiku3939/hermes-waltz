@@ -234,6 +234,18 @@ class _RoutesStoreMixin:
                 (seeded_at, seeded_at, route_id),
             )
 
+    def mark_route_rebound(self, route_id: str, now_iso: str) -> None:
+        """Record that route_id was re-bound to a new session while preserving failure counters."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET rebound_at = ?, updated_at = ?
+                WHERE route_id = ?
+                """,
+                (now_iso, now_iso, route_id),
+            )
+
     def update_last_daily_brief_date(
         self,
         route_id: str,
