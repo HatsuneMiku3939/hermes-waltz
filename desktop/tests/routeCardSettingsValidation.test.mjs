@@ -5,7 +5,10 @@ import {
   buildRouteSettingsPayload,
   validateGmailSourceConfig,
   validateGoogleCalendarSourceConfig,
+  validateGoogleTasksSourceConfig,
+  validateLinearSourceConfig,
   validateNewConnectorDraft,
+  validateNotionSourceConfig,
 } from '../src/components/route-card/settingsValidation.mjs'
 
 function makeRoute(overrides = {}) {
@@ -123,4 +126,53 @@ test('validateNewConnectorDraft rejects duplicates and invalid JSON params and n
   assert.equal(ok.value.id_field, 'id')
   assert.equal(ok.value.title_field, 'title')
   assert.equal(ok.value.items_path, 'data.items')
+})
+
+test('built-in googletasks, linear, and notion validators enforce bounds and required database_ids', () => {
+  const route = makeRoute({
+    sources: ['googletasks', 'linear', 'notion'],
+    settings: {
+      source_configs: {
+        googletasks: { due_lookahead_days: 7, tasklist_filter: ['Work', 'Personal'] },
+        linear: { assignee_id: 'me', project_id: 'proj-1', exclude_completed: true },
+        notion: {
+          database_ids: ['260beeb0-57b4-80df-acc9-c3620f730dee'],
+          status_property: 'Status',
+          due_property: 'Due Date',
+        },
+      },
+    },
+  })
+  const draft = initialDraft(route)
+  assert.equal(draft.gtDueLookaheadDays, '7')
+  assert.equal(draft.linearAssigneeId, 'me')
+  assert.equal(draft.notionDatabaseIds, '260beeb0-57b4-80df-acc9-c3620f730dee')
+
+  const okPayload = buildRouteSettingsPayload(draft, route, [
+    'googlecalendar',
+    'gmail',
+    'googletasks',
+    'linear',
+    'notion',
+  ])
+  assert.equal(okPayload.ok, true)
+  assert.deepEqual(okPayload.body.source_configs.googletasks.tasklist_filter, ['Work', 'Personal'])
+  assert.equal(okPayload.body.source_configs.linear.project_id, 'proj-1')
+  assert.deepEqual(okPayload.body.source_configs.notion.database_ids, [
+    '260beeb0-57b4-80df-acc9-c3620f730dee',
+  ])
+
+  const missingDb = validateNotionSourceConfig(Object.assign({}, draft, { notionDatabaseIds: '  ' }))
+  assert.equal(missingDb.ok, false)
+  assert.match(missingDb.error, /database_ids/)
+
+  const badDue = validateGoogleTasksSourceConfig(
+    Object.assign({}, draft, { gtDueLookaheadDays: '400' })
+  )
+  assert.equal(badDue.ok, false)
+
+  const badLinearMax = validateLinearSourceConfig(
+    Object.assign({}, draft, { linearMaxResults: '101' })
+  )
+  assert.equal(badLinearMax.ok, false)
 })

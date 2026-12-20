@@ -167,6 +167,190 @@ export function validateCustomSources(customSources) {
   return { ok: true, value: validated }
 }
 
+export function validateGoogleTasksSourceConfig(draft) {
+  const dueDays = validateBoundedInt(draft.gtDueLookaheadDays, {
+    allowEmpty: true,
+    min: 1,
+    max: 365,
+    errorText: 'Google Tasks due_lookahead_days must be an integer between 1 and 365.',
+  })
+  if (!dueDays.ok) {
+    return dueDays
+  }
+
+  const maxRes = validateBoundedInt(draft.gtMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Google Tasks max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.gtMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Google Tasks max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.gtExtraParams, 'Google Tasks extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  const tasklistFilter = String(draft.gtTasklistFilter ?? '')
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (tasklistFilter.length > 50) {
+    return { ok: false, error: 'Google Tasks tasklist_filter cannot exceed 50 entries.' }
+  }
+
+  return {
+    ok: true,
+    value: {
+      show_completed: Boolean(draft.gtShowCompleted),
+      show_assigned: Boolean(draft.gtShowAssigned),
+      due_lookahead_days: dueDays.present ? dueDays.value : null,
+      tasklist_filter: tasklistFilter,
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.gtTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
+export function validateLinearSourceConfig(draft) {
+  const assigneeId = String(draft.linearAssigneeId ?? '').trim()
+  if (assigneeId.length > 128) {
+    return { ok: false, error: 'Linear assignee_id must be at most 128 characters.' }
+  }
+  const projectId = String(draft.linearProjectId ?? '').trim()
+  if (projectId.length > 128) {
+    return { ok: false, error: 'Linear project_id must be at most 128 characters.' }
+  }
+
+  const maxRes = validateBoundedInt(draft.linearMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Linear max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.linearMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Linear max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.linearExtraParams, 'Linear extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  return {
+    ok: true,
+    value: {
+      assignee_id: assigneeId,
+      project_id: projectId,
+      exclude_completed: Boolean(draft.linearExcludeCompleted),
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.linearTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
+export function validateNotionSourceConfig(draft) {
+  const databaseIds = String(draft.notionDatabaseIds ?? '')
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (databaseIds.length === 0) {
+    return {
+      ok: false,
+      error: 'Notion database_ids requires at least one database UUID or Notion URL.',
+    }
+  }
+  if (databaseIds.length > 10) {
+    return { ok: false, error: 'Notion database_ids cannot exceed 10 entries.' }
+  }
+
+  const sortTimestamp =
+    draft.notionSortTimestamp === 'created_time' ? 'created_time' : 'last_edited_time'
+  const titleProp = String(draft.notionTitleProperty ?? '').trim()
+  const statusProp = String(draft.notionStatusProperty ?? '').trim()
+  const dueProp = String(draft.notionDueProperty ?? '').trim()
+  if (titleProp.length > 128 || statusProp.length > 128 || dueProp.length > 128) {
+    return { ok: false, error: 'Notion property names must be at most 128 characters.' }
+  }
+
+  let filterValue = null
+  const rawFilter = String(draft.notionFilter ?? '').trim()
+  if (rawFilter) {
+    const parsedFilter = parseJsonObject(rawFilter, 'Notion filter')
+    if (!parsedFilter.ok) {
+      return { ok: false, error: parsedFilter.error }
+    }
+    filterValue = parsedFilter.value
+  }
+
+  const maxRes = validateBoundedInt(draft.notionMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Notion max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.notionMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Notion max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.notionExtraParams, 'Notion extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  return {
+    ok: true,
+    value: {
+      database_ids: databaseIds,
+      filter: filterValue,
+      sort_timestamp: sortTimestamp,
+      title_property: titleProp,
+      status_property: statusProp,
+      due_property: dueProp,
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.notionTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
 export function validateNewConnectorDraft(newConnector, existingCustomSources) {
   const name = newConnector.name.trim()
   if (!name) {
@@ -246,6 +430,30 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
       return gcalResult
     }
     existingConfigs.googlecalendar = gcalResult.value
+  }
+
+  if (draft.sources.includes('googletasks')) {
+    const gtResult = validateGoogleTasksSourceConfig(draft)
+    if (!gtResult.ok) {
+      return gtResult
+    }
+    existingConfigs.googletasks = gtResult.value
+  }
+
+  if (draft.sources.includes('linear')) {
+    const linearResult = validateLinearSourceConfig(draft)
+    if (!linearResult.ok) {
+      return linearResult
+    }
+    existingConfigs.linear = linearResult.value
+  }
+
+  if (draft.sources.includes('notion')) {
+    const notionResult = validateNotionSourceConfig(draft)
+    if (!notionResult.ok) {
+      return notionResult
+    }
+    existingConfigs.notion = notionResult.value
   }
 
   const customSourcesResult = validateCustomSources(draft.customSources)

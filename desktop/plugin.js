@@ -1310,6 +1310,9 @@ function initialDraft(route) {
   const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
   const gmailCfg = readSourceConfig(settings, 'gmail')
   const gcalCfg = readSourceConfig(settings, 'googlecalendar')
+  const gtCfg = readSourceConfig(settings, 'googletasks')
+  const linearCfg = readSourceConfig(settings, 'linear')
+  const notionCfg = readSourceConfig(settings, 'notion')
 
   return {
     sources: normalizeSourceList(route.sources),
@@ -1362,6 +1365,71 @@ function initialDraft(route) {
         ? String(gcalCfg.max_refetch_per_poll)
         : '10',
     gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
+    gtShowCompleted:
+      typeof gtCfg.show_completed === 'boolean' ? gtCfg.show_completed : false,
+    gtShowAssigned:
+      typeof gtCfg.show_assigned === 'boolean' ? gtCfg.show_assigned : false,
+    gtDueLookaheadDays:
+      gtCfg.due_lookahead_days !== undefined && gtCfg.due_lookahead_days !== null
+        ? String(gtCfg.due_lookahead_days)
+        : '',
+    gtTasklistFilter: Array.isArray(gtCfg.tasklist_filter)
+      ? gtCfg.tasklist_filter.join('\n')
+      : '',
+    gtMaxResults:
+      gtCfg.max_results !== undefined && gtCfg.max_results !== null
+        ? String(gtCfg.max_results)
+        : '50',
+    gtTrackVanished:
+      typeof gtCfg.track_vanished === 'boolean' ? gtCfg.track_vanished : true,
+    gtMaxRefetchPerPoll:
+      gtCfg.max_refetch_per_poll !== undefined && gtCfg.max_refetch_per_poll !== null
+        ? String(gtCfg.max_refetch_per_poll)
+        : '10',
+    gtExtraParams: formatJsonObject(gtCfg.extra_params),
+    linearAssigneeId:
+      typeof linearCfg.assignee_id === 'string' ? linearCfg.assignee_id : 'me',
+    linearProjectId:
+      typeof linearCfg.project_id === 'string' ? linearCfg.project_id : '',
+    linearExcludeCompleted:
+      typeof linearCfg.exclude_completed === 'boolean' ? linearCfg.exclude_completed : true,
+    linearMaxResults:
+      linearCfg.max_results !== undefined && linearCfg.max_results !== null
+        ? String(linearCfg.max_results)
+        : '50',
+    linearTrackVanished:
+      typeof linearCfg.track_vanished === 'boolean' ? linearCfg.track_vanished : true,
+    linearMaxRefetchPerPoll:
+      linearCfg.max_refetch_per_poll !== undefined && linearCfg.max_refetch_per_poll !== null
+        ? String(linearCfg.max_refetch_per_poll)
+        : '10',
+    linearExtraParams: formatJsonObject(linearCfg.extra_params),
+    notionDatabaseIds: Array.isArray(notionCfg.database_ids)
+      ? notionCfg.database_ids.join('\n')
+      : '',
+    notionSortTimestamp:
+      notionCfg.sort_timestamp === 'created_time' ? 'created_time' : 'last_edited_time',
+    notionTitleProperty:
+      typeof notionCfg.title_property === 'string' ? notionCfg.title_property : '',
+    notionStatusProperty:
+      typeof notionCfg.status_property === 'string' ? notionCfg.status_property : '',
+    notionDueProperty:
+      typeof notionCfg.due_property === 'string' ? notionCfg.due_property : '',
+    notionFilter:
+      notionCfg.filter && typeof notionCfg.filter === 'object'
+        ? formatJsonObject(notionCfg.filter)
+        : '',
+    notionMaxResults:
+      notionCfg.max_results !== undefined && notionCfg.max_results !== null
+        ? String(notionCfg.max_results)
+        : '25',
+    notionTrackVanished:
+      typeof notionCfg.track_vanished === 'boolean' ? notionCfg.track_vanished : false,
+    notionMaxRefetchPerPoll:
+      notionCfg.max_refetch_per_poll !== undefined && notionCfg.max_refetch_per_poll !== null
+        ? String(notionCfg.max_refetch_per_poll)
+        : '10',
+    notionExtraParams: formatJsonObject(notionCfg.extra_params),
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
@@ -2280,6 +2348,190 @@ function validateCustomSources(customSources) {
   return { ok: true, value: validated }
 }
 
+function validateGoogleTasksSourceConfig(draft) {
+  const dueDays = validateBoundedInt(draft.gtDueLookaheadDays, {
+    allowEmpty: true,
+    min: 1,
+    max: 365,
+    errorText: 'Google Tasks due_lookahead_days must be an integer between 1 and 365.',
+  })
+  if (!dueDays.ok) {
+    return dueDays
+  }
+
+  const maxRes = validateBoundedInt(draft.gtMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Google Tasks max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.gtMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Google Tasks max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.gtExtraParams, 'Google Tasks extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  const tasklistFilter = String(draft.gtTasklistFilter ?? '')
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (tasklistFilter.length > 50) {
+    return { ok: false, error: 'Google Tasks tasklist_filter cannot exceed 50 entries.' }
+  }
+
+  return {
+    ok: true,
+    value: {
+      show_completed: Boolean(draft.gtShowCompleted),
+      show_assigned: Boolean(draft.gtShowAssigned),
+      due_lookahead_days: dueDays.present ? dueDays.value : null,
+      tasklist_filter: tasklistFilter,
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.gtTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
+function validateLinearSourceConfig(draft) {
+  const assigneeId = String(draft.linearAssigneeId ?? '').trim()
+  if (assigneeId.length > 128) {
+    return { ok: false, error: 'Linear assignee_id must be at most 128 characters.' }
+  }
+  const projectId = String(draft.linearProjectId ?? '').trim()
+  if (projectId.length > 128) {
+    return { ok: false, error: 'Linear project_id must be at most 128 characters.' }
+  }
+
+  const maxRes = validateBoundedInt(draft.linearMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Linear max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.linearMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Linear max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.linearExtraParams, 'Linear extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  return {
+    ok: true,
+    value: {
+      assignee_id: assigneeId,
+      project_id: projectId,
+      exclude_completed: Boolean(draft.linearExcludeCompleted),
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.linearTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
+function validateNotionSourceConfig(draft) {
+  const databaseIds = String(draft.notionDatabaseIds ?? '')
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (databaseIds.length === 0) {
+    return {
+      ok: false,
+      error: 'Notion database_ids requires at least one database UUID or Notion URL.',
+    }
+  }
+  if (databaseIds.length > 10) {
+    return { ok: false, error: 'Notion database_ids cannot exceed 10 entries.' }
+  }
+
+  const sortTimestamp =
+    draft.notionSortTimestamp === 'created_time' ? 'created_time' : 'last_edited_time'
+  const titleProp = String(draft.notionTitleProperty ?? '').trim()
+  const statusProp = String(draft.notionStatusProperty ?? '').trim()
+  const dueProp = String(draft.notionDueProperty ?? '').trim()
+  if (titleProp.length > 128 || statusProp.length > 128 || dueProp.length > 128) {
+    return { ok: false, error: 'Notion property names must be at most 128 characters.' }
+  }
+
+  let filterValue = null
+  const rawFilter = String(draft.notionFilter ?? '').trim()
+  if (rawFilter) {
+    const parsedFilter = parseJsonObject(rawFilter, 'Notion filter')
+    if (!parsedFilter.ok) {
+      return { ok: false, error: parsedFilter.error }
+    }
+    filterValue = parsedFilter.value
+  }
+
+  const maxRes = validateBoundedInt(draft.notionMaxResults, {
+    allowEmpty: false,
+    min: 1,
+    max: 100,
+    errorText: 'Notion max_results must be an integer between 1 and 100.',
+  })
+  if (!maxRes.ok) {
+    return maxRes
+  }
+
+  const maxRefetch = validateBoundedInt(draft.notionMaxRefetchPerPoll, {
+    allowEmpty: false,
+    min: 1,
+    max: 50,
+    errorText: 'Notion max_refetch_per_poll must be an integer between 1 and 50.',
+  })
+  if (!maxRefetch.ok) {
+    return maxRefetch
+  }
+
+  const parsedExtra = parseJsonObject(draft.notionExtraParams, 'Notion extra_params')
+  if (!parsedExtra.ok) {
+    return { ok: false, error: parsedExtra.error }
+  }
+
+  return {
+    ok: true,
+    value: {
+      database_ids: databaseIds,
+      filter: filterValue,
+      sort_timestamp: sortTimestamp,
+      title_property: titleProp,
+      status_property: statusProp,
+      due_property: dueProp,
+      max_results: maxRes.value,
+      track_vanished: Boolean(draft.notionTrackVanished),
+      max_refetch_per_poll: maxRefetch.value,
+      extra_params: parsedExtra.value,
+    },
+  }
+}
+
 function validateNewConnectorDraft(newConnector, existingCustomSources) {
   const name = newConnector.name.trim()
   if (!name) {
@@ -2359,6 +2611,30 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
       return gcalResult
     }
     existingConfigs.googlecalendar = gcalResult.value
+  }
+
+  if (draft.sources.includes('googletasks')) {
+    const gtResult = validateGoogleTasksSourceConfig(draft)
+    if (!gtResult.ok) {
+      return gtResult
+    }
+    existingConfigs.googletasks = gtResult.value
+  }
+
+  if (draft.sources.includes('linear')) {
+    const linearResult = validateLinearSourceConfig(draft)
+    if (!linearResult.ok) {
+      return linearResult
+    }
+    existingConfigs.linear = linearResult.value
+  }
+
+  if (draft.sources.includes('notion')) {
+    const notionResult = validateNotionSourceConfig(draft)
+    if (!notionResult.ok) {
+      return notionResult
+    }
+    existingConfigs.notion = notionResult.value
   }
 
   const customSourcesResult = validateCustomSources(draft.customSources)
@@ -3609,6 +3885,9 @@ function SourceConfigSection({
   toggleSource,
   gmailEnabled,
   gcalEnabled,
+  gtEnabled,
+  linearEnabled,
+  notionEnabled,
   inboxSourcesSummary,
   customConnectorsSummary,
   sectionsOpen,
@@ -3922,6 +4201,503 @@ function SourceConfigSection({
                   }),
                   (() => {
                     const check = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+            ],
+          })
+        : null,
+
+      gtEnabled
+        ? jsxs('div', {
+            className: 'hw-subpanel',
+            children: [
+              jsx('h4', {
+                className: 'hw-subpanel-title',
+                children: 'googletasks config',
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'show_completed' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gtShowCompleted),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gtShowCompleted: Boolean(val) }),
+                            'aria-label': `Google Tasks show_completed for ${routeId}`,
+                          }),
+                          jsx('span', { children: 'Include completed tasks' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'show_assigned' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gtShowAssigned),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gtShowAssigned: Boolean(val) }),
+                            'aria-label': `Google Tasks show_assigned for ${routeId}`,
+                          }),
+                          jsx('span', { children: 'Include assigned tasks' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'due_lookahead_days' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 365,
+                        step: 1,
+                        placeholder: 'optional (omits undated tasks when set)',
+                        value: draft.gtDueLookaheadDays,
+                        onChange: (e) => updateDraft({ gtDueLookaheadDays: e.target.value }),
+                        'aria-label': `Google Tasks due_lookahead_days for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_results' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        step: 1,
+                        value: draft.gtMaxResults,
+                        onChange: (e) => updateDraft({ gtMaxResults: e.target.value }),
+                        'aria-label': `Google Tasks max_results for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'tasklist_filter (comma or newline separated)',
+                  }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    placeholder: 'Work\nPersonal (leave empty for all lists)',
+                    value: draft.gtTasklistFilter,
+                    onChange: (e) => updateDraft({ gtTasklistFilter: e.target.value }),
+                    'aria-label': `Google Tasks tasklist_filter for ${routeId}`,
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gtTrackVanished),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gtTrackVanished: Boolean(val) }),
+                            'aria-label': `Google Tasks track_vanished for ${routeId}`,
+                          }),
+                          jsx('span', { children: 'Refetch completed or deleted tasks' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_refetch_per_poll' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 50,
+                        step: 1,
+                        value: draft.gtMaxRefetchPerPoll,
+                        onChange: (e) => updateDraft({ gtMaxRefetchPerPoll: e.target.value }),
+                        'aria-label': `Google Tasks max_refetch_per_poll for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{}',
+                    value: draft.gtExtraParams,
+                    onChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
+                    'aria-label': `Google Tasks extra_params JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    const check = parseJsonObject(draft.gtExtraParams, 'Google Tasks extra_params')
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+            ],
+          })
+        : null,
+
+      linearEnabled
+        ? jsxs('div', {
+            className: 'hw-subpanel',
+            children: [
+              jsx('h4', {
+                className: 'hw-subpanel-title',
+                children: 'linear config',
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'assignee_id' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'me (empty for all)',
+                        value: draft.linearAssigneeId,
+                        onChange: (e) => updateDraft({ linearAssigneeId: e.target.value }),
+                        'aria-label': `Linear assignee_id for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'project_id' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'optional project UUID',
+                        value: draft.linearProjectId,
+                        onChange: (e) => updateDraft({ linearProjectId: e.target.value }),
+                        'aria-label': `Linear project_id for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_results' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        step: 1,
+                        value: draft.linearMaxResults,
+                        onChange: (e) => updateDraft({ linearMaxResults: e.target.value }),
+                        'aria-label': `Linear max_results for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'exclude_completed' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.linearExcludeCompleted),
+                            onCheckedChange: (val) =>
+                              updateDraft({ linearExcludeCompleted: Boolean(val) }),
+                            'aria-label': `Linear exclude_completed for ${routeId}`,
+                          }),
+                          jsx('span', { children: 'Skip completed/canceled' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.linearTrackVanished),
+                            onCheckedChange: (val) =>
+                              updateDraft({ linearTrackVanished: Boolean(val) }),
+                            'aria-label': `Linear track_vanished for ${routeId}`,
+                          }),
+                          jsx('span', { children: 'Refetch vanished issues' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_refetch_per_poll' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 50,
+                        step: 1,
+                        value: draft.linearMaxRefetchPerPoll,
+                        onChange: (e) => updateDraft({ linearMaxRefetchPerPoll: e.target.value }),
+                        'aria-label': `Linear max_refetch_per_poll for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{}',
+                    value: draft.linearExtraParams,
+                    onChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
+                    'aria-label': `Linear extra_params JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    const check = parseJsonObject(draft.linearExtraParams, 'Linear extra_params')
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+            ],
+          })
+        : null,
+
+      notionEnabled
+        ? jsxs('div', {
+            className: 'hw-subpanel',
+            children: [
+              jsx('h4', {
+                className: 'hw-subpanel-title',
+                children: 'notion config',
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'database_ids (required, one UUID or Notion URL per line)',
+                  }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    placeholder: 'https://www.notion.so/workspace/Tasks-260beeb057b480dfacc9c3620f730dee',
+                    value: draft.notionDatabaseIds,
+                    onChange: (e) => updateDraft({ notionDatabaseIds: e.target.value }),
+                    'aria-label': `Notion database_ids for ${routeId}`,
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'sort_timestamp' }),
+                      jsxs('select', {
+                        className: 'hw-select',
+                        value: draft.notionSortTimestamp,
+                        onChange: (e) => updateDraft({ notionSortTimestamp: e.target.value }),
+                        'aria-label': `Notion sort_timestamp for ${routeId}`,
+                        children: [
+                          jsx('option', { value: 'last_edited_time', children: 'last_edited_time' }),
+                          jsx('option', { value: 'created_time', children: 'created_time' }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_results' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        step: 1,
+                        value: draft.notionMaxResults,
+                        onChange: (e) => updateDraft({ notionMaxResults: e.target.value }),
+                        'aria-label': `Notion max_results for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_refetch_per_poll' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 50,
+                        step: 1,
+                        value: draft.notionMaxRefetchPerPoll,
+                        onChange: (e) => updateDraft({ notionMaxRefetchPerPoll: e.target.value }),
+                        'aria-label': `Notion max_refetch_per_poll for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'title_property' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'auto-detect title',
+                        value: draft.notionTitleProperty,
+                        onChange: (e) => updateDraft({ notionTitleProperty: e.target.value }),
+                        'aria-label': `Notion title_property for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'status_property' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'e.g. Status',
+                        value: draft.notionStatusProperty,
+                        onChange: (e) => updateDraft({ notionStatusProperty: e.target.value }),
+                        'aria-label': `Notion status_property for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'due_property' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'e.g. Due Date',
+                        value: draft.notionDueProperty,
+                        onChange: (e) => updateDraft({ notionDueProperty: e.target.value }),
+                        'aria-label': `Notion due_property for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                  jsxs('span', {
+                    className: 'hw-checkbox-row',
+                    children: [
+                      jsx(Checkbox, {
+                        checked: Boolean(draft.notionTrackVanished),
+                        onCheckedChange: (val) =>
+                          updateDraft({ notionTrackVanished: Boolean(val) }),
+                        'aria-label': `Notion track_vanished for ${routeId}`,
+                      }),
+                      jsx('span', { children: 'Refetch rows that leave the query window' }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'filter (optional JSON)' }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{"property": "Status", "status": {"does_not_equal": "Done"}}',
+                    value: draft.notionFilter,
+                    onChange: (e) => updateDraft({ notionFilter: e.target.value }),
+                    'aria-label': `Notion filter JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    if (!String(draft.notionFilter ?? '').trim()) {
+                      return null
+                    }
+                    const check = parseJsonObject(draft.notionFilter, 'Notion filter')
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{}',
+                    value: draft.notionExtraParams,
+                    onChange: (e) => updateDraft({ notionExtraParams: e.target.value }),
+                    'aria-label': `Notion extra_params JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    const check = parseJsonObject(draft.notionExtraParams, 'Notion extra_params')
                     return check.ok
                       ? null
                       : jsx('span', {
@@ -5073,6 +5849,9 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
 
   const gmailEnabled = draft.sources.includes('gmail')
   const gcalEnabled = draft.sources.includes('googlecalendar')
+  const gtEnabled = draft.sources.includes('googletasks')
+  const linearEnabled = draft.sources.includes('linear')
+  const notionEnabled = draft.sources.includes('notion')
   const isDirty = JSON.stringify(draft) !== JSON.stringify(initialDraft(route))
 
   const pollNum = Number(draft.pollInterval)
@@ -5283,6 +6062,9 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                 toggleSource,
                 gmailEnabled,
                 gcalEnabled,
+                gtEnabled,
+                linearEnabled,
+                notionEnabled,
                 inboxSourcesSummary,
                 customConnectorsSummary,
                 sectionsOpen,

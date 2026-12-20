@@ -203,10 +203,13 @@ The following Hermes hosted connectors ship with dedicated configuration forms i
 
 | Connector | Dedicated Options | Defaults |
 | --- | --- | --- |
-| **`googlecalendar`** | `calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `extra_params` (JSON) | `primary`, `24h`, `10`, `single_events: true`, `order_by: "startTime"` |
-| **`gmail`** | `query`, `max_results`, `extra_params` (JSON) | `in:inbox is:unread`, `10` |
+| **`googlecalendar`** | `calendar_id`, `lookahead_hours`, `max_results`, `single_events`, `order_by`, `track_vanished`, `max_refetch_per_poll`, `extra_params` (JSON) | `primary`, `24h`, `10`, `single_events: true`, `order_by: "startTime"`, `track_vanished: true` |
+| **`gmail`** | `query`, `max_results`, `track_vanished`, `max_refetch_per_poll`, `extra_params` (JSON) | `in:inbox is:unread`, `10`, `track_vanished: false` |
+| **`googletasks`** | `show_completed`, `show_assigned`, `due_lookahead_days`, `tasklist_filter`, `max_results`, `track_vanished`, `max_refetch_per_poll`, `extra_params` (JSON) | `show_completed: false`, `max_results: 50`, `track_vanished: true` |
+| **`linear`** | `assignee_id`, `project_id`, `exclude_completed`, `max_results`, `track_vanished`, `max_refetch_per_poll`, `extra_params` (JSON) | `assignee_id: "me"`, `exclude_completed: true`, `max_results: 50`, `track_vanished: true` |
+| **`notion`** | `database_ids` (required), `filter` (JSON), `sort_timestamp`, `title_property`, `status_property`, `due_property`, `max_results`, `track_vanished`, `max_refetch_per_poll`, `extra_params` (JSON) | `sort_timestamp: "last_edited_time"`, `max_results: 25`, `track_vanished: false` |
 
-> Want first-class options for another connector (such as Linear, GitHub, Notion, or Slack)? Open an issue or PR — more built-in connectors will be added upon request.
+> Want first-class options for another connector (such as GitHub, Jira, or Todoist)? Open an issue or PR — more built-in connectors can be added upon request.
 
 ### Custom Connectors (Any Read-Only Hermes Connector)
 
@@ -378,7 +381,7 @@ Hermes Waltz is structured into four cleanly separated layers:
 hermes-waltz/
 ├── waltz/
 │   ├── kernel/          # Pure Python stdlib + SQLite WAL (ZERO hermes_cli / gateway imports)
-│   ├── sources/         # Read-only Inbox adapters (googlecalendar, gmail, phone, generic connector/mcp/plugin)
+│   ├── sources/         # Read-only Inbox adapters (googlecalendar, gmail, googletasks, linear, notion, phone, generic connector/mcp/plugin)
 │   └── hermes_adapter/  # Hermes PluginContext bridge, tools, delivery, and two-mode triage
 ├── dashboard/           # FastAPI backend (/api/plugins/hermes-waltz/*) + classic dashboard UI
 ├── desktop/             # Zero-build single-file ESM sidebar plugin for Hermes Webapp / Desktop

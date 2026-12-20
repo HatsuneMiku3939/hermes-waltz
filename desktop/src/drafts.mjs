@@ -93,6 +93,9 @@ export function initialDraft(route) {
   const quiet = settings.quiet_hours && typeof settings.quiet_hours === 'object' ? settings.quiet_hours : {}
   const gmailCfg = readSourceConfig(settings, 'gmail')
   const gcalCfg = readSourceConfig(settings, 'googlecalendar')
+  const gtCfg = readSourceConfig(settings, 'googletasks')
+  const linearCfg = readSourceConfig(settings, 'linear')
+  const notionCfg = readSourceConfig(settings, 'notion')
 
   return {
     sources: normalizeSourceList(route.sources),
@@ -145,6 +148,71 @@ export function initialDraft(route) {
         ? String(gcalCfg.max_refetch_per_poll)
         : '10',
     gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
+    gtShowCompleted:
+      typeof gtCfg.show_completed === 'boolean' ? gtCfg.show_completed : false,
+    gtShowAssigned:
+      typeof gtCfg.show_assigned === 'boolean' ? gtCfg.show_assigned : false,
+    gtDueLookaheadDays:
+      gtCfg.due_lookahead_days !== undefined && gtCfg.due_lookahead_days !== null
+        ? String(gtCfg.due_lookahead_days)
+        : '',
+    gtTasklistFilter: Array.isArray(gtCfg.tasklist_filter)
+      ? gtCfg.tasklist_filter.join('\n')
+      : '',
+    gtMaxResults:
+      gtCfg.max_results !== undefined && gtCfg.max_results !== null
+        ? String(gtCfg.max_results)
+        : '50',
+    gtTrackVanished:
+      typeof gtCfg.track_vanished === 'boolean' ? gtCfg.track_vanished : true,
+    gtMaxRefetchPerPoll:
+      gtCfg.max_refetch_per_poll !== undefined && gtCfg.max_refetch_per_poll !== null
+        ? String(gtCfg.max_refetch_per_poll)
+        : '10',
+    gtExtraParams: formatJsonObject(gtCfg.extra_params),
+    linearAssigneeId:
+      typeof linearCfg.assignee_id === 'string' ? linearCfg.assignee_id : 'me',
+    linearProjectId:
+      typeof linearCfg.project_id === 'string' ? linearCfg.project_id : '',
+    linearExcludeCompleted:
+      typeof linearCfg.exclude_completed === 'boolean' ? linearCfg.exclude_completed : true,
+    linearMaxResults:
+      linearCfg.max_results !== undefined && linearCfg.max_results !== null
+        ? String(linearCfg.max_results)
+        : '50',
+    linearTrackVanished:
+      typeof linearCfg.track_vanished === 'boolean' ? linearCfg.track_vanished : true,
+    linearMaxRefetchPerPoll:
+      linearCfg.max_refetch_per_poll !== undefined && linearCfg.max_refetch_per_poll !== null
+        ? String(linearCfg.max_refetch_per_poll)
+        : '10',
+    linearExtraParams: formatJsonObject(linearCfg.extra_params),
+    notionDatabaseIds: Array.isArray(notionCfg.database_ids)
+      ? notionCfg.database_ids.join('\n')
+      : '',
+    notionSortTimestamp:
+      notionCfg.sort_timestamp === 'created_time' ? 'created_time' : 'last_edited_time',
+    notionTitleProperty:
+      typeof notionCfg.title_property === 'string' ? notionCfg.title_property : '',
+    notionStatusProperty:
+      typeof notionCfg.status_property === 'string' ? notionCfg.status_property : '',
+    notionDueProperty:
+      typeof notionCfg.due_property === 'string' ? notionCfg.due_property : '',
+    notionFilter:
+      notionCfg.filter && typeof notionCfg.filter === 'object'
+        ? formatJsonObject(notionCfg.filter)
+        : '',
+    notionMaxResults:
+      notionCfg.max_results !== undefined && notionCfg.max_results !== null
+        ? String(notionCfg.max_results)
+        : '25',
+    notionTrackVanished:
+      typeof notionCfg.track_vanished === 'boolean' ? notionCfg.track_vanished : false,
+    notionMaxRefetchPerPoll:
+      notionCfg.max_refetch_per_poll !== undefined && notionCfg.max_refetch_per_poll !== null
+        ? String(notionCfg.max_refetch_per_poll)
+        : '10',
+    notionExtraParams: formatJsonObject(notionCfg.extra_params),
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',

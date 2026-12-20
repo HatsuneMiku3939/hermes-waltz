@@ -16,7 +16,7 @@ Each new connector will poll strictly read-only hosted connector tools, absorb e
 - [x] (2026-12-20 11:20Z) M2: Implemented `GoogleTasksSource`, read-only allowlist additions, shared `refetch_connector_items` tombstone hooks, validation, registry wiring, and offline unit tests.
 - [x] (2026-12-20 11:25Z) M3: Implemented `LinearSource` (cached `"me"` resolution, cursor pagination, `refetch_items`), allowlist additions, validation, registry wiring, and offline unit tests.
 - [x] (2026-12-20 11:32Z) M4: Implemented `NotionSource` (multi-database polling, UUID URL extraction, partial-failure truncation guard, `refetch_items`), allowlist additions, validation, `apply.py` non-empty `database_ids` guard, registry wiring, and offline unit tests.
-- [ ] M5: Expose `googletasks`, `linear`, and `notion` in `dashboard/plugin_api.py`, add desktop UI configuration panels under `desktop/src/`, rebuild `desktop/plugin.js`, add desktop and API tests, and update `waltz/hermes_adapter/tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, `README.md`, and `docs/design/006-security-model.md`.
+- [x] (2026-12-20 11:40Z) M5: Exposed `googletasks`, `linear`, and `notion` in `dashboard/plugin_api.py`, added desktop UI configuration panels under `desktop/src/`, rebuilt `desktop/plugin.js`, added desktop and API round-trip tests, and updated `waltz/hermes_adapter/tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, `README.md`, `docs/prd/004-built-in-connectors.md`, and `docs/design/006-security-model.md`.
 
 ## Surprises & Discoveries
 
@@ -38,7 +38,7 @@ None recorded yet. Update this section with concise observations and evidence as
 
 ## Outcomes & Retrospective
 
-M1 documentation is complete. Implementation milestones M2 through M5 have not started yet. Update this section after each milestone PR merges, and move this file to `docs/exec-plans/completed/YYYY-MM-built-in-connectors-expansion.md` once M5 is merged and verified.
+All five milestones (M1 docs #89, M2 `googletasks` #165, M3 `linear` #166, M4 `notion` #167, and M5 Dashboard API / Desktop UI / Skill / reference docs) are complete and verified against offline Python tests, strict mypy, ruff, and desktop bundle/UI tests. Independent code reviews caught three real edge-case bugs before merge: Google Tasks explicit `truncated: False` override, Linear falsy empty `issues.nodes: []` handling, and Notion UUID regex hex-boundary validation. This ExecPlan is moved to `docs/exec-plans/completed/2026-12-built-in-connectors-expansion.md`.
 
 ## Context and Orientation
 

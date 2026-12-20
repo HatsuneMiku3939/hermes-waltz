@@ -123,8 +123,59 @@ class TestWaltzDashboardService(unittest.TestCase):
         result = self.service.overview()
         self.assertIsNone(result["db_path"])
         self.assertEqual(result["routes"], [])
-        self.assertEqual(result["available_sources"], ["googlecalendar", "gmail"])
+        self.assertEqual(
+            result["available_sources"],
+            ["googlecalendar", "gmail", "googletasks", "linear", "notion"],
+        )
         self.assertFalse(self.db_path.exists())
+
+    def test_update_route_round_trips_googletasks_linear_and_notion_configs(self) -> None:
+        _seed_sample_db(self.db_path)
+        db_compact = "260beeb057b480dfacc9c3620f730dee"
+        db_uuid = "260beeb0-57b4-80df-acc9-c3620f730dee"
+
+        with self.assertRaisesRegex(ValueError, "database_ids"):
+            self.service.update_route(
+                "personal",
+                {"sources": ["googlecalendar", "notion"]},
+            )
+
+        updated = self.service.update_route(
+            "personal",
+            {
+                "sources": ["googlecalendar", "googletasks", "linear", "notion"],
+                "source_configs": {
+                    "googletasks": {
+                        "show_completed": False,
+                        "due_lookahead_days": 7,
+                        "tasklist_filter": ["Work"],
+                        "max_results": 30,
+                    },
+                    "linear": {
+                        "assignee_id": "me",
+                        "project_id": "proj-1",
+                        "exclude_completed": True,
+                        "max_results": 40,
+                    },
+                    "notion": {
+                        "database_ids": [f"https://www.notion.so/team/Board-{db_compact}?v=1"],
+                        "sort_timestamp": "last_edited_time",
+                        "status_property": "Status",
+                        "due_property": "Due Date",
+                        "max_results": 25,
+                    },
+                },
+            },
+        )
+        route = updated["route"]
+        self.assertEqual(
+            route["sources"],
+            ["googlecalendar", "googletasks", "linear", "notion"],
+        )
+        sc = route["settings"]["source_configs"]
+        self.assertEqual(sc["googletasks"]["due_lookahead_days"], 7)
+        self.assertEqual(sc["linear"]["project_id"], "proj-1")
+        self.assertEqual(sc["notion"]["database_ids"], [db_uuid])
 
     def test_overview_with_routes_timers_and_runs(self) -> None:
         _seed_sample_db(self.db_path)

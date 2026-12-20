@@ -4,8 +4,7 @@
 
 This document defines product requirements, configuration options, default values, and lifecycle contracts for every first-class built-in hosted connector in Hermes Waltz:
 
-- **Implemented (`v0.15.0`):** `googlecalendar`, `gmail`
-- **Planned expansion:** `googletasks`, `linear`, `notion`
+- **Implemented:** `googlecalendar`, `gmail`, `googletasks`, `linear`, `notion`
 
 This PRD complements [001 — Product & User Experience](001-product.md) (vision and quiet-by-default rhythm), [002 — Settings UI & Operator Controls](002-settings-ui.md) (Webapp sidebar UI and `waltz_configure` parity), and [003 — Sources, Triage & Post-Triage Automation](003-sources-triage-automation.md) (built-in phone plugin sources, custom sources, triage, `remind_before`, and `Auto-Actions`).
 
@@ -79,7 +78,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `stable_fields`: `id`, `threadId`, `labels`, `timestamp`
   - `metadata`: `unread`, `labels`, `subject`, `sender`, `thread_id`, `participants`, `timestamp`, `snippet` (capped at `200` chars)
 
-### 3.3 Google Tasks (`googletasks`) — Planned
+### 3.3 Google Tasks (`googletasks`) — Implemented
 
 - **Purpose**: Complete the personal Google Workspace set (Calendar, Gmail, Tasks) by tracking active to-dos, due dates, edits, and task completion or deletion across task lists.
 - **Read-Only Tools**:
@@ -99,7 +98,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `stable_fields`: `id`, `tasklist_id`, `updated`, `status`, `title`, `due`, `parent`
   - `metadata`: `title`, `status`, `due_at` (`due`), `timestamp` (`updated`), `tasklist_id`, `tasklist_title`, `parent`, `snippet` (`notes` capped at `200` chars)
 
-### 3.4 Linear (`linear`) — Planned
+### 3.4 Linear (`linear`) — Implemented
 
 - **Purpose**: Watch assigned or project-scoped engineering issues, priority and state changes, due dates, and issue completion or cancellation.
 - **Read-Only Tools**:
@@ -120,7 +119,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `stable_fields`: `id`, `updatedAt`, `state_name`, `priority`, `assignee_id`, `dueDate`, `title`, `archived`
   - `metadata`: `identifier` (for example `ENG-123`), `title`, `state`, `state_type`, `status` (`"archived"` when `archivedAt` is set), `priority`, `assignee`, `project`, `due_at` (`dueDate`), `timestamp` (`updatedAt`), `url`, `snippet` (`description` capped at `200` chars)
 
-### 3.5 Notion (`notion`) — Planned
+### 3.5 Notion (`notion`) — Implemented
 
 - **Purpose**: Watch one or more Notion databases (task trackers, project portals, personal records) for added or edited rows and upcoming due dates.
 - **Read-Only Tools**:

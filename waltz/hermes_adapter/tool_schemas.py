@@ -23,7 +23,7 @@ _WALTZ_BIND_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "Optional list of Inbox source names or spec objects "
-                "(e.g. ['googlecalendar', 'gmail'])."
+                "(e.g. ['googlecalendar', 'gmail', 'googletasks', 'linear', 'notion'])."
             ),
             "items": {"oneOf": [{"type": "string"}, {"type": "object"}]},
         },
