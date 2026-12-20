@@ -125,6 +125,53 @@ class TestGenericPluginSource(unittest.TestCase):
                 [{"name": "bypass", "kind": "plugin", "tool": "mcp_github_list_notifications"}]
             )
 
+    def test_unwraps_result_envelope_and_isolates_errors_and_exceptions(self) -> None:
+        list_port = FakePluginPort(
+            {
+                "ok": True,
+                "result": [
+                    {"id": "p-1", "title": "Wrapped list item", "updated": "2026-12-19T09:00:00Z"}
+                ],
+            }
+        )
+        source = GenericPluginSource(
+            plugin_port=list_port,
+            tool="custom_list_tasks",
+            name="wrapped_tasks",
+            clock=FakeClock(),
+        )
+        items, err = source.poll()
+        self.assertIsNone(err)
+        self.assertEqual([i.item_id for i in items], ["p-1"])
+
+        err_port = FakePluginPort(
+            {"ok": False, "error": {"code": "BACKEND_DOWN", "message": "503"}}
+        )
+        err_source = GenericPluginSource(
+            plugin_port=err_port,
+            tool="custom_list_tasks",
+            name="err_tasks",
+            clock=FakeClock(),
+        )
+        err_items, err_msg = err_source.poll()
+        self.assertEqual(err_items, [])
+        self.assertIsNotNone(err_msg)
+        assert err_msg is not None
+        self.assertIn("BACKEND_DOWN", err_msg)
+
+        exc_port = FakePluginPort(exc=RuntimeError("plugin crashed"))
+        exc_source = GenericPluginSource(
+            plugin_port=exc_port,
+            tool="custom_list_tasks",
+            name="exc_tasks",
+            clock=FakeClock(),
+        )
+        exc_items, exc_msg = exc_source.poll()
+        self.assertEqual(exc_items, [])
+        self.assertIsNotNone(exc_msg)
+        assert exc_msg is not None
+        self.assertIn("RuntimeError", exc_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

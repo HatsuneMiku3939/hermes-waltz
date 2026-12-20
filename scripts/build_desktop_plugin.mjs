@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(__dirname, '..')
 const SRC_ROOT = path.join(REPO_ROOT, 'desktop', 'src')
 const OUTPUT_PATH = path.join(REPO_ROOT, 'desktop', 'plugin.js')
 
-const MODULE_ORDER = [
+export const MODULE_ORDER = [
   'constants.mjs',
   'styles.mjs',
   'formatters.mjs',
@@ -31,7 +31,7 @@ const MODULE_ORDER = [
   'index.mjs',
 ]
 
-const HEADER = `/**
+export const HEADER = `/**
  * Hermes Waltz - Native Hermes Gateway Webapp / Desktop sidebar plugin.
  *
  * GENERATED FILE - DO NOT EDIT DIRECTLY.

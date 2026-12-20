@@ -999,6 +999,60 @@ class TestAdapterTools(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_bind_explicit_empty_workspace_dir_clears_without_cwd_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cwd_path = Path(tmpdir) / "live-cwd"
+            cwd_path.mkdir()
+            ctx = StubPluginContext(Path(tmpdir), session_cwd_value=cwd_path)
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                # Initial bind captures session_cwd.
+                bind1 = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:10",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind1["ok"])
+                self.assertEqual(bind1["workspace_dir"], str(cwd_path))
+
+                # Rebind with workspace_dir=None preserves existing workspace_dir.
+                rebind_none = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:11",
+                            "workspace_dir": None,
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(rebind_none["ok"])
+                self.assertEqual(rebind_none["workspace_dir"], str(cwd_path))
+
+                # Explicit workspace_dir="" clears it without falling back to ctx.session_cwd().
+                cleared = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:12",
+                            "workspace_dir": "",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(cleared["ok"])
+                self.assertEqual(cleared["workspace_dir"], "")
+                route = runtime.store.get_route("personal")
+                assert route is not None
+                self.assertEqual(route.settings["workspace_dir"], "")
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

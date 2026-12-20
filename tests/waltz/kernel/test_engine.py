@@ -1157,6 +1157,48 @@ class TestWaltzKernel(KernelTestCase):
             self.assertEqual(len(store.list_outbox("personal", status="pending")), 1)
             self.assertEqual(len(store.list_outbox("personal", status="sent")), 1)
 
+    def test_daily_brief_wake_pre_drain_suppresses_duplicate_same_day_brief(self) -> None:
+        with WaltzStore(":memory:") as store:
+            clock = FakeClock(datetime(2026, 12, 17, 8, 0, tzinfo=UTC))
+            src = FakeSource("gmail")
+            dlv = FakeDelivery(accept=False)
+            kernel = WaltzKernel(
+                store=store,
+                delivery_adapter=dlv,
+                sources_by_route={"personal": [src]},
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail",),
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                ),
+                seed=True,
+            )
+
+            # First daily_brief wake fails delivery -> queued in outbox.
+            first = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(first.decision, "DELIVERY_FAILED")
+            self.assertEqual(len(dlv.deliveries), 1)
+            self.assertEqual(len(store.list_outbox("personal", status="pending")), 1)
+
+            # Delivery recovers and backoff elapses; calling daily_brief wake again must drain
+            # the queued brief once and NOT synthesize a second same-day brief in the same wake.
+            dlv.accept = True
+            clock.advance(minutes=2)
+            second = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(second.decision, "DELIVERED")
+            self.assertEqual(second.trigger, "outbox_retry")
+            self.assertEqual(len(dlv.deliveries), 2)
+            self.assertEqual(len(store.list_outbox("personal", status="pending")), 0)
+            self.assertEqual(len(store.list_outbox("personal", status="sent")), 1)
+            meta = store.get_route_meta("personal")
+            assert meta is not None
+            self.assertEqual(meta["last_daily_brief_date"], "2026-12-17")
+
 
 if __name__ == "__main__":
     unittest.main()

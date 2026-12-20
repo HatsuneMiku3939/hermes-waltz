@@ -329,6 +329,19 @@ class TestGmailSource(unittest.TestCase):
                         },
                     }
                 },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "message": {
+                                "id": "m-nested-id",
+                                "threadId": "t-nested",
+                                "subject": "Nested REST Envelope",
+                                "labelIds": ["INBOX"],
+                            }
+                        },
+                    }
+                },
                 {"error": {"code": "404", "message": "Requested entity was not found"}},
                 RuntimeError("404 not found"),
                 {"error": {"code": "503", "message": "Service temporarily unavailable"}},
@@ -337,15 +350,15 @@ class TestGmailSource(unittest.TestCase):
         )
         src = GmailSource(conn, clock=clock)
         result = src.refetch_items(
-            ["  m-ok ", "m-ok", "", "m-404-resp", "m-404-exc", "m-503", "m-bad"]
+            ["  m-ok ", "m-ok", "", "m-nested-id", "m-404-resp", "m-404-exc", "m-503", "m-bad"]
         )
-        self.assertEqual(len(conn.calls), 5)
-        self.assertEqual([i.item_id for i in result.items], ["m-ok"])
+        self.assertEqual(len(conn.calls), 6)
+        self.assertEqual([i.item_id for i in result.items], ["m-ok", "m-nested-id"])
         self.assertEqual(result.deleted_ids, ["m-404-resp", "m-404-exc"])
         self.assertEqual(result.failed_ids, ["m-503", "m-bad"])
         self.assertIsNotNone(result.error)
         self.assertEqual(src.refetch_items(["", "   "]).items, [])
-        self.assertEqual(len(conn.calls), 5)
+        self.assertEqual(len(conn.calls), 6)
 
 
 if __name__ == "__main__":
