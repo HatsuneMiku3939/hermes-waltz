@@ -6,13 +6,13 @@ import inspect
 import json
 from typing import Any
 
+from waltz.kernel.formatting import _UNTRUSTED_CLOSE, _sanitize_single_line
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_TIMEOUT_SEC,
     InboxItem,
     RouteConfig,
     TriageDecision,
 )
-from waltz.kernel.payload import _UNTRUSTED_CLOSE, _sanitize_single_line
 from waltz.kernel.ports import FilterPort
 
 _REFERENCE_OPEN = "<reference_context>"

@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.briefing import _BriefingStageMixin, _summarize_brief_context_counts
+from waltz.kernel.formatting import _extract_item_title
 from waltz.kernel.ingestion import (
     _REMIND_BEFORE_GRACE_MINUTES,
     _extract_future_event_time,
@@ -37,7 +38,6 @@ from waltz.kernel.models import (
 from waltz.kernel.payload import (
     _build_outbox_payload_data,
     _deserialize_triggered_reminders,
-    _extract_item_title,
     _PayloadStageMixin,
     _summarize_trace_timer,
     _unpack_outbox_payload_data,
