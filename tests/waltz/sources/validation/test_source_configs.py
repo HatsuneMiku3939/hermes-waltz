@@ -257,6 +257,43 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_source_configs({"googletasks": bad_cfg}, available)
 
+    def test_validate_linear_source_config(self) -> None:
+        available = SourceRegistry().available_types()
+        valid = validate_source_configs(
+            {
+                "linear": {
+                    "assignee_id": " me ",
+                    "project_id": " proj-123 ",
+                    "exclude_completed": False,
+                    "max_results": 40,
+                    "track_vanished": True,
+                    "max_refetch_per_poll": 8,
+                    "extra_params": {"team_id": "team-1"},
+                }
+            },
+            available,
+        )
+        lin = valid["linear"]
+        self.assertEqual(lin["assignee_id"], "me")
+        self.assertEqual(lin["project_id"], "proj-123")
+        self.assertFalse(lin["exclude_completed"])
+        self.assertEqual(lin["max_results"], 40)
+        self.assertEqual(lin["max_refetch_per_poll"], 8)
+
+        for bad_cfg in (
+            {"assignee_id": 123},
+            {"assignee_id": "a" * 129},
+            {"project_id": ["p"]},
+            {"project_id": "p" * 129},
+            {"exclude_completed": "no"},
+            {"max_results": 0},
+            {"max_results": 101},
+            {"track_vanished": 1},
+            {"max_refetch_per_poll": 0},
+        ):
+            with self.assertRaises(ValueError):
+                validate_source_configs({"linear": bad_cfg}, available)
+
 
 if __name__ == "__main__":
     unittest.main()
