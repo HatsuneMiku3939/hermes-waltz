@@ -67,6 +67,19 @@ def _collect_runtime_imports(
             _visit(child)
 
     _visit(tree)
+    # Include implicit Python runtime initialization of non-ancestor parent packages.
+    parent_edges: set[str] = set()
+    for dep in edges:
+        parts = dep.split(".")
+        for depth in range(1, len(parts)):
+            ancestor = ".".join(parts[:depth])
+            if (
+                ancestor in known_modules
+                and ancestor != module_name
+                and not module_name.startswith(f"{ancestor}.")
+            ):
+                parent_edges.add(ancestor)
+    edges.update(parent_edges)
     edges.discard(module_name)
     return edges
 
@@ -184,3 +197,20 @@ def test_cycle_detector_catches_synthetic_cycle_and_ignores_type_checking(tmp_pa
     cyclic_graph = _build_import_graph(pkg, tmp_path)
     cycles = _find_cycle_paths(cyclic_graph)
     assert cycles == [["sample_pkg.a", "sample_pkg.b", "sample_pkg.c", "sample_pkg.a"]]
+
+
+def test_cycle_detector_catches_cross_package_init_cycle(tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    (root / "pkg_a").mkdir(parents=True)
+    (root / "pkg_b").mkdir(parents=True)
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    (root / "pkg_a" / "__init__.py").write_text("from demo.pkg_a.mod import X\n", encoding="utf-8")
+    (root / "pkg_a" / "mod.py").write_text(
+        "from demo.pkg_b.leaf import Y\nX = Y\n", encoding="utf-8"
+    )
+    (root / "pkg_b" / "__init__.py").write_text("from demo.pkg_a.mod import X\n", encoding="utf-8")
+    (root / "pkg_b" / "leaf.py").write_text("Y = 1\n", encoding="utf-8")
+
+    graph = _build_import_graph(root, tmp_path)
+    cycles = _find_cycle_paths(graph)
+    assert cycles == [["demo.pkg_a", "demo.pkg_a.mod", "demo.pkg_b", "demo.pkg_a"]]
