@@ -113,9 +113,26 @@ class WaltzKernel(
         return current.astimezone(UTC)
 
     def bind_route(self, config: RouteConfig, *, seed: bool = True) -> WakeResult:
-        """Persist a route binding and optionally perform a silent baseline seed pass."""
-        now_iso = format_utc_timestamp(self._now_utc())
-        self._store.upsert_route(config, now_iso)
+        """Persist a route binding, optionally drain pending outbox, or run a baseline seed."""
+        lock = self._get_route_lock(config.route_id)
+        acquired = lock.acquire(timeout=10.0)
+        try:
+            now_dt = self._now_utc()
+            now_iso = format_utc_timestamp(now_dt)
+            existing = self._store.get_route(config.route_id)
+            if acquired and existing is not None and seed:
+                self._store.expire_stale_outbox(config.route_id, now_dt, now_iso)
+            self._store.upsert_route(config, now_iso)
+            if existing is not None:
+                if config.session_key != existing.session_key:
+                    self._store.mark_route_rebound(config.route_id, now_iso)
+                self._store.reset_pending_outbox_backoff(config.route_id, now_iso)
+                if not seed and acquired:
+                    self._drain_pending_outbox_locked(config, now_dt, ignore_backoff=True)
+        finally:
+            if acquired:
+                lock.release()
+
         if not seed:
             return WakeResult(
                 route_id=config.route_id,

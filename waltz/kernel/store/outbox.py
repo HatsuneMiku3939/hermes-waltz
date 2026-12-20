@@ -222,6 +222,21 @@ class _OutboxStoreMixin:
                 return True
         return False
 
+    def reset_pending_outbox_backoff(self, route_id: str, now_iso: str) -> int:
+        """Clear retry backoff and attempt counts on pending outbox rows while keeping TTL."""
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                UPDATE outbox
+                SET next_retry_at = NULL,
+                    attempts = 0,
+                    updated_at = ?
+                WHERE route_id = ? AND status = 'pending'
+                """,
+                (now_iso, route_id),
+            )
+        return int(cursor.rowcount or 0)
+
     def expire_stale_outbox(
         self,
         route_id: str,
