@@ -383,6 +383,13 @@ class TestRunsStore(unittest.TestCase):
             self.assertIn("24h", status["summary_stats"])
             self.assertIn("7d", status["summary_stats"])
 
+    def test_prune_table_in_batches_rejects_unknown_target(self) -> None:
+        with (
+            WaltzStore(":memory:") as store,
+            self.assertRaisesRegex(ValueError, "Unsupported prune target"),
+        ):
+            store._prune_table_in_batches_locked("routes", [1])
+
 
 if __name__ == "__main__":
     unittest.main()

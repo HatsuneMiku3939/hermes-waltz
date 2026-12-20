@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.ports import Clock, SystemClock
@@ -65,34 +66,28 @@ class WaltzScheduler:
             return current.replace(tzinfo=UTC)
         return current.astimezone(UTC)
 
-    def is_quiet_hours(self, route_id: str, now: datetime | None = None) -> bool:
-        """Return True when the route's configured quiet_hours window is active locally."""
-        meta = self._store.get_route_meta(route_id)
-        if meta is None:
-            return False
+    def _is_quiet_hours_for_meta(self, meta: dict[str, Any], current: datetime) -> bool:
         settings = meta.get("settings")
         if not isinstance(settings, dict):
             return False
         quiet_hours = settings.get("quiet_hours")
         if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
             return False
-        current = self._resolve_now(now)
         tz = ZoneInfo(meta["timezone"] or "UTC")
         local_now = current.astimezone(tz)
         return _is_in_quiet_hours(local_now, quiet_hours)
 
-    def is_poll_due(self, route_id: str, now: datetime | None = None) -> bool:
-        """Return True when the route's periodic poll interval has elapsed outside quiet hours."""
-        meta = self._store.get_route_meta(route_id)
-        if meta is None:
-            return False
-
+    def _is_poll_due_for_meta(
+        self,
+        route_id: str,
+        meta: dict[str, Any],
+        current: datetime,
+    ) -> bool:
         interval_sec = int(meta["poll_interval_sec"])
         if interval_sec <= 0:
             return False
 
-        current = self._resolve_now(now)
-        if self.is_quiet_hours(route_id, current):
+        if self._is_quiet_hours_for_meta(meta, current):
             return False
 
         last_run = self._store.get_last_run_at(route_id, triggers=("poll", "seed"))
@@ -104,12 +99,12 @@ class WaltzScheduler:
 
         return current >= last_run + timedelta(seconds=interval_sec)
 
-    def is_daily_brief_due(self, route_id: str, now: datetime | None = None) -> bool:
-        """Return True when the route's daily brief time has passed today and not yet fired."""
-        meta = self._store.get_route_meta(route_id)
-        if meta is None:
-            return False
-
+    def _is_daily_brief_due_for_meta(
+        self,
+        route_id: str,
+        meta: dict[str, Any],
+        current: datetime,
+    ) -> bool:
         settings = meta.get("settings")
         if isinstance(settings, dict) and settings.get("daily_brief_enabled", True) is False:
             return False
@@ -119,7 +114,6 @@ class WaltzScheduler:
             return False
 
         target_hour, target_minute = _parse_hhmm(brief_time)
-        current = self._resolve_now(now)
         tz = ZoneInfo(meta["timezone"] or "UTC")
         local_now = current.astimezone(tz)
         local_date = local_now.date().isoformat()
@@ -131,6 +125,27 @@ class WaltzScheduler:
             return False
 
         return (local_now.hour, local_now.minute) >= (target_hour, target_minute)
+
+    def is_quiet_hours(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's configured quiet_hours window is active locally."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+        return self._is_quiet_hours_for_meta(meta, self._resolve_now(now))
+
+    def is_poll_due(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's periodic poll interval has elapsed outside quiet hours."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+        return self._is_poll_due_for_meta(route_id, meta, self._resolve_now(now))
+
+    def is_daily_brief_due(self, route_id: str, now: datetime | None = None) -> bool:
+        """Return True when the route's daily brief time has passed today and not yet fired."""
+        meta = self._store.get_route_meta(route_id)
+        if meta is None:
+            return False
+        return self._is_daily_brief_due_for_meta(route_id, meta, self._resolve_now(now))
 
     def has_due_timers(self, route_id: str, now: datetime | None = None) -> bool:
         """Return True when at least one pending timer for route_id is due."""
@@ -149,7 +164,8 @@ class WaltzScheduler:
 
         for route in self._store.list_routes():
             route_id = route.route_id
-            if self.is_daily_brief_due(route_id, current):
+            meta = self._store.get_route_meta(route_id)
+            if meta is not None and self._is_daily_brief_due_for_meta(route_id, meta, current):
                 wakes.append(
                     ScheduledWake(
                         route_id=route_id,
@@ -173,7 +189,7 @@ class WaltzScheduler:
                         force_brief=False,
                     )
                 )
-            elif self.is_poll_due(route_id, current):
+            elif meta is not None and self._is_poll_due_for_meta(route_id, meta, current):
                 wakes.append(
                     ScheduledWake(
                         route_id=route_id,

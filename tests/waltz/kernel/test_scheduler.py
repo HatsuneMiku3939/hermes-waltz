@@ -350,6 +350,46 @@ class TestWaltzScheduler(unittest.TestCase):
                 [ScheduledWake(route_id="personal", trigger="poll", force_brief=False)],
             )
 
+    def test_due_wakes_queries_route_meta_once_per_route(self) -> None:
+        with WaltzStore(":memory:") as store:
+            clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+            now_iso = format_utc_timestamp(clock.now_utc())
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    poll_interval_sec=300,
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                    settings={
+                        "daily_brief_enabled": True,
+                        "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00"},
+                    },
+                ),
+                now_iso,
+            )
+            store.update_last_daily_brief_date("personal", "2026-12-17", now_iso)
+            store.mark_seeded("personal", now_iso)
+            clock.advance(minutes=10)
+
+            original_get_route_meta = store.get_route_meta
+            call_count = 0
+
+            def counting_get_route_meta(route_id: str) -> dict[str, object] | None:
+                nonlocal call_count
+                call_count += 1
+                return original_get_route_meta(route_id)
+
+            store.get_route_meta = counting_get_route_meta  # type: ignore[method-assign]
+            scheduler = WaltzScheduler(store=store, clock=clock)
+            wakes = scheduler.due_wakes()
+
+            self.assertEqual(
+                wakes,
+                [ScheduledWake(route_id="personal", trigger="poll", force_brief=False)],
+            )
+            self.assertEqual(call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
