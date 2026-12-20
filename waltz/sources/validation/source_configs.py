@@ -20,6 +20,7 @@ _LOOKAHEAD_HOURS_MAX = 720
 _DUE_LOOKAHEAD_DAYS_MIN = 1
 _DUE_LOOKAHEAD_DAYS_MAX = 365
 _TASKLIST_FILTER_MAX_ITEMS = 50
+_LINEAR_ID_MAX_LEN = 128
 _PHONE_WAIT_SECONDS_MIN = 0
 _PHONE_WAIT_SECONDS_MAX = 20
 _PHONE_REMINDER_STATUSES = frozenset({"incomplete", "completed", "all"})
@@ -160,6 +161,33 @@ def _validate_googletasks_config(cleaned: dict[str, Any]) -> None:
     )
 
 
+def _validate_linear_config(cleaned: dict[str, Any]) -> None:
+    for field in ("assignee_id", "project_id"):
+        if field in cleaned:
+            raw_val = cleaned[field]
+            if not isinstance(raw_val, str):
+                raise ValueError(f"'source_configs.linear.{field}' must be a string.")
+            trimmed = raw_val.strip()
+            if len(trimmed) > _LINEAR_ID_MAX_LEN:
+                raise ValueError(
+                    f"'source_configs.linear.{field}' cannot exceed {_LINEAR_ID_MAX_LEN} characters."
+                )
+            cleaned[field] = trimmed
+    _validate_optional_bool(cleaned, "linear", "exclude_completed")
+    _validate_optional_int(
+        cleaned, "linear", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
+    )
+    _validate_optional_extra_params(cleaned, "linear")
+    _validate_optional_bool(cleaned, "linear", "track_vanished")
+    _validate_optional_int(
+        cleaned,
+        "linear",
+        "max_refetch_per_poll",
+        minimum=1,
+        maximum=MAX_REFETCH_PER_POLL_CAP,
+    )
+
+
 def _validate_phone_reminders_config(cleaned: dict[str, Any]) -> None:
     _validate_optional_int(
         cleaned,
@@ -213,6 +241,7 @@ _SOURCE_CONFIG_VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
     "gmail": _validate_gmail_config,
     "googlecalendar": _validate_googlecalendar_config,
     "googletasks": _validate_googletasks_config,
+    "linear": _validate_linear_config,
     "phone_reminders": _validate_phone_reminders_config,
     "phone_calendar": _validate_phone_calendar_config,
 }

@@ -18,6 +18,7 @@ from waltz.sources import (
     GmailSource,
     GoogleCalendarSource,
     GoogleTasksSource,
+    LinearSource,
     SourceRegistry,
 )
 
@@ -32,6 +33,7 @@ class TestSourceRegistry(unittest.TestCase):
                 "gmail",
                 "googlecalendar",
                 "googletasks",
+                "linear",
                 "mcp",
                 "phone_calendar",
                 "phone_reminders",
@@ -50,14 +52,18 @@ class TestSourceRegistry(unittest.TestCase):
                 "googlecalendar",
                 {"type": "gmail", "name": "work-mail", "query": "is:unread", "max_results": 5},
                 {"type": "googletasks", "due_lookahead_days": 7, "tasklist_filter": ["Work"]},
+                {"type": "linear", "assignee_id": "me", "project_id": "proj-1"},
             ],
             connector=conn,
             clock=clock,
         )
-        self.assertEqual([s.name for s in sources], ["googlecalendar", "work-mail", "googletasks"])
+        self.assertEqual(
+            [s.name for s in sources], ["googlecalendar", "work-mail", "googletasks", "linear"]
+        )
         self.assertIsInstance(sources[0], GoogleCalendarSource)
         self.assertIsInstance(sources[1], GmailSource)
         self.assertIsInstance(sources[2], GoogleTasksSource)
+        self.assertIsInstance(sources[3], LinearSource)
 
     def test_raises_clear_errors_for_missing_connector_or_unknown_type(self) -> None:
         registry = SourceRegistry()
@@ -72,6 +78,10 @@ class TestSourceRegistry(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx_gt:
             registry.build("googletasks")
         self.assertIn("ConnectorPort", str(ctx_gt.exception))
+
+        with self.assertRaises(ValueError) as ctx_linear:
+            registry.build("linear")
+        self.assertIn("ConnectorPort", str(ctx_linear.exception))
 
         with self.assertRaises(ValueError) as ctx_unknown:
             registry.build("nonexistent")

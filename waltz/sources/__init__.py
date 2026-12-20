@@ -36,6 +36,12 @@ from waltz.sources.item_mapping import (
     discover_items,
     normalize_mapped_items,
 )
+from waltz.sources.linear import (
+    LINEAR_GET_CURRENT_USER_TOOL,
+    LINEAR_GET_ISSUE_TOOL,
+    LINEAR_LIST_ISSUES_TOOL,
+    LinearSource,
+)
 from waltz.sources.mcp_port import McpToolPort, validate_mcp_tool_policy
 from waltz.sources.phone import (
     PHONE_CALENDAR_TOOL,
@@ -69,6 +75,10 @@ __all__ = [
     "GmailSource",
     "GoogleCalendarSource",
     "GoogleTasksSource",
+    "LINEAR_GET_CURRENT_USER_TOOL",
+    "LINEAR_GET_ISSUE_TOOL",
+    "LINEAR_LIST_ISSUES_TOOL",
+    "LinearSource",
     "MAX_ID_LENGTH",
     "MAX_ITEMS_PER_POLL",
     "MAX_PARTICIPANTS",

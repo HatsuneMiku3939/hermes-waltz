@@ -15,6 +15,7 @@ from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
 from waltz.sources.googletasks import GoogleTasksSource
 from waltz.sources.item_mapping import FieldMapping
+from waltz.sources.linear import LinearSource
 from waltz.sources.mcp_port import McpToolPort
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.plugin_port import PluginToolPort
@@ -108,6 +109,29 @@ def _build_googletasks(
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
         name=str(config.get("name", "googletasks")),
+    )
+
+
+def _build_linear(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+) -> SourceAdapter:
+    if connector is None:
+        raise ValueError("Source 'linear' requires a ConnectorPort instance.")
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    return LinearSource(
+        connector=connector,
+        clock=clock,
+        assignee_id=str(config.get("assignee_id", "me")),
+        project_id=str(config.get("project_id", "")),
+        exclude_completed=bool(config.get("exclude_completed", True)),
+        max_results=int(config.get("max_results", 50)),
+        extra_params=extra_params,
+        track_vanished=bool(config.get("track_vanished", True)),
+        max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        name=str(config.get("name", "linear")),
     )
 
 
@@ -249,6 +273,7 @@ class SourceRegistry:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
             self.register("googletasks", _build_googletasks)
+            self.register("linear", _build_linear)
             self.register("connector", _build_connector)
             self.register("mcp", _build_mcp, needs_mcp_port=True)
             self.register("plugin", _build_plugin, needs_plugin_port=True)
