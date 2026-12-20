@@ -13,6 +13,7 @@ from waltz.sources.generic_mcp import GenericMcpSource
 from waltz.sources.generic_plugin import GenericPluginSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
+from waltz.sources.googletasks import GoogleTasksSource
 from waltz.sources.item_mapping import FieldMapping
 from waltz.sources.mcp_port import McpToolPort
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
@@ -79,6 +80,34 @@ def _build_gmail(
         track_vanished=track_vanished,
         max_refetch_per_poll=max_refetch_per_poll,
         name=str(config.get("name", "gmail")),
+    )
+
+
+def _build_googletasks(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+) -> SourceAdapter:
+    if connector is None:
+        raise ValueError("Source 'googletasks' requires a ConnectorPort instance.")
+    raw_due = config.get("due_lookahead_days")
+    due_lookahead_days = int(raw_due) if raw_due is not None else None
+    raw_filter = config.get("tasklist_filter")
+    tasklist_filter = list(raw_filter) if isinstance(raw_filter, list | tuple) else None
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    return GoogleTasksSource(
+        connector=connector,
+        clock=clock,
+        show_completed=bool(config.get("show_completed", False)),
+        show_assigned=bool(config.get("show_assigned", False)),
+        due_lookahead_days=due_lookahead_days,
+        tasklist_filter=tasklist_filter,
+        max_results=int(config.get("max_results", 50)),
+        extra_params=extra_params,
+        track_vanished=bool(config.get("track_vanished", True)),
+        max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        name=str(config.get("name", "googletasks")),
     )
 
 
@@ -219,6 +248,7 @@ class SourceRegistry:
         if register_builtins:
             self.register("googlecalendar", _build_googlecalendar)
             self.register("gmail", _build_gmail)
+            self.register("googletasks", _build_googletasks)
             self.register("connector", _build_connector)
             self.register("mcp", _build_mcp, needs_mcp_port=True)
             self.register("plugin", _build_plugin, needs_plugin_port=True)

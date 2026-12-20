@@ -21,6 +21,11 @@ from waltz.sources.googlecalendar import (
     GOOGLECALENDAR_EVENTS_LIST_TOOL,
     GoogleCalendarSource,
 )
+from waltz.sources.googletasks import (
+    GOOGLETASKS_GET_TASK_TOOL,
+    GOOGLETASKS_LIST_ALL_TASKS_TOOL,
+    GoogleTasksSource,
+)
 from waltz.sources.item_mapping import (
     MAX_ID_LENGTH,
     MAX_ITEMS_PER_POLL,
@@ -56,11 +61,14 @@ __all__ = [
     "FieldMapping",
     "GMAIL_FETCH_EMAILS_TOOL",
     "GOOGLECALENDAR_EVENTS_LIST_TOOL",
+    "GOOGLETASKS_GET_TASK_TOOL",
+    "GOOGLETASKS_LIST_ALL_TASKS_TOOL",
     "GenericConnectorSource",
     "GenericMcpSource",
     "GenericPluginSource",
     "GmailSource",
     "GoogleCalendarSource",
+    "GoogleTasksSource",
     "MAX_ID_LENGTH",
     "MAX_ITEMS_PER_POLL",
     "MAX_PARTICIPANTS",

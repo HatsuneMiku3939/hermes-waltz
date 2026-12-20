@@ -17,6 +17,9 @@ _MAX_RESULTS_MIN = 1
 _MAX_RESULTS_MAX = 100
 _LOOKAHEAD_HOURS_MIN = 1
 _LOOKAHEAD_HOURS_MAX = 720
+_DUE_LOOKAHEAD_DAYS_MIN = 1
+_DUE_LOOKAHEAD_DAYS_MAX = 365
+_TASKLIST_FILTER_MAX_ITEMS = 50
 _PHONE_WAIT_SECONDS_MIN = 0
 _PHONE_WAIT_SECONDS_MAX = 20
 _PHONE_REMINDER_STATUSES = frozenset({"incomplete", "completed", "all"})
@@ -108,6 +111,55 @@ def _validate_googlecalendar_config(cleaned: dict[str, Any]) -> None:
     )
 
 
+def _validate_googletasks_config(cleaned: dict[str, Any]) -> None:
+    _validate_optional_bool(cleaned, "googletasks", "show_completed")
+    _validate_optional_bool(cleaned, "googletasks", "show_assigned")
+    if "due_lookahead_days" in cleaned:
+        raw_days = cleaned["due_lookahead_days"]
+        if raw_days is not None:
+            cleaned["due_lookahead_days"] = _validate_int_bounds(
+                raw_days,
+                "source_configs.googletasks.due_lookahead_days",
+                minimum=_DUE_LOOKAHEAD_DAYS_MIN,
+                maximum=_DUE_LOOKAHEAD_DAYS_MAX,
+            )
+    if "tasklist_filter" in cleaned:
+        raw_filter = cleaned["tasklist_filter"]
+        if not isinstance(raw_filter, list):
+            raise ValueError("'source_configs.googletasks.tasklist_filter' must be a list.")
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for entry in raw_filter:
+            if not isinstance(entry, str) or not entry.strip():
+                raise ValueError(
+                    "Each entry in 'source_configs.googletasks.tasklist_filter' "
+                    "must be a non-empty string."
+                )
+            trimmed = entry.strip()
+            key = trimmed.lower()
+            if key not in seen:
+                seen.add(key)
+                normalized.append(trimmed)
+        if len(normalized) > _TASKLIST_FILTER_MAX_ITEMS:
+            raise ValueError(
+                "'source_configs.googletasks.tasklist_filter' cannot exceed "
+                f"{_TASKLIST_FILTER_MAX_ITEMS} entries."
+            )
+        cleaned["tasklist_filter"] = normalized
+    _validate_optional_int(
+        cleaned, "googletasks", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
+    )
+    _validate_optional_extra_params(cleaned, "googletasks")
+    _validate_optional_bool(cleaned, "googletasks", "track_vanished")
+    _validate_optional_int(
+        cleaned,
+        "googletasks",
+        "max_refetch_per_poll",
+        minimum=1,
+        maximum=MAX_REFETCH_PER_POLL_CAP,
+    )
+
+
 def _validate_phone_reminders_config(cleaned: dict[str, Any]) -> None:
     _validate_optional_int(
         cleaned,
@@ -160,6 +212,7 @@ def _validate_phone_calendar_config(cleaned: dict[str, Any]) -> None:
 _SOURCE_CONFIG_VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
     "gmail": _validate_gmail_config,
     "googlecalendar": _validate_googlecalendar_config,
+    "googletasks": _validate_googletasks_config,
     "phone_reminders": _validate_phone_reminders_config,
     "phone_calendar": _validate_phone_calendar_config,
 }
