@@ -15,6 +15,7 @@ This document records candidate upstream improvements for `NousResearch/hermes-a
 | 4 | Standard capability and install consent for `allow_gateway_injection` | Medium (installation UX) | Context & consent | #96 | `hermes config set plugins.entries.<id>.allow_gateway_injection true` |
 | 5 | Support `ctx.spawn_task` from synchronous `register(ctx)` or deferred scheduling | Medium | Loader / runtime DX | — | Daemon `threading.Thread` fallback in `waltz/hermes_adapter/scheduler_runner.py` |
 | 6 | Standalone plugin validation and relative-import docs | Low | Loader / runtime DX | — | `sys.path` bootstrap in `__init__.py`, `hermes gateway restart` on reload, explicit `ctx.register_skill(...)` |
+| 7 | Fail-closed `ctx.inject_message` validation for unknown/deleted `session_key`s and delivery feedback | Medium (reliability) | Context & consent | #99 | Chat-initiated `waltz_bind` only (no manual UI `session_key` input); per-route health tracks sync `False`/errors |
 
 ---
 
@@ -64,6 +65,13 @@ This document records candidate upstream improvements for `NousResearch/hermes-a
   - Manifest `skills:` auto-registration only runs for portable Agent Plugins (`_load_portable_plugin`); standalone Python plugins must call `ctx.register_skill(...)` explicitly, while a `skills:` entry in a standalone `plugin.yaml` is silently ignored.
 - **Proposed Improvement:** Warn in `hermes plugins validate` when a standalone `plugin.yaml` declares `skills:` without registering them, and document relative imports under `hermes_plugins.<slug>` as the recommended pattern for hot-reloadable directory plugins.
 
+## 7. Fail-Closed `ctx.inject_message` Validation for Unknown or Deleted `session_key`s
+
+- **Priority / Impact:** Medium (reliability)
+- **Tracking:** #99
+- **Observed Behavior & Workaround:** In `gateway/run_plugin_injection.py`, `_plugin_session_key_admissible` checks `self.session_store.lookup_by_session_key(session_key)` and returns `True` when `entry is None or entry.origin is None`. `_schedule_plugin_message_injection` then schedules `_dispatch_plugin_message_injection` asynchronously and returns `True` synchronously to the plugin, even though the async dispatcher later drops the message with `"Plugin message injection was not routed"`. Hard-deleting a session via `DELETE /api/sessions/{session_id}` (`gateway/platforms/api_server.py`) removes the entry from `session_store`, so subsequent `ctx.inject_message` calls return `True` while silently dropping wakes. Asynchronous platform egress failures (such as a deleted Discord thread or archived Slack channel after turn admission) also occur after `ctx.inject_message` has returned `True`. As a workaround, Waltz restricts re-binding to chat-initiated `waltz_bind` (preventing manual `session_key` typos in the Settings UI) and tracks synchronous `ctx.inject_message` refusals and exceptions per route.
+- **Proposed Improvement:** Return `False` synchronously (or a structured delivery error) from `ctx.inject_message` when `session_key` has no active `SessionStore` entry or no deliverable origin, and optionally expose an async delivery-failure callback or status hook for platform egress errors.
+
 ---
 
 ## Submission Checklist
@@ -73,6 +81,6 @@ Before filing any of these candidates upstream on `NousResearch/hermes-agent`:
 - **Verify current behavior & duplicates:** Check the latest `NousResearch/hermes-agent` `main` APIs and search existing upstream issues and PRs for duplicates.
 - **Suggested grouping:**
   - Group 1 (Background APIs): Candidates 1 and 2
-  - Group 2 (Context and consent): Candidates 3 and 4
+  - Group 2 (Context and consent): Candidates 3, 4, and 7
   - Group 3 (Loader / runtime DX): Candidates 5 and 6
 - **Sanitize public reports:** Omit local host paths, credentials, and any private tracker or internal document links.

@@ -5,5 +5,6 @@
 - [002 — Vanished Item Detection & Bounded Refetch](002-vanished-item-refetch.md): First-class per-source vanished-item detection (`in_latest_poll`), batch-first read-only refetch interface, burst cap fallback, and `404`/`429`/`5xx` error semantics.
 - [003 — Multi-Profile Isolation](003-multi-profile-isolation.md): Profile ownership across shared gateways, SQLite and dashboard discovery, scoped dispatch, scheduler workers and triage subprocesses.
 - [004 — Read-Only Tool Polling](004-readonly-tool-polling.md): Dynamic route-level opt-in, deterministic read-only policy enforcement, plain MCP and plugin tool polling, and shared phone source refactoring.
+- [005 — Unreachable Channel Warnings & Clean Route Re-binding](005-unreachable-channel-and-rebind.md): Per-route delivery health state, daily-brief retry loop guard, lossless `waltz_bind` re-binding, Hermes `inject_message` boundary, and Settings UI warning banners.
 
 Design documents in Git describe intended architecture and contracts; they do not by themselves represent completed implementation.
