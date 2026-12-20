@@ -24,7 +24,6 @@ from waltz.kernel.models import (
     OUTBOX_DEFAULT_TTL_SEC,
     OUTBOX_INITIAL_BACKOFF_SEC,
     OUTBOX_MAX_ATTEMPTS,
-    OUTBOX_MAX_BACKOFF_SEC,
     InboxItem,
     RefetchResult,
     RouteConfig,
@@ -35,6 +34,7 @@ from waltz.kernel.models import (
     format_duration_minutes,
     normalize_remind_before_map,
 )
+from waltz.kernel.outbox_drain import _MAX_PAYLOAD_PREVIEW_CHARS, _OutboxDrainMixin
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
     _build_outbox_payload_data,
@@ -65,7 +65,6 @@ from waltz.kernel.triage import (
 logger = logging.getLogger(__name__)
 
 _MAX_TRACE_ITEMS = 50
-_MAX_PAYLOAD_PREVIEW_CHARS = 600
 
 
 class WaltzKernel(
@@ -73,6 +72,7 @@ class WaltzKernel(
     _TriageStageMixin,
     _BriefingStageMixin,
     _PayloadStageMixin,
+    _OutboxDrainMixin,
 ):
     """Deterministic workflow engine executing the five-stage route wake pipeline."""
 
@@ -347,287 +347,6 @@ class WaltzKernel(
             return self._drain_pending_outbox_locked(route, self._now_utc())
         finally:
             lock.release()
-
-    def _drain_pending_outbox_locked(
-        self,
-        route: RouteConfig,
-        now_dt: datetime,
-        *,
-        ignore_backoff: bool = False,
-    ) -> list[WakeResult]:
-        now_iso = format_utc_timestamp(now_dt)
-        triage_mode = str(
-            route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
-        )
-        results: list[WakeResult] = []
-
-        expired_records = self._store.expire_stale_outbox(route.route_id, now_dt, now_iso)
-        for expired in expired_records:
-            changed_items, due_timers, source_errors, triage_decision, _ = (
-                _unpack_outbox_payload_data(expired.payload_data)
-            )
-            expired_trace = {
-                "sources_polled": [],
-                "fetched_count": 0,
-                "items": [],
-                "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
-                "triage": {
-                    "ran": False,
-                    "mode": triage_mode,
-                    "skipped_reason": "outbox_retry",
-                    "notify": None,
-                    "urgency": None,
-                    "reason": None,
-                    "selected_item_ids": [],
-                },
-                "delivery": {
-                    "attempted": False,
-                    "delivered": False,
-                    "digest_hash": expired.digest_hash,
-                    "payload_preview": None,
-                    "injected_auto_actions": [],
-                    "outbox_id": expired.id,
-                    "outbox_status": "expired",
-                    "attempts": expired.attempts,
-                },
-            }
-            self._store.record_run(
-                route.route_id,
-                trigger="outbox_retry",
-                started_at=now_iso,
-                finished_at=now_iso,
-                changed_events=len(changed_items),
-                due_timers=len(due_timers),
-                decision="OUTBOX_EXPIRED",
-                source_errors=source_errors,
-                trace=expired_trace,
-            )
-            results.append(
-                WakeResult(
-                    route_id=route.route_id,
-                    trigger="outbox_retry",
-                    decision="OUTBOX_EXPIRED",
-                    changed_events=len(changed_items),
-                    due_timers=len(due_timers),
-                    delivered=False,
-                    digest_hash=expired.digest_hash,
-                    source_errors=tuple(source_errors),
-                    triage_decision=triage_decision,
-                )
-            )
-
-        due_records = self._store.get_due_pending_outbox(
-            route.route_id,
-            now_dt,
-            ignore_backoff=ignore_backoff,
-        )
-        for record in due_records:
-            data = record.payload_data
-            orig_trigger = str(data.get("trigger") or "poll")
-            orig_started_iso = str(data.get("started_iso") or record.created_at or now_iso)
-            raw_brief_date = data.get("daily_brief_date")
-            daily_brief_date = raw_brief_date if isinstance(raw_brief_date, str) else None
-            raw_is_brief = data.get("is_brief")
-            orig_is_brief = (
-                raw_is_brief if isinstance(raw_is_brief, bool) else (orig_trigger == "daily_brief")
-            )
-            raw_brief_context = data.get("brief_context")
-            orig_brief_context = raw_brief_context if isinstance(raw_brief_context, dict) else None
-            changed_items, due_timers, source_errors, triage_decision, triggered_reminders = (
-                _unpack_outbox_payload_data(data)
-            )
-            injected_auto_actions: list[dict[str, str]] = []
-            selection_counts: dict[str, int] = {}
-            payload, _summary = self._synthesize_payload(
-                PayloadSynthesisInput(
-                    route=route,
-                    trigger=orig_trigger,
-                    started_iso=orig_started_iso,
-                    changed_items=changed_items,
-                    due_timers=due_timers,
-                    source_errors=source_errors,
-                    triage_decision=triage_decision,
-                    digest_hash=record.digest_hash,
-                    is_brief=orig_is_brief,
-                    brief_context=orig_brief_context,
-                    is_retry=True,
-                ),
-                injected_auto_actions_out=injected_auto_actions,
-                selection_counts_out=selection_counts,
-            )
-            trigger_text = self._build_compact_wake_trigger(
-                route_id=route.route_id,
-                trigger=orig_trigger,
-                outbox_id=record.id,
-                urgency=triage_decision.urgency if triage_decision is not None else None,
-                is_retry=True,
-            )
-            attempt_started_iso = format_utc_timestamp(self._now_utc())
-            delivered, last_error = self._deliver_with_error(route.session_key, trigger_text)
-            attempt_finished_dt = self._now_utc()
-            attempt_finished_iso = format_utc_timestamp(attempt_finished_dt)
-            timer_ids = [timer.id for timer in due_timers]
-
-            if delivered:
-                self._store.mark_outbox_sent(
-                    route.route_id,
-                    record.id,
-                    items=changed_items,
-                    timer_ids=timer_ids,
-                    now_iso=attempt_finished_iso,
-                    daily_brief_date=daily_brief_date,
-                )
-                self._mark_triggered_reminders(route.route_id, triggered_reminders)
-                sent_trace = {
-                    "sources_polled": [],
-                    "fetched_count": 0,
-                    "items": [],
-                    "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
-                    "triage": {
-                        "ran": False,
-                        "mode": triage_mode,
-                        "skipped_reason": "outbox_retry",
-                        "notify": None,
-                        "urgency": None,
-                        "reason": None,
-                        "selected_item_ids": [],
-                    },
-                    "delivery": {
-                        "attempted": True,
-                        "delivered": True,
-                        "digest_hash": record.digest_hash,
-                        "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
-                        "injected_auto_actions": injected_auto_actions,
-                        "selected_event_count": selection_counts.get(
-                            "selected_event_count", len(changed_items)
-                        ),
-                        "unselected_event_count": selection_counts.get("unselected_event_count", 0),
-                        "outbox_id": record.id,
-                        "outbox_status": "sent",
-                        "attempts": record.attempts + 1,
-                        **(
-                            {
-                                "brief_context_counts": _summarize_brief_context_counts(
-                                    orig_brief_context
-                                )
-                            }
-                            if orig_brief_context is not None
-                            else {}
-                        ),
-                    },
-                }
-                self._store.record_run(
-                    route.route_id,
-                    trigger="outbox_retry",
-                    started_at=attempt_started_iso,
-                    finished_at=attempt_finished_iso,
-                    changed_events=len(changed_items),
-                    due_timers=len(due_timers),
-                    decision="DELIVERED",
-                    source_errors=source_errors,
-                    trace=sent_trace,
-                )
-                results.append(
-                    WakeResult(
-                        route_id=route.route_id,
-                        trigger="outbox_retry",
-                        decision="DELIVERED",
-                        changed_events=len(changed_items),
-                        due_timers=len(due_timers),
-                        delivered=True,
-                        digest_hash=record.digest_hash,
-                        source_errors=tuple(source_errors),
-                        triage_decision=triage_decision,
-                    )
-                )
-                continue
-
-            next_attempts = record.attempts + 1
-            backoff_sec = min(
-                OUTBOX_INITIAL_BACKOFF_SEC * (2**record.attempts),
-                OUTBOX_MAX_BACKOFF_SEC,
-            )
-            next_retry_dt = attempt_finished_dt + timedelta(seconds=backoff_sec)
-            expires_dt = (
-                parse_utc_timestamp(record.expires_at)
-                if isinstance(record.expires_at, str) and record.expires_at.strip()
-                else None
-            )
-            exhausted = next_attempts >= OUTBOX_MAX_ATTEMPTS or (
-                expires_dt is not None and next_retry_dt >= expires_dt
-            )
-            final_status = self._store.mark_outbox_retry(
-                route.route_id,
-                record.id,
-                next_retry_at=format_utc_timestamp(next_retry_dt),
-                last_error=last_error,
-                now_iso=attempt_finished_iso,
-                exhausted=exhausted,
-                timer_ids=timer_ids,
-            )
-            decision = "OUTBOX_EXPIRED" if final_status == "expired" else "DELIVERY_FAILED"
-            retry_trace = {
-                "sources_polled": [],
-                "fetched_count": 0,
-                "items": [],
-                "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
-                "triage": {
-                    "ran": False,
-                    "mode": triage_mode,
-                    "skipped_reason": "outbox_retry",
-                    "notify": None,
-                    "urgency": None,
-                    "reason": None,
-                    "selected_item_ids": [],
-                },
-                "delivery": {
-                    "attempted": True,
-                    "delivered": False,
-                    "digest_hash": record.digest_hash,
-                    "payload_preview": payload[:_MAX_PAYLOAD_PREVIEW_CHARS],
-                    "injected_auto_actions": injected_auto_actions,
-                    "outbox_id": record.id,
-                    "outbox_status": final_status,
-                    "attempts": next_attempts,
-                    "last_error": last_error,
-                    "next_retry_at": None if exhausted else format_utc_timestamp(next_retry_dt),
-                    **(
-                        {
-                            "brief_context_counts": _summarize_brief_context_counts(
-                                orig_brief_context
-                            )
-                        }
-                        if orig_brief_context is not None
-                        else {}
-                    ),
-                },
-            }
-            self._store.record_run(
-                route.route_id,
-                trigger="outbox_retry",
-                started_at=attempt_started_iso,
-                finished_at=attempt_finished_iso,
-                changed_events=len(changed_items),
-                due_timers=len(due_timers),
-                decision=decision,
-                source_errors=source_errors,
-                trace=retry_trace,
-            )
-            results.append(
-                WakeResult(
-                    route_id=route.route_id,
-                    trigger="outbox_retry",
-                    decision=decision,
-                    changed_events=len(changed_items),
-                    due_timers=len(due_timers),
-                    delivered=False,
-                    digest_hash=record.digest_hash,
-                    source_errors=tuple(source_errors),
-                    triage_decision=triage_decision,
-                )
-            )
-
-        return results
 
     def _run_wake(
         self,
