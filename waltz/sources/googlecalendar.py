@@ -12,11 +12,13 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.sources.connector_helpers import (
+    poll_paginated_connector,
+    refetch_connector_items,
+    unwrap_single_item_envelope,
+)
 from waltz.sources.connector_port import (
     ConnectorPort,
-    enforce_readonly_allowlist,
-    extract_connector_error,
-    is_not_found_connector_error,
     normalize_connector_tool_name,
 )
 
@@ -76,28 +78,7 @@ def _dedupe_participants(organizer: str, attendees: list[str]) -> list[str]:
 
 def _extract_single_event(response: Any) -> dict[str, Any] | None:
     """Extract a single event dict from hosted connector single-item response envelopes."""
-    if not isinstance(response, dict):
-        return None
-    candidates: list[Any] = []
-    inner = response.get("response")
-    if isinstance(inner, dict):
-        inner_data = inner.get("data")
-        if isinstance(inner_data, dict):
-            if isinstance(inner_data.get("event"), dict):
-                candidates.append(inner_data["event"])
-            candidates.append(inner_data)
-    top_data = response.get("data")
-    if isinstance(top_data, dict):
-        if isinstance(top_data.get("event"), dict):
-            candidates.append(top_data["event"])
-        candidates.append(top_data)
-    if isinstance(response.get("event"), dict):
-        candidates.append(response["event"])
-    candidates.append(response)
-    for candidate in candidates:
-        if isinstance(candidate, dict) and str(candidate.get("id") or "").strip():
-            return candidate
-    return None
+    return unwrap_single_item_envelope(response, envelope_key="event", id_keys=("id",))
 
 
 class GoogleCalendarSource:
@@ -187,13 +168,8 @@ class GoogleCalendarSource:
     def poll(self) -> tuple[list[InboxItem], str | None]:
         """Poll upcoming calendar events across bounded pages into stable-hash InboxItems."""
         self.last_poll_truncated = False
-        denied = enforce_readonly_allowlist(GOOGLECALENDAR_EVENTS_LIST_TOOL)
-        if denied is not None:
-            return [], extract_connector_error(denied)
-
         now_utc = self._clock.now_utc().astimezone(UTC)
         end_utc = now_utc + timedelta(hours=self._lookahead_hours)
-        effective_cap = max(self._max_results, self._max_total_items)
         base_arguments: dict[str, Any] = {
             "calendarId": self._calendar_id,
             "timeMin": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -207,151 +183,36 @@ class GoogleCalendarSource:
         if self._extra_params:
             base_arguments.update(self._extra_params)
 
-        inbox_items: list[InboxItem] = []
-        seen_ids: set[str] = set()
-        seen_tokens: set[str] = set()
-        page_token = ""
-
-        for page_index in range(self._max_pages):
-            arguments = dict(base_arguments)
-            if page_token:
-                arguments["pageToken"] = page_token
-            call_id = (
-                f"{self.name}-events-list-{int(now_utc.timestamp())}"
-                if page_index == 0
-                else f"{self.name}-events-list-{int(now_utc.timestamp())}-p{page_index + 1}"
-            )
-
-            try:
-                response = self._connector.call_readonly(
-                    GOOGLECALENDAR_EVENTS_LIST_TOOL,
-                    arguments,
-                    call_id,
-                )
-            except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {exc}"
-                if page_index > 0:
-                    self.last_poll_truncated = True
-                    return inbox_items, err_msg
-                return [], err_msg
-
-            error = extract_connector_error(response)
-            if error is not None:
-                if page_index > 0:
-                    self.last_poll_truncated = True
-                    return inbox_items, error
-                return [], error
-
-            data = response.get("response", {}).get("data", {})
-            raw_items = data.get("items", []) if isinstance(data, dict) else []
-            if not isinstance(raw_items, list):
-                err_msg = "INVALID_RESPONSE: items is not a list"
-                if page_index > 0:
-                    self.last_poll_truncated = True
-                    return inbox_items, err_msg
-                return [], err_msg
-
-            for raw in raw_items:
-                if not isinstance(raw, dict):
-                    continue
-                event_id = str(raw.get("id") or "").strip()
-                if not event_id or event_id in seen_ids:
-                    continue
-                if len(inbox_items) >= effective_cap:
-                    self.last_poll_truncated = True
-                    break
-
-                seen_ids.add(event_id)
-                item = self._normalize_raw_event(raw)
-                if item is not None:
-                    inbox_items.append(item)
-
-            if self.last_poll_truncated:
-                break
-
-            raw_next_token = (
-                (data.get("nextPageToken") or data.get("next_page_token"))
-                if isinstance(data, dict)
-                else None
-            )
-            next_token = raw_next_token.strip() if isinstance(raw_next_token, str) else ""
-            if not next_token or next_token in seen_tokens:
-                break
-            if len(inbox_items) >= effective_cap or page_index + 1 >= self._max_pages:
-                self.last_poll_truncated = True
-                break
-
-            seen_tokens.add(next_token)
-            page_token = next_token
-
-        return inbox_items, None
+        items, err, truncated = poll_paginated_connector(
+            connector=self._connector,
+            tool=GOOGLECALENDAR_EVENTS_LIST_TOOL,
+            base_arguments=base_arguments,
+            call_id_prefix=f"{self.name}-events-list",
+            page_token_param="pageToken",
+            items_key="items",
+            extract_raw_id=lambda raw: str(raw.get("id") or "").strip(),
+            normalize_raw=self._normalize_raw_event,
+            max_pages=self._max_pages,
+            effective_cap=max(self._max_results, self._max_total_items),
+            now_ts=int(now_utc.timestamp()),
+        )
+        self.last_poll_truncated = truncated
+        return items, err
 
     def refetch_items(self, item_ids: list[str]) -> RefetchResult:
         """Refetch vanished Google Calendar event IDs under the read-only allowlist."""
-        cleaned_ids: list[str] = []
-        seen: set[str] = set()
-        for raw_id in item_ids:
-            if not isinstance(raw_id, str):
-                continue
-            item_id = raw_id.strip()
-            if item_id and item_id not in seen:
-                seen.add(item_id)
-                cleaned_ids.append(item_id)
-        if not cleaned_ids:
-            return RefetchResult()
-
-        denied = enforce_readonly_allowlist(GOOGLECALENDAR_EVENTS_GET_TOOL)
-        if denied is not None:
-            return RefetchResult(
-                failed_ids=list(cleaned_ids),
-                error=extract_connector_error(denied),
-            )
-
         now_ts = int(self._clock.now_utc().astimezone(UTC).timestamp())
-        items: list[InboxItem] = []
-        deleted_ids: list[str] = []
-        failed_ids: list[str] = []
-        last_error: str | None = None
-
-        for idx, item_id in enumerate(cleaned_ids):
-            call_id = f"{self.name}-events-get-{now_ts}-{idx}"
-            try:
-                response = self._connector.call_readonly(
-                    GOOGLECALENDAR_EVENTS_GET_TOOL,
-                    {
-                        "calendar_id": self._calendar_id,
-                        "event_id": item_id,
-                    },
-                    call_id,
-                )
-            except Exception as exc:
-                if is_not_found_connector_error(exc):
-                    deleted_ids.append(item_id)
-                else:
-                    failed_ids.append(item_id)
-                    last_error = f"{type(exc).__name__}: {exc}"
-                continue
-
-            error = extract_connector_error(response)
-            if error is not None:
-                if is_not_found_connector_error(response):
-                    deleted_ids.append(item_id)
-                else:
-                    failed_ids.append(item_id)
-                    last_error = error
-                continue
-
-            raw_event = _extract_single_event(response)
-            item = self._normalize_raw_event(raw_event) if raw_event is not None else None
-            if item is None:
-                failed_ids.append(item_id)
-                last_error = "INVALID_RESPONSE: missing event payload"
-                continue
-            items.append(item)
-
-        return RefetchResult(
-            items=items,
-            deleted_ids=deleted_ids,
-            failed_ids=failed_ids,
-            error=last_error,
+        return refetch_connector_items(
+            connector=self._connector,
+            tool=GOOGLECALENDAR_EVENTS_GET_TOOL,
+            item_ids=item_ids,
+            call_id_prefix=f"{self.name}-events-get",
+            build_arguments=lambda item_id: {
+                "calendar_id": self._calendar_id,
+                "event_id": item_id,
+            },
+            extract_single=_extract_single_event,
+            normalize_raw=self._normalize_raw_event,
+            missing_payload_error="INVALID_RESPONSE: missing event payload",
+            now_ts=now_ts,
         )
