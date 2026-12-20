@@ -10,6 +10,7 @@ from waltz.sources import (
     GenericConnectorSource,
     SourceRegistry,
 )
+from waltz.sources.item_mapping import FieldMapping
 
 
 class TestGenericConnectorSource(unittest.TestCase):
@@ -46,20 +47,37 @@ class TestGenericConnectorSource(unittest.TestCase):
         conn2 = StubConnector({"response": {"data": {"issues": [issue_v1_volatile]}}})
         conn3 = StubConnector({"response": {"data": {"issues": [issue_v2]}}})
 
-        kwargs = {
-            "tool": "connectors__github__LIST_ISSUES",
-            "name": "github-issues",
-            "params": {"owner": "acme", "repo": "app"},
-            "items_path": "data.issues",
-            "id_field": "id",
-            "title_field": "title",
-            "timestamp_field": "updated_at",
-            "snippet_field": "body",
-            "clock": clock,
-        }
-        items1, err1 = GenericConnectorSource(conn1, **kwargs).poll()
-        items2, err2 = GenericConnectorSource(conn2, **kwargs).poll()
-        items3, err3 = GenericConnectorSource(conn3, **kwargs).poll()
+        mapping = FieldMapping(
+            items_path="data.issues",
+            id_field="id",
+            title_field="title",
+            timestamp_field="updated_at",
+            snippet_field="body",
+        )
+        items1, err1 = GenericConnectorSource(
+            conn1,
+            tool="connectors__github__LIST_ISSUES",
+            name="github-issues",
+            params={"owner": "acme", "repo": "app"},
+            field_mapping=mapping,
+            clock=clock,
+        ).poll()
+        items2, err2 = GenericConnectorSource(
+            conn2,
+            tool="connectors__github__LIST_ISSUES",
+            name="github-issues",
+            params={"owner": "acme", "repo": "app"},
+            field_mapping=mapping,
+            clock=clock,
+        ).poll()
+        items3, err3 = GenericConnectorSource(
+            conn3,
+            tool="connectors__github__LIST_ISSUES",
+            name="github-issues",
+            params={"owner": "acme", "repo": "app"},
+            field_mapping=mapping,
+            clock=clock,
+        ).poll()
 
         self.assertIsNone(err1)
         self.assertIsNone(err2)

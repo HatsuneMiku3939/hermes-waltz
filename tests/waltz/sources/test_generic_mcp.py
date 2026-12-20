@@ -13,6 +13,7 @@ from waltz.sources.item_mapping import (
     MAX_ITEMS_PER_POLL,
     MAX_SNIPPET_LENGTH,
     MAX_TITLE_LENGTH,
+    FieldMapping,
 )
 from waltz.sources.registry import SourceRegistry
 from waltz.sources.validation import (
@@ -72,10 +73,12 @@ class TestGenericMcpSource(unittest.TestCase):
             tool="list_notifications",
             name="github_notifications",
             params={"perPage": 20},
-            id_field="id",
-            title_field="subject.title",
-            timestamp_field="updated_at",
-            snippet_field="repository.full_name",
+            field_mapping=FieldMapping(
+                id_field="id",
+                title_field="subject.title",
+                timestamp_field="updated_at",
+                snippet_field="repository.full_name",
+            ),
             clock=FakeClock(),
         )
         items, err = source.poll()
@@ -103,7 +106,7 @@ class TestGenericMcpSource(unittest.TestCase):
             server="github",
             tool="list_notifications",
             name="gh",
-            timestamp_field="updated_at",
+            field_mapping=FieldMapping(timestamp_field="updated_at"),
             clock=FakeClock(),
         )
         items1, _ = source.poll()
@@ -133,7 +136,7 @@ class TestGenericMcpSource(unittest.TestCase):
             server="github",
             tool="list_notifications",
             name="gh",
-            snippet_field="snippet",
+            field_mapping=FieldMapping(snippet_field="snippet"),
             clock=FakeClock(),
         )
         items, err = source.poll()
