@@ -12,6 +12,8 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 
 ### Built-In Sources (First-Class Options)
 
+*(See [004 — Built-In Inbox Connectors](004-built-in-connectors.md) for the full catalog of hosted built-in connectors, including defaults, read-only tool allowlists, and the planned `googletasks`, `linear`, and `notion` expansion.)*
+
 - **`googlecalendar`**: Queries upcoming events with `single_events: true` (`singleEvents: true`) and `order_by: "startTime"` (`orderBy: "startTime"`) by default, `calendar_id: "primary"`, `lookahead_hours: 24`, `max_results: 10`, and arbitrary `extra_params` JSON overrides.
 - **`gmail`**: Queries `in:inbox is:unread` by default (`max_results: 10`) with arbitrary `extra_params` JSON overrides. Snippets are capped (`MAX_SNIPPET_LENGTH = 200`) to control token cost and prompt-injection surface; full bodies are fetched lazily by Hermes using `item_id` only when needed.
 - **`phone_reminders` / `phone_calendar`**: Read-only Apple Reminders and Apple Calendar sources backed by `hermes-mobile-app-connector` (`mobile_reminders_list`, `mobile_calendar_events`) using a first-class built-in allowlist on the shared read-only tool layer.
