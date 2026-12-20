@@ -87,6 +87,38 @@ class TestValidationContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_route_update(base, {"timezone": "Not/A_Zone"}, available_types=("gmail",))
 
+    def test_apply_route_update_requires_notion_database_ids_when_enabled(self) -> None:
+        base = RouteConfig(
+            route_id="personal",
+            session_key="agent:main:dm:1",
+            sources=("gmail",),
+            poll_interval_sec=600,
+            daily_brief_time="08:00",
+            timezone="UTC",
+        )
+        with self.assertRaisesRegex(ValueError, "database_ids"):
+            apply_route_update(
+                base,
+                {"sources": ["gmail", "notion"]},
+                available_types=("gmail", "notion"),
+            )
+
+        updated = apply_route_update(
+            base,
+            {
+                "sources": ["gmail", "notion"],
+                "source_configs": {
+                    "notion": {"database_ids": ["260beeb057b480dfacc9c3620f730dee"]}
+                },
+            },
+            available_types=("gmail", "notion"),
+        )
+        self.assertEqual(updated.sources, ("gmail", "notion"))
+        self.assertEqual(
+            updated.settings["source_configs"]["notion"]["database_ids"],
+            ["260beeb0-57b4-80df-acc9-c3620f730dee"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

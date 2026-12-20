@@ -43,6 +43,12 @@ from waltz.sources.linear import (
     LinearSource,
 )
 from waltz.sources.mcp_port import McpToolPort, validate_mcp_tool_policy
+from waltz.sources.notion import (
+    NOTION_FETCH_ROW_TOOL,
+    NOTION_QUERY_DATABASE_TOOL,
+    NotionSource,
+    normalize_notion_database_id,
+)
 from waltz.sources.phone import (
     PHONE_CALENDAR_TOOL,
     PHONE_LOOKAHEAD_HOURS_MAX,
@@ -85,6 +91,9 @@ __all__ = [
     "MAX_SNIPPET_LENGTH",
     "MAX_TITLE_LENGTH",
     "McpToolPort",
+    "NOTION_FETCH_ROW_TOOL",
+    "NOTION_QUERY_DATABASE_TOOL",
+    "NotionSource",
     "PHONE_CALENDAR_TOOL",
     "PHONE_LOOKAHEAD_HOURS_MAX",
     "PHONE_REMINDERS_TOOL",
@@ -106,6 +115,7 @@ __all__ = [
     "is_readonly_connector_tool",
     "normalize_connector_tool_name",
     "normalize_mapped_items",
+    "normalize_notion_database_id",
     "tokenize_tool_name",
     "validate_mcp_tool_policy",
     "validate_plugin_tool_policy",
