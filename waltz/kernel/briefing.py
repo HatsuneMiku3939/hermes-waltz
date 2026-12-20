@@ -270,9 +270,283 @@ def _summarize_brief_context_counts(brief_context: dict[str, Any]) -> dict[str, 
     }
 
 
+def _collect_polled_upcoming_candidates(
+    deduped_polled: dict[tuple[str, str], InboxItem],
+    *,
+    route_tz: ZoneInfo | timezone,
+    started_utc: datetime,
+    window_start: datetime,
+    window_end: datetime,
+) -> tuple[list[tuple[datetime, str, str, dict[str, Any]]], set[tuple[str, str]]]:
+    """Filter active polled items falling into the Daily Brief upcoming window."""
+    candidates: list[tuple[datetime, str, str, dict[str, Any]]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for (src, item_id), item in deduped_polled.items():
+        if _is_inactive_item_metadata(item.metadata):
+            continue
+        sched_dt = _extract_brief_upcoming_sort_time(
+            item,
+            route_tz=route_tz,
+            started_utc=started_utc,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if sched_dt is None:
+            continue
+        seen_keys.add((src, item_id))
+        candidates.append((sched_dt, src, item_id, _compact_brief_upcoming_item(item, stale=False)))
+    return candidates, seen_keys
+
+
+def _collect_brief_inbox_items(
+    deduped_polled: dict[tuple[str, str], InboxItem],
+    upcoming_seen_keys: set[tuple[str, str]],
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Build bounded active non-calendar inbox items not already listed in upcoming_events."""
+    candidates: list[dict[str, Any]] = []
+    for (src, item_id), item in deduped_polled.items():
+        if _is_inactive_item_metadata(item.metadata):
+            continue
+        if (src, item_id) in upcoming_seen_keys:
+            continue
+        if item.kind == "calendar_event":
+            continue
+        candidates.append(_compact_brief_inbox_item(item))
+
+    total = len(candidates)
+    return candidates[:_DAILY_BRIEF_MAX_INBOX], total, total > _DAILY_BRIEF_MAX_INBOX
+
+
+def _build_brief_source_health(
+    ordered_sources: list[str],
+    *,
+    source_states: dict[str, dict[str, Any]],
+    outcomes_by_source: dict[str, _SourcePollOutcome],
+    errors_by_source: dict[str, str],
+    failed_sources: set[str],
+    polled_sources_with_items: set[str],
+) -> list[dict[str, Any]]:
+    """Assemble sanitized per-source health entries for the Daily Brief snapshot."""
+    source_health: list[dict[str, Any]] = []
+    for src in ordered_sources[:_DAILY_BRIEF_MAX_SOURCES]:
+        state = source_states.get(src, {})
+        src_outcome = outcomes_by_source.get(src)
+        err_text = errors_by_source.get(src, "")
+        is_error = src in failed_sources or bool(err_text)
+        if is_error:
+            status = "error"
+        elif src_outcome is not None:
+            status = "ok"
+        else:
+            status = "not_polled"
+        raw_entry: dict[str, Any] = {
+            "source": src,
+            "status": status,
+            "last_ok_at": state.get("last_ok_at"),
+        }
+        if src_outcome is not None and src_outcome.truncated:
+            raw_entry["truncated"] = True
+        if is_error and src in polled_sources_with_items:
+            raw_entry["partial"] = True
+        if src_outcome is not None and src_outcome.lookahead_hours is not None:
+            raw_entry["lookahead_hours"] = src_outcome.lookahead_hours
+        if is_error:
+            raw_entry["error"] = err_text or _sanitize_single_line(
+                state.get("last_error"), max_chars=_MAX_BRIEF_ERROR_CHARS
+            )
+        source_health.append(_sanitize_brief_source_health_entry(raw_entry))
+    return source_health
+
+
+def _build_brief_coverage_notes(
+    source_health: list[dict[str, Any]],
+    *,
+    section_caps: tuple[tuple[str, int, int, bool], ...],
+) -> list[dict[str, Any]]:
+    """Build bounded coverage notes describing section caps and degraded/narrow sources."""
+    notes: list[dict[str, Any]] = []
+    for section, shown, total, is_truncated in section_caps:
+        if is_truncated:
+            notes.append(
+                {
+                    "code": "section_capped",
+                    "section": section,
+                    "shown": shown,
+                    "total": total,
+                }
+            )
+    for health_entry in source_health:
+        src_name = health_entry["source"]
+        if health_entry.get("truncated"):
+            notes.append(
+                {
+                    "code": "source_truncated",
+                    "source": src_name,
+                    "detail": "poll truncated (collection incomplete)",
+                }
+            )
+        lh = health_entry.get("lookahead_hours")
+        if (
+            isinstance(lh, (int, float))
+            and not isinstance(lh, bool)
+            and lh < _DAILY_BRIEF_UPCOMING_HOURS
+        ):
+            notes.append(
+                {
+                    "code": "narrow_lookahead",
+                    "source": src_name,
+                    "lookahead_hours": lh,
+                    "brief_window_hours": _DAILY_BRIEF_UPCOMING_HOURS,
+                }
+            )
+        if health_entry["status"] == "error":
+            detail = (
+                "poll errored after partial results; fresh items kept, "
+                "coverage degraded, and any cached-only items marked stale/last-known"
+                if health_entry.get("partial")
+                else "poll failed; any cached items from this source are marked stale/last-known"
+            )
+            notes.append(
+                {
+                    "code": "source_error",
+                    "source": src_name,
+                    "detail": detail,
+                }
+            )
+        elif health_entry["status"] == "not_polled":
+            notes.append(
+                {
+                    "code": "source_not_polled",
+                    "source": src_name,
+                    "detail": "configured source was not polled in this wake",
+                }
+            )
+    return notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
+
+
+def _resolve_brief_source_inputs(
+    route: RouteConfig,
+    source_errors: list[SourceError],
+    poll_outcomes: list[_SourcePollOutcome] | None,
+    registered_adapters: list[SourceAdapter],
+) -> tuple[list[str], dict[str, _SourcePollOutcome], dict[str, str], set[str]]:
+    """Resolve ordered source names, poll outcomes, sanitized errors, and failed sources."""
+    outcomes_by_source: dict[str, _SourcePollOutcome] = {
+        outcome.source: outcome for outcome in (poll_outcomes or [])
+    }
+    errors_by_source: dict[str, str] = {}
+    for err in source_errors:
+        errors_by_source[err.source] = _sanitize_single_line(
+            err.error, max_chars=_MAX_BRIEF_ERROR_CHARS
+        )
+    for src_name, outcome in outcomes_by_source.items():
+        if not outcome.ok and src_name not in errors_by_source:
+            errors_by_source[src_name] = _sanitize_single_line(
+                outcome.error, max_chars=_MAX_BRIEF_ERROR_CHARS
+            )
+
+    raw_source_order = (
+        [outcome.source for outcome in poll_outcomes]
+        if poll_outcomes is not None
+        else [getattr(adapter, "name", type(adapter).__name__) for adapter in registered_adapters]
+    )
+    ordered_sources: list[str] = []
+    seen_sources: set[str] = set()
+    for src in [*raw_source_order, *route.sources, *errors_by_source]:
+        if isinstance(src, str) and src and src not in seen_sources:
+            seen_sources.add(src)
+            ordered_sources.append(src)
+
+    failed_sources = {
+        src
+        for src in ordered_sources
+        if src in errors_by_source or (src in outcomes_by_source and not outcomes_by_source[src].ok)
+    }
+    return ordered_sources, outcomes_by_source, errors_by_source, failed_sources
+
+
 class _BriefingStageMixin:
     _store: WaltzStore
     _sources_by_route: dict[str, list[SourceAdapter]]
+
+    def _collect_cached_fallback_upcoming(
+        self,
+        route_id: str,
+        *,
+        failed_sources: set[str],
+        source_states: dict[str, dict[str, Any]],
+        deduped_polled: dict[tuple[str, str], InboxItem],
+        upcoming_seen_keys: set[tuple[str, str]],
+        started_utc: datetime,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> list[tuple[datetime, str, str, dict[str, Any]]]:
+        """Collect stale cached upcoming items for sources whose poll failed."""
+        if not failed_sources:
+            return []
+        cached_ref = self._store.build_reference_context(
+            route_id,
+            changed_items=[],
+            now_utc=started_utc,
+            lookahead_hours=_DAILY_BRIEF_UPCOMING_HOURS,
+            max_upcoming=_DAILY_BRIEF_MAX_UPCOMING,
+            max_related=0,
+            max_timers=0,
+            sources=failed_sources,
+        )
+        fallback: list[tuple[datetime, str, str, dict[str, Any]]] = []
+        for cached_entry in cached_ref.get("upcoming_items", []):
+            if not isinstance(cached_entry, dict):
+                continue
+            src = str(cached_entry.get("source") or "")
+            item_id = str(cached_entry.get("item_id") or "")
+            if (
+                src not in failed_sources
+                or not item_id
+                or (src, item_id) in upcoming_seen_keys
+                or (src, item_id) in deduped_polled
+            ):
+                continue
+            if _is_inactive_item_metadata(cached_entry):
+                continue
+            sched_dt = _parse_aware_utc_iso(cached_entry.get("start"))
+            if sched_dt is None:
+                sched_dt = _parse_aware_utc_iso(cached_entry.get("due_at"))
+            if sched_dt is None or not (window_start <= sched_dt <= window_end):
+                continue
+            src_last_ok = (source_states.get(src) or {}).get("last_ok_at")
+            stale_entry = _sanitize_brief_upcoming_entry(
+                cached_entry,
+                stale=True,
+                last_ok_at=src_last_ok if isinstance(src_last_ok, str) else None,
+            )
+            upcoming_seen_keys.add((src, item_id))
+            fallback.append((sched_dt, src, item_id, stale_entry))
+        return fallback
+
+    def _collect_brief_pending_timers(
+        self,
+        route_id: str,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
+        """Load and sanitize bounded pending timers for the Daily Brief snapshot."""
+        all_pending_timers = self._store.list_timers(route_id, status="pending")
+        total = len(all_pending_timers)
+        timers = [
+            _sanitize_brief_timer_entry(
+                {
+                    "id": timer.id,
+                    "title": timer.title,
+                    "due_at": timer.due_at,
+                    **(
+                        {"linked_item": linked}
+                        if (linked := _extract_linked_item_summary(timer)) is not None
+                        else {}
+                    ),
+                }
+            )
+            for timer in all_pending_timers[:_DAILY_BRIEF_MAX_TIMERS]
+        ]
+        return timers, total, total > _DAILY_BRIEF_MAX_TIMERS
 
     def _build_daily_brief_context(
         self,
@@ -293,249 +567,74 @@ class _BriefingStageMixin:
         window_start = started_utc - timedelta(minutes=_DAILY_BRIEF_PAST_GRACE_MINUTES)
         window_end = started_utc + timedelta(hours=_DAILY_BRIEF_UPCOMING_HOURS)
 
-        outcomes_by_source: dict[str, _SourcePollOutcome] = {
-            outcome.source: outcome for outcome in (poll_outcomes or [])
-        }
-        errors_by_source: dict[str, str] = {}
-        for err in source_errors:
-            errors_by_source[err.source] = _sanitize_single_line(
-                err.error, max_chars=_MAX_BRIEF_ERROR_CHARS
+        ordered_sources, outcomes_by_source, errors_by_source, failed_sources = (
+            _resolve_brief_source_inputs(
+                route,
+                source_errors,
+                poll_outcomes,
+                self._sources_by_route.get(route.route_id, []),
             )
-        for src_name, outcome in outcomes_by_source.items():
-            if not outcome.ok and src_name not in errors_by_source:
-                errors_by_source[src_name] = _sanitize_single_line(
-                    outcome.error, max_chars=_MAX_BRIEF_ERROR_CHARS
-                )
-
-        ordered_sources: list[str] = []
-        seen_sources: set[str] = set()
-        raw_source_order = (
-            [outcome.source for outcome in poll_outcomes]
-            if poll_outcomes is not None
-            else [
-                getattr(adapter, "name", type(adapter).__name__)
-                for adapter in self._sources_by_route.get(route.route_id, [])
-            ]
         )
-        for src in [*raw_source_order, *route.sources, *errors_by_source]:
-            if isinstance(src, str) and src and src not in seen_sources:
-                seen_sources.add(src)
-                ordered_sources.append(src)
-
-        failed_sources: set[str] = {
-            src
-            for src in ordered_sources
-            if src in errors_by_source
-            or (src in outcomes_by_source and not outcomes_by_source[src].ok)
-        }
-
         source_states = self._store.get_source_states(route.route_id)
-
-        deduped_polled: dict[tuple[str, str], InboxItem] = {}
-        for item in polled_items:
-            deduped_polled[(item.source, item.item_id)] = item
+        deduped_polled = {(item.source, item.item_id): item for item in polled_items}
         polled_sources_with_items = {src for (src, _item_id) in deduped_polled}
 
-        upcoming_candidates: list[tuple[datetime, str, str, dict[str, Any]]] = []
-        upcoming_seen_keys: set[tuple[str, str]] = set()
-        for (src, item_id), item in deduped_polled.items():
-            if _is_inactive_item_metadata(item.metadata):
-                continue
-            sched_dt = _extract_brief_upcoming_sort_time(
-                item,
-                route_tz=route_tz,
+        upcoming_candidates, upcoming_seen_keys = _collect_polled_upcoming_candidates(
+            deduped_polled,
+            route_tz=route_tz,
+            started_utc=started_utc,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        upcoming_candidates.extend(
+            self._collect_cached_fallback_upcoming(
+                route.route_id,
+                failed_sources=failed_sources,
+                source_states=source_states,
+                deduped_polled=deduped_polled,
+                upcoming_seen_keys=upcoming_seen_keys,
                 started_utc=started_utc,
                 window_start=window_start,
                 window_end=window_end,
             )
-            if sched_dt is None:
-                continue
-            upcoming_seen_keys.add((src, item_id))
-            upcoming_candidates.append(
-                (sched_dt, src, item_id, _compact_brief_upcoming_item(item, stale=False))
-            )
-
-        if failed_sources:
-            cached_ref = self._store.build_reference_context(
-                route.route_id,
-                changed_items=[],
-                now_utc=started_utc,
-                lookahead_hours=_DAILY_BRIEF_UPCOMING_HOURS,
-                max_upcoming=_DAILY_BRIEF_MAX_UPCOMING,
-                max_related=0,
-                max_timers=0,
-                sources=failed_sources,
-            )
-            for cached_entry in cached_ref.get("upcoming_items", []):
-                if not isinstance(cached_entry, dict):
-                    continue
-                src = str(cached_entry.get("source") or "")
-                item_id = str(cached_entry.get("item_id") or "")
-                if (
-                    src not in failed_sources
-                    or not item_id
-                    or (src, item_id) in upcoming_seen_keys
-                    or (src, item_id) in deduped_polled
-                ):
-                    continue
-                if _is_inactive_item_metadata(cached_entry):
-                    continue
-                sched_dt = _parse_aware_utc_iso(cached_entry.get("start"))
-                if sched_dt is None:
-                    sched_dt = _parse_aware_utc_iso(cached_entry.get("due_at"))
-                if sched_dt is None or not (window_start <= sched_dt <= window_end):
-                    continue
-                src_last_ok = (source_states.get(src) or {}).get("last_ok_at")
-                stale_entry = _sanitize_brief_upcoming_entry(
-                    cached_entry,
-                    stale=True,
-                    last_ok_at=src_last_ok if isinstance(src_last_ok, str) else None,
-                )
-                upcoming_seen_keys.add((src, item_id))
-                upcoming_candidates.append((sched_dt, src, item_id, stale_entry))
-
+        )
         upcoming_candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
         upcoming_total = len(upcoming_candidates)
         upcoming_truncated = upcoming_total > _DAILY_BRIEF_MAX_UPCOMING
         upcoming_events = [entry[3] for entry in upcoming_candidates[:_DAILY_BRIEF_MAX_UPCOMING]]
 
-        inbox_candidates: list[dict[str, Any]] = []
-        for (src, item_id), item in deduped_polled.items():
-            if _is_inactive_item_metadata(item.metadata):
-                continue
-            if (src, item_id) in upcoming_seen_keys:
-                continue
-            if item.kind == "calendar_event":
-                continue
-            inbox_candidates.append(_compact_brief_inbox_item(item))
-
-        active_inbox_total = len(inbox_candidates)
-        active_inbox_truncated = active_inbox_total > _DAILY_BRIEF_MAX_INBOX
-        active_inbox_items = inbox_candidates[:_DAILY_BRIEF_MAX_INBOX]
-
-        all_pending_timers = self._store.list_timers(route.route_id, status="pending")
-        pending_timers_total = len(all_pending_timers)
-        pending_timers_truncated = pending_timers_total > _DAILY_BRIEF_MAX_TIMERS
-        pending_timers = [
-            _sanitize_brief_timer_entry(
-                {
-                    "id": timer.id,
-                    "title": timer.title,
-                    "due_at": timer.due_at,
-                    **(
-                        {"linked_item": linked}
-                        if (linked := _extract_linked_item_summary(timer)) is not None
-                        else {}
-                    ),
-                }
-            )
-            for timer in all_pending_timers[:_DAILY_BRIEF_MAX_TIMERS]
-        ]
-
-        source_health: list[dict[str, Any]] = []
-        for src in ordered_sources[:_DAILY_BRIEF_MAX_SOURCES]:
-            state = source_states.get(src, {})
-            src_outcome = outcomes_by_source.get(src)
-            err_text = errors_by_source.get(src, "")
-            is_error = src in failed_sources or bool(err_text)
-            if is_error:
-                status = "error"
-            elif src_outcome is not None:
-                status = "ok"
-            else:
-                status = "not_polled"
-            raw_entry: dict[str, Any] = {
-                "source": src,
-                "status": status,
-                "last_ok_at": state.get("last_ok_at"),
-            }
-            if src_outcome is not None and src_outcome.truncated:
-                raw_entry["truncated"] = True
-            if is_error and src in polled_sources_with_items:
-                raw_entry["partial"] = True
-            if src_outcome is not None and src_outcome.lookahead_hours is not None:
-                raw_entry["lookahead_hours"] = src_outcome.lookahead_hours
-            if is_error:
-                raw_entry["error"] = err_text or _sanitize_single_line(
-                    state.get("last_error"), max_chars=_MAX_BRIEF_ERROR_CHARS
-                )
-            source_health.append(_sanitize_brief_source_health_entry(raw_entry))
-
-        coverage_notes: list[dict[str, Any]] = []
-        if upcoming_truncated:
-            coverage_notes.append(
-                {
-                    "code": "section_capped",
-                    "section": "upcoming_events",
-                    "shown": _DAILY_BRIEF_MAX_UPCOMING,
-                    "total": upcoming_total,
-                }
-            )
-        if active_inbox_truncated:
-            coverage_notes.append(
-                {
-                    "code": "section_capped",
-                    "section": "active_inbox_items",
-                    "shown": _DAILY_BRIEF_MAX_INBOX,
-                    "total": active_inbox_total,
-                }
-            )
-        if pending_timers_truncated:
-            coverage_notes.append(
-                {
-                    "code": "section_capped",
-                    "section": "pending_timers",
-                    "shown": _DAILY_BRIEF_MAX_TIMERS,
-                    "total": pending_timers_total,
-                }
-            )
-        for health_entry in source_health:
-            src_name = health_entry["source"]
-            if health_entry.get("truncated"):
-                coverage_notes.append(
-                    {
-                        "code": "source_truncated",
-                        "source": src_name,
-                        "detail": "poll truncated (collection incomplete)",
-                    }
-                )
-            lh = health_entry.get("lookahead_hours")
-            if (
-                isinstance(lh, (int, float))
-                and not isinstance(lh, bool)
-                and lh < _DAILY_BRIEF_UPCOMING_HOURS
-            ):
-                coverage_notes.append(
-                    {
-                        "code": "narrow_lookahead",
-                        "source": src_name,
-                        "lookahead_hours": lh,
-                        "brief_window_hours": _DAILY_BRIEF_UPCOMING_HOURS,
-                    }
-                )
-            if health_entry["status"] == "error":
-                detail = (
-                    "poll errored after partial results; fresh items kept, "
-                    "coverage degraded, and any cached-only items marked stale/last-known"
-                    if health_entry.get("partial")
-                    else "poll failed; any cached items from this source are marked stale/last-known"
-                )
-                coverage_notes.append(
-                    {
-                        "code": "source_error",
-                        "source": src_name,
-                        "detail": detail,
-                    }
-                )
-            elif health_entry["status"] == "not_polled":
-                coverage_notes.append(
-                    {
-                        "code": "source_not_polled",
-                        "source": src_name,
-                        "detail": "configured source was not polled in this wake",
-                    }
-                )
-        coverage_notes = coverage_notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
+        active_inbox_items, active_inbox_total, active_inbox_truncated = _collect_brief_inbox_items(
+            deduped_polled, upcoming_seen_keys
+        )
+        pending_timers, pending_timers_total, pending_timers_truncated = (
+            self._collect_brief_pending_timers(route.route_id)
+        )
+        source_health = _build_brief_source_health(
+            ordered_sources,
+            source_states=source_states,
+            outcomes_by_source=outcomes_by_source,
+            errors_by_source=errors_by_source,
+            failed_sources=failed_sources,
+            polled_sources_with_items=polled_sources_with_items,
+        )
+        coverage_notes = _build_brief_coverage_notes(
+            source_health,
+            section_caps=(
+                ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, upcoming_total, upcoming_truncated),
+                (
+                    "active_inbox_items",
+                    _DAILY_BRIEF_MAX_INBOX,
+                    active_inbox_total,
+                    active_inbox_truncated,
+                ),
+                (
+                    "pending_timers",
+                    _DAILY_BRIEF_MAX_TIMERS,
+                    pending_timers_total,
+                    pending_timers_truncated,
+                ),
+            ),
+        )
 
         return {
             "snapshot_at": started_iso,
