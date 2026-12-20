@@ -2474,6 +2474,2135 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
   }
 }
 
+// --- components/route-card/RuleListSection.mjs ---
+
+function RuleListSection({
+  title,
+  summary,
+  open,
+  onToggle,
+  nested = false,
+  description,
+  emptyText,
+  addLabel,
+  itemLabel,
+  keyPrefix,
+  sourceKeyPrefix,
+  maxCount,
+  maxTitleLength,
+  maxInstructionLength,
+  titlePlaceholder,
+  instructionPlaceholder,
+  routeId,
+  rules,
+  allSourceOptions,
+  customSources,
+  onAdd,
+  onUpdate,
+  onToggleSource,
+  onRemove,
+}) {
+  return jsxs(CollapsibleSection, {
+    nested,
+    title,
+    summary,
+    open,
+    onToggle,
+    children: [
+      jsx('span', {
+        className: 'hw-hint',
+        children: description,
+      }),
+      rules.length === 0
+        ? jsx('p', {
+            className: 'hw-hint',
+            children: emptyText,
+          })
+        : jsx('div', {
+            className: 'hw-connector-list',
+            children: rules.map((item, idx) =>
+              jsxs(
+                'div',
+                {
+                  className: 'hw-connector-card',
+                  children: [
+                    jsxs('div', {
+                      className: 'hw-connector-card-head',
+                      children: [
+                        jsxs('label', {
+                          className: 'hw-checkbox-row',
+                          children: [
+                            jsx(Checkbox, {
+                              checked: Boolean(item.enabled),
+                              onCheckedChange: (val) => onUpdate(idx, { enabled: Boolean(val) }),
+                              'aria-label': `Enable ${itemLabel} ${
+                                item.title || idx + 1
+                              } for ${routeId}`,
+                            }),
+                            jsx('span', { children: 'Enabled' }),
+                          ],
+                        }),
+                        jsx(Button, {
+                          type: 'button',
+                          size: 'sm',
+                          variant: 'outline',
+                          onClick: () => onRemove(idx),
+                          children: 'Remove',
+                        }),
+                      ],
+                    }),
+                    jsxs('label', {
+                      className: 'hw-field',
+                      children: [
+                        jsx('span', { className: 'hw-label', children: 'Title' }),
+                        jsx(Input, {
+                          type: 'text',
+                          maxLength: maxTitleLength,
+                          placeholder: titlePlaceholder,
+                          value: item.title,
+                          onChange: (e) => onUpdate(idx, { title: e.target.value }),
+                          'aria-label': `${itemLabel} ${idx + 1} title for ${routeId}`,
+                        }),
+                      ],
+                    }),
+                    (() => {
+                      const selectedSources = Array.isArray(item.sources) ? item.sources : []
+                      const sourceFilterOptions = normalizeSourceList([
+                        ...allSourceOptions,
+                        ...customSources.map((entry) => entry.name),
+                        ...selectedSources,
+                      ])
+                      return jsxs('div', {
+                        className: 'hw-field',
+                        children: [
+                          jsxs('div', {
+                            className: 'hw-field-label-row',
+                            children: [
+                              jsx('span', { className: 'hw-label', children: 'Sources' }),
+                              selectedSources.length === 0
+                                ? jsx('span', {
+                                    className: 'hw-hint',
+                                    children: 'All sources',
+                                  })
+                                : null,
+                            ],
+                          }),
+                          jsx('div', {
+                            className: 'hw-source-list',
+                            children: sourceFilterOptions.map((sourceName) => {
+                              const checked = selectedSources.includes(sourceName)
+                              return jsxs(
+                                'label',
+                                {
+                                  className: 'hw-source-chip hw-source-chip-sm',
+                                  children: [
+                                    jsx(Checkbox, {
+                                      checked,
+                                      onCheckedChange: (val) =>
+                                        onToggleSource(idx, sourceName, Boolean(val)),
+                                      'aria-label': `Filter ${itemLabel} ${
+                                        item.title || idx + 1
+                                      } to source ${sourceName} for ${routeId}`,
+                                    }),
+                                    jsx('span', { children: sourceName }),
+                                  ],
+                                },
+                                `${sourceKeyPrefix}-${item.id || idx}-src-${sourceName}`
+                              )
+                            }),
+                          }),
+                        ],
+                      })
+                    })(),
+                    jsxs('label', {
+                      className: 'hw-field',
+                      children: [
+                        jsx('span', { className: 'hw-label', children: 'Instruction' }),
+                        jsx(Textarea, {
+                          rows: 3,
+                          maxLength: maxInstructionLength,
+                          placeholder: instructionPlaceholder,
+                          value: item.instruction,
+                          onChange: (e) => onUpdate(idx, { instruction: e.target.value }),
+                          'aria-label': `${itemLabel} ${idx + 1} instruction for ${routeId}`,
+                        }),
+                        jsx('span', {
+                          className: 'hw-char-count',
+                          children: `${item.instruction.length} / ${maxInstructionLength}`,
+                        }),
+                      ],
+                    }),
+                  ],
+                },
+                item.id || `${keyPrefix}-${idx}`
+              )
+            ),
+          }),
+      jsxs('div', {
+        className: 'hw-status-bar',
+        children: [
+          jsx(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            disabled: rules.length >= maxCount,
+            onClick: onAdd,
+            children: addLabel,
+          }),
+          jsx('span', {
+            className: 'hw-hint',
+            children: `${rules.length} / ${maxCount} rules`,
+          }),
+        ],
+      }),
+    ],
+  })
+}
+
+// --- components/route-card/ScheduleDeliverySection.mjs ---
+
+function ScheduleDeliverySection({
+  routeId,
+  draft,
+  updateDraft,
+  sectionsOpen,
+  toggleSection,
+  scheduleSummary,
+  dailyBriefSummary,
+  triageSummary,
+  triageRulesSummary,
+  autoActionsSummary,
+  defaultProvider,
+  defaultModel,
+  registeredProviders,
+  hasSavedFallbackProvider,
+  availableModels,
+  hasSavedFallbackModel,
+  triageModelHint,
+  allSourceOptions,
+  addTriageRule,
+  updateTriageRule,
+  toggleTriageRuleSource,
+  removeTriageRule,
+  addAutoAction,
+  updateAutoAction,
+  toggleAutoActionSource,
+  removeAutoAction,
+}) {
+  return [
+    /* 1. Schedule & Quiet Hours */
+    jsxs(
+      CollapsibleSection,
+      {
+        title: 'Schedule & Quiet Hours',
+        summary: scheduleSummary,
+        open: sectionsOpen.schedule,
+        onToggle: () => toggleSection('schedule'),
+        children: [
+          jsxs('div', {
+            className: 'hw-field-grid-2',
+            children: [
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'Poll Interval (seconds)',
+                  }),
+                  jsx(Input, {
+                    type: 'number',
+                    min: 0,
+                    step: 1,
+                    value: draft.pollInterval,
+                    onChange: (e) => updateDraft({ pollInterval: e.target.value }),
+                    'aria-label': `Poll interval for ${routeId}`,
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'Timezone (IANA)' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'Asia/Tokyo',
+                    value: draft.timezone,
+                    onChange: (e) => updateDraft({ timezone: e.target.value }),
+                    'aria-label': `Timezone for ${routeId}`,
+                  }),
+                ],
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-subsection-divider',
+            children: [
+              jsxs('div', {
+                className: 'hw-switch-row',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-switch-copy',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'Quiet Hours' }),
+                      jsx('span', {
+                        className: 'hw-hint',
+                        children:
+                          'Suppress ordinary poll alerts during local quiet hours (daily briefs and follow-ups still fire).',
+                      }),
+                    ],
+                  }),
+                  jsx(Switch, {
+                    checked: draft.quietEnabled,
+                    onCheckedChange: (val) => updateDraft({ quietEnabled: Boolean(val) }),
+                    'aria-label': `Enable quiet hours for ${routeId}`,
+                  }),
+                ],
+              }),
+              draft.quietEnabled
+                ? jsxs('div', {
+                    className: 'hw-field-grid-2',
+                    children: [
+                      jsxs('label', {
+                        className: 'hw-field',
+                        children: [
+                          jsx('span', { className: 'hw-label', children: 'Start (HH:MM)' }),
+                          jsx(Input, {
+                            type: 'text',
+                            placeholder: '23:00',
+                            value: draft.quietStart,
+                            onChange: (e) => updateDraft({ quietStart: e.target.value }),
+                          }),
+                        ],
+                      }),
+                      jsxs('label', {
+                        className: 'hw-field',
+                        children: [
+                          jsx('span', { className: 'hw-label', children: 'End (HH:MM)' }),
+                          jsx(Input, {
+                            type: 'text',
+                            placeholder: '07:00',
+                            value: draft.quietEnd,
+                            onChange: (e) => updateDraft({ quietEnd: e.target.value }),
+                          }),
+                        ],
+                      }),
+                    ],
+                  })
+                : null,
+            ],
+          }),
+        ],
+      },
+      'schedule'
+    ),
+
+    /* 2. Daily Brief */
+    jsxs(
+      CollapsibleSection,
+      {
+        title: 'Daily Brief',
+        summary: dailyBriefSummary,
+        open: sectionsOpen.dailyBrief,
+        onToggle: () => toggleSection('dailyBrief'),
+        children: [
+          jsxs('div', {
+            className: 'hw-switch-row',
+            children: [
+              jsxs('div', {
+                className: 'hw-switch-copy',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'Enable Daily Brief' }),
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children:
+                      'Deliver a scheduled once-per-day briefing in the route timezone.',
+                  }),
+                ],
+              }),
+              jsx(Switch, {
+                checked: draft.dailyBriefEnabled,
+                onCheckedChange: (val) => updateDraft({ dailyBriefEnabled: Boolean(val) }),
+                'aria-label': `Enable daily brief for ${routeId}`,
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Daily Brief Time (HH:MM)',
+              }),
+              jsx(Input, {
+                type: 'text',
+                placeholder: '08:00',
+                disabled: !draft.dailyBriefEnabled,
+                value: draft.dailyBriefTime,
+                onChange: (e) => updateDraft({ dailyBriefTime: e.target.value }),
+                'aria-label': `Daily brief time for ${routeId}`,
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Brief Instructions',
+              }),
+              jsx(Textarea, {
+                rows: 3,
+                maxLength: MAX_INSTRUCTIONS,
+                placeholder: DEFAULT_BRIEF_INSTRUCTIONS,
+                value: draft.briefInstructions,
+                onChange: (e) => updateDraft({ briefInstructions: e.target.value }),
+                'aria-label': `Brief instructions for ${routeId}`,
+              }),
+              jsx('span', {
+                className: 'hw-char-count',
+                children: `${draft.briefInstructions.length} / ${MAX_INSTRUCTIONS}`,
+              }),
+            ],
+          }),
+        ],
+      },
+      'dailyBrief'
+    ),
+
+    /* 3. Triage */
+    jsxs(
+      CollapsibleSection,
+      {
+        title: 'Triage',
+        summary: triageSummary,
+        open: sectionsOpen.triage,
+        onToggle: () => toggleSection('triage'),
+        children: [
+          jsxs('div', {
+            className: 'hw-switch-row',
+            children: [
+              jsxs('div', {
+                className: 'hw-switch-copy',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'Enable Triage' }),
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children:
+                      'Run LLM triage on ordinary Inbox changes before interrupting you.',
+                  }),
+                ],
+              }),
+              jsx(Switch, {
+                checked: draft.triageEnabled,
+                onCheckedChange: (val) => updateDraft({ triageEnabled: Boolean(val) }),
+                'aria-label': `Enable LLM triage for ${routeId}`,
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Triage Mode',
+              }),
+              jsxs('select', {
+                className: 'hw-select',
+                value: draft.triageMode,
+                disabled: !draft.triageEnabled,
+                onChange: (e) =>
+                  updateDraft({
+                    triageMode: e.target.value === 'full' ? 'full' : 'light',
+                  }),
+                'aria-label': `Triage mode for ${routeId}`,
+                children: [
+                  jsx('option', {
+                    value: 'light',
+                    children: 'Light (ctx.llm + Hermes memory)',
+                  }),
+                  jsx('option', {
+                    value: 'full',
+                    children: 'Full (hermes chat -q harness)',
+                  }),
+                ],
+              }),
+              jsx('span', {
+                className: 'hw-hint',
+                children:
+                  'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Triage Timeout (sec)',
+              }),
+              jsx(Input, {
+                type: 'number',
+                min: MIN_TRIAGE_TIMEOUT_SEC,
+                max: MAX_TRIAGE_TIMEOUT_SEC,
+                step: 1,
+                placeholder: String(DEFAULT_TRIAGE_TIMEOUT_SEC),
+                value: draft.triageTimeoutSec,
+                disabled: !draft.triageEnabled,
+                onChange: (e) => updateDraft({ triageTimeoutSec: e.target.value }),
+                'aria-label': `Triage timeout seconds for ${routeId}`,
+              }),
+              jsx('span', {
+                className: 'hw-hint',
+                children: `Maximum time allowed for triage execution (${MIN_TRIAGE_TIMEOUT_SEC}-${MAX_TRIAGE_TIMEOUT_SEC}s, default ${DEFAULT_TRIAGE_TIMEOUT_SEC}s).`,
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-field-grid-2',
+            children: [
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'Triage Provider',
+                  }),
+                  jsxs('select', {
+                    className: 'hw-select',
+                    value: draft.triageProvider,
+                    disabled: !draft.triageEnabled,
+                    onChange: (e) => {
+                      const nextProvider = e.target.value
+                      const nextPatch = { triageProvider: nextProvider }
+                      if (draft.triageModel) {
+                        const targetSlug = nextProvider || defaultProvider
+                        const targetProvider =
+                          registeredProviders.find((provider) => provider.slug === targetSlug) ||
+                          (!nextProvider
+                            ? registeredProviders.find((provider) => provider.isCurrent)
+                            : null)
+                        if (
+                          targetProvider &&
+                          targetProvider.models.length > 0 &&
+                          !targetProvider.models.includes(draft.triageModel)
+                        ) {
+                          nextPatch.triageModel = ''
+                        }
+                      }
+                      updateDraft(nextPatch)
+                    },
+                    'aria-label': `Triage provider for ${routeId}`,
+                    children: [
+                      jsx(
+                        'option',
+                        {
+                          value: '',
+                          children: defaultProvider
+                            ? `Default (Hermes: ${defaultProvider})`
+                            : 'Default (inherit Hermes)',
+                        },
+                        '__default__'
+                      ),
+                      ...registeredProviders.map((provider) =>
+                        jsx(
+                          'option',
+                          {
+                            value: provider.slug,
+                            children:
+                              provider.name && provider.name !== provider.slug
+                                ? `${provider.name} (${provider.slug})`
+                                : provider.slug,
+                          },
+                          provider.slug
+                        )
+                      ),
+                      hasSavedFallbackProvider
+                        ? jsx(
+                            'option',
+                            {
+                              value: draft.triageProvider,
+                              children: `Saved: ${draft.triageProvider}`,
+                            },
+                            '__saved__'
+                          )
+                        : null,
+                    ],
+                  }),
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children:
+                      'Optional provider override for light and full triage (leave on Default to inherit Hermes).',
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'Triage Model',
+                  }),
+                  jsxs('select', {
+                    className: 'hw-select',
+                    value: draft.triageModel,
+                    disabled: !draft.triageEnabled,
+                    onChange: (e) => updateDraft({ triageModel: e.target.value }),
+                    'aria-label': `Triage model for ${routeId}`,
+                    children: [
+                      jsx(
+                        'option',
+                        {
+                          value: '',
+                          children:
+                            defaultModel && !draft.triageProvider
+                              ? `Default (Hermes: ${defaultModel})`
+                              : 'Default (inherit Hermes)',
+                        },
+                        '__default__'
+                      ),
+                      ...availableModels.map((modelId) =>
+                        jsx(
+                          'option',
+                          {
+                            value: modelId,
+                            children: modelId,
+                          },
+                          modelId
+                        )
+                      ),
+                      hasSavedFallbackModel
+                        ? jsx(
+                            'option',
+                            {
+                              value: draft.triageModel,
+                              children: `Saved: ${draft.triageModel}`,
+                            },
+                            '__saved__'
+                          )
+                        : null,
+                    ],
+                  }),
+                  jsx('span', {
+                    className: 'hw-hint',
+                    children: triageModelHint,
+                  }),
+                ],
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Workspace Directory',
+              }),
+              jsx(Input, {
+                type: 'text',
+                maxLength: MAX_WORKSPACE_DIR,
+                placeholder: '/path/to/workspace',
+                value: draft.workspaceDir,
+                onChange: (e) => updateDraft({ workspaceDir: e.target.value }),
+                'aria-label': `Workspace directory for ${routeId}`,
+              }),
+              jsx('span', {
+                className: 'hw-hint',
+                children:
+                  'Directory passed to full-mode triage (hermes chat --in) so Hermes loads the bound session AGENTS.md and project context.',
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Triage Instructions',
+              }),
+              jsx(Textarea, {
+                rows: 3,
+                maxLength: MAX_INSTRUCTIONS,
+                placeholder: DEFAULT_TRIAGE_INSTRUCTIONS,
+                value: draft.triageInstructions,
+                onChange: (e) => updateDraft({ triageInstructions: e.target.value }),
+                'aria-label': `Triage instructions for ${routeId}`,
+              }),
+              jsx('span', {
+                className: 'hw-char-count',
+                children: `${draft.triageInstructions.length} / ${MAX_INSTRUCTIONS}`,
+              }),
+            ],
+          }),
+          jsx(RuleListSection, {
+            nested: true,
+            title: 'Triage Rules',
+            summary: triageRulesSummary,
+            open: sectionsOpen.triageRules,
+            onToggle: () => toggleSection('triageRules'),
+            description:
+              'Source-scoped triage rules appended to triage context alongside common Triage Instructions when enabled and matching the changed items’ sources (leave Sources empty for all sources). Click Save Settings to persist changes.',
+            emptyText: 'No Triage Rules configured for this route.',
+            addLabel: '+ Add Triage Rule',
+            itemLabel: 'Triage Rule',
+            keyPrefix: 'triage-rule',
+            sourceKeyPrefix: 'tr',
+            maxCount: MAX_TRIAGE_RULES,
+            maxTitleLength: MAX_TRIAGE_RULE_TITLE,
+            maxInstructionLength: MAX_TRIAGE_RULE_INSTRUCTION,
+            titlePlaceholder: 'Prioritize VIP sender emails',
+            instructionPlaceholder:
+              'Describe when items from the selected sources should interrupt or stay silent.',
+            routeId,
+            rules: draft.triageRules,
+            allSourceOptions,
+            customSources: draft.customSources,
+            onAdd: addTriageRule,
+            onUpdate: updateTriageRule,
+            onToggleSource: toggleTriageRuleSource,
+            onRemove: removeTriageRule,
+          }),
+        ],
+      },
+      'triage'
+    ),
+
+    /* 4. Auto-Actions */
+    jsx(
+      RuleListSection,
+      {
+        title: 'Auto-Actions',
+        summary: autoActionsSummary,
+        open: sectionsOpen.autoActions,
+        onToggle: () => toggleSection('autoActions'),
+        description:
+          'Enabled rules are injected when Waltz wakes the bound channel after triage so Hermes can execute matching actions without asking first (still respecting channel approvals and untrusted-excerpt safety). Click Save Settings to persist changes.',
+        emptyText: 'No Auto-Actions configured for this route.',
+        addLabel: '+ Add Auto-Action',
+        itemLabel: 'Auto-Action',
+        keyPrefix: 'auto-action',
+        sourceKeyPrefix: 'aa',
+        maxCount: MAX_AUTO_ACTIONS,
+        maxTitleLength: MAX_AUTO_ACTION_TITLE,
+        maxInstructionLength: MAX_AUTO_ACTION_INSTRUCTION,
+        titlePlaceholder: 'Auto-RSVP team standups',
+        instructionPlaceholder:
+          'When a matching event or email arrives, execute this action directly and report a concise summary.',
+        routeId,
+        rules: draft.autoActions,
+        allSourceOptions,
+        customSources: draft.customSources,
+        onAdd: addAutoAction,
+        onUpdate: updateAutoAction,
+        onToggleSource: toggleAutoActionSource,
+        onRemove: removeAutoAction,
+      },
+      'autoActions'
+    ),
+  ]
+}
+
+// --- components/route-card/CustomConnectorsSection.mjs ---
+
+function CustomConnectorsSection({
+  summary,
+  open,
+  onToggle,
+  customSources,
+  updateCustomSource,
+  removeCustomSource,
+  newConnector,
+  setNewConnector,
+  connectorFeedback,
+  setConnectorFeedback,
+  handleAddConnectorSource,
+}) {
+  return jsxs(CollapsibleSection, {
+    title: 'Custom Connectors',
+    summary,
+    open,
+    onToggle,
+    nested: true,
+    children: [
+      jsx('span', {
+        className: 'hw-hint',
+        children:
+          'Poll additional read-only Hermes connector tools (LIST, GET, FETCH, SEARCH, QUERY, READ). Write/mutation tools are rejected. Click Save Settings to persist changes.',
+      }),
+      customSources.length === 0
+        ? jsx('p', {
+            className: 'hw-hint',
+            children: 'No custom connectors configured for this route.',
+          })
+        : jsx('div', {
+            className: 'hw-connector-list',
+            children: customSources.map((src, idx) => {
+              const paramsCheck = parseJsonObject(
+                src.paramsText,
+                `Custom connector "${src.name || idx + 1}" params`
+              )
+              return jsxs(
+                'div',
+                {
+                  className: 'hw-connector-card',
+                  children: [
+                    jsxs('div', {
+                      className: 'hw-connector-card-head',
+                      children: [
+                        jsx('h4', {
+                          className: 'hw-subpanel-title',
+                          children: src.name || `Custom Connector ${idx + 1}`,
+                        }),
+                        jsx(Button, {
+                          type: 'button',
+                          size: 'sm',
+                          variant: 'outline',
+                          onClick: () => removeCustomSource(idx),
+                          children: 'Remove',
+                        }),
+                      ],
+                    }),
+                    jsxs('div', {
+                      className: 'hw-field-grid-2',
+                      children: [
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', { className: 'hw-label', children: 'name' }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'github-issues',
+                              value: src.name,
+                              onChange: (e) => updateCustomSource(idx, { name: e.target.value }),
+                            }),
+                          ],
+                        }),
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', { className: 'hw-label', children: 'tool' }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'connectors__github__LIST_ISSUES',
+                              value: src.tool,
+                              onChange: (e) => updateCustomSource(idx, { tool: e.target.value }),
+                            }),
+                          ],
+                        }),
+                      ],
+                    }),
+                    jsxs('div', {
+                      className: 'hw-field-grid-3',
+                      children: [
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', {
+                              className: 'hw-label',
+                              children: 'items_path',
+                            }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'data.items',
+                              value: src.items_path,
+                              onChange: (e) =>
+                                updateCustomSource(idx, {
+                                  items_path: e.target.value,
+                                }),
+                            }),
+                          ],
+                        }),
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', {
+                              className: 'hw-label',
+                              children: 'id_field',
+                            }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'id',
+                              value: src.id_field,
+                              onChange: (e) =>
+                                updateCustomSource(idx, {
+                                  id_field: e.target.value,
+                                }),
+                            }),
+                          ],
+                        }),
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', {
+                              className: 'hw-label',
+                              children: 'title_field',
+                            }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'title',
+                              value: src.title_field,
+                              onChange: (e) =>
+                                updateCustomSource(idx, {
+                                  title_field: e.target.value,
+                                }),
+                            }),
+                          ],
+                        }),
+                      ],
+                    }),
+                    jsxs('div', {
+                      className: 'hw-field-grid-2',
+                      children: [
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', {
+                              className: 'hw-label',
+                              children: 'timestamp_field',
+                            }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'updated_at',
+                              value: src.timestamp_field,
+                              onChange: (e) =>
+                                updateCustomSource(idx, {
+                                  timestamp_field: e.target.value,
+                                }),
+                            }),
+                          ],
+                        }),
+                        jsxs('label', {
+                          className: 'hw-field',
+                          children: [
+                            jsx('span', {
+                              className: 'hw-label',
+                              children: 'snippet_field',
+                            }),
+                            jsx(Input, {
+                              type: 'text',
+                              placeholder: 'body',
+                              value: src.snippet_field,
+                              onChange: (e) =>
+                                updateCustomSource(idx, {
+                                  snippet_field: e.target.value,
+                                }),
+                            }),
+                          ],
+                        }),
+                      ],
+                    }),
+                    jsxs('label', {
+                      className: 'hw-field',
+                      children: [
+                        jsx('span', {
+                          className: 'hw-label',
+                          children: 'params (JSON)',
+                        }),
+                        jsx(Textarea, {
+                          rows: 2,
+                          className: 'hw-json-textarea',
+                          placeholder: '{}',
+                          value: src.paramsText,
+                          onChange: (e) => updateCustomSource(idx, { paramsText: e.target.value }),
+                        }),
+                        paramsCheck.ok
+                          ? null
+                          : jsx('span', {
+                              className: 'hw-status-err',
+                              role: 'alert',
+                              children: paramsCheck.error,
+                            }),
+                      ],
+                    }),
+                  ],
+                },
+                `connector-${idx}`
+              )
+            }),
+          }),
+      jsxs('div', {
+        className: 'hw-subpanel',
+        children: [
+          jsx('h4', {
+            className: 'hw-subpanel-title',
+            children: 'Add Custom Connector',
+          }),
+          jsxs('div', {
+            className: 'hw-field-grid-2',
+            children: [
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'name' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'github-issues',
+                    value: newConnector.name,
+                    onChange: (e) => {
+                      setConnectorFeedback(null)
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { name: e.target.value })
+                      )
+                    },
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'tool' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'connectors__github__LIST_ISSUES',
+                    value: newConnector.tool,
+                    onChange: (e) => {
+                      setConnectorFeedback(null)
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { tool: e.target.value })
+                      )
+                    },
+                  }),
+                ],
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-field-grid-3',
+            children: [
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'items_path' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'data.items',
+                    value: newConnector.items_path,
+                    onChange: (e) =>
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { items_path: e.target.value })
+                      ),
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'id_field' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'id',
+                    value: newConnector.id_field,
+                    onChange: (e) =>
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { id_field: e.target.value })
+                      ),
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'title_field' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'title',
+                    value: newConnector.title_field,
+                    onChange: (e) =>
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { title_field: e.target.value })
+                      ),
+                  }),
+                ],
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-field-grid-2',
+            children: [
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'timestamp_field',
+                  }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'updated_at',
+                    value: newConnector.timestamp_field,
+                    onChange: (e) =>
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, {
+                          timestamp_field: e.target.value,
+                        })
+                      ),
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'snippet_field' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'body',
+                    value: newConnector.snippet_field,
+                    onChange: (e) =>
+                      setNewConnector((prev) =>
+                        Object.assign({}, prev, { snippet_field: e.target.value })
+                      ),
+                  }),
+                ],
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', { className: 'hw-label', children: 'params (JSON)' }),
+              jsx(Textarea, {
+                rows: 2,
+                className: 'hw-json-textarea',
+                placeholder: '{"state": "open"}',
+                value: newConnector.paramsText,
+                onChange: (e) => {
+                  setConnectorFeedback(null)
+                  setNewConnector((prev) =>
+                    Object.assign({}, prev, { paramsText: e.target.value })
+                  )
+                },
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-status-bar',
+            children: [
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'outline',
+                onClick: handleAddConnectorSource,
+                children: 'Add Custom Connector',
+              }),
+              connectorFeedback
+                ? jsx('span', {
+                    role: connectorFeedback.kind === 'error' ? 'alert' : 'status',
+                    className:
+                      connectorFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
+                    children: connectorFeedback.text,
+                  })
+                : null,
+            ],
+          }),
+        ],
+      }),
+    ],
+  })
+}
+
+// --- components/route-card/SourceConfigSection.mjs ---
+
+function SourceConfigSection({
+  routeId,
+  draft,
+  updateDraft,
+  allSourceOptions,
+  toggleSource,
+  gmailEnabled,
+  gcalEnabled,
+  inboxSourcesSummary,
+  customConnectorsSummary,
+  sectionsOpen,
+  toggleSection,
+  updateCustomSource,
+  removeCustomSource,
+  newConnector,
+  setNewConnector,
+  connectorFeedback,
+  setConnectorFeedback,
+  handleAddConnectorSource,
+}) {
+  return jsxs(CollapsibleSection, {
+    title: 'Inbox Sources',
+    summary: inboxSourcesSummary,
+    open: sectionsOpen.inboxSources,
+    onToggle: () => toggleSection('inboxSources'),
+    children: [
+      jsx('div', {
+        className: 'hw-source-list',
+        children: allSourceOptions.map((sourceName) => {
+          const checked = draft.sources.includes(sourceName)
+          return jsxs(
+            'label',
+            {
+              className: 'hw-source-chip',
+              children: [
+                jsx(Checkbox, {
+                  checked,
+                  onCheckedChange: (val) => toggleSource(sourceName, Boolean(val)),
+                  'aria-label': `Enable ${sourceName} for ${routeId}`,
+                }),
+                jsx('span', { children: sourceName }),
+              ],
+            },
+            sourceName
+          )
+        }),
+      }),
+
+      gcalEnabled
+        ? jsxs('div', {
+            className: 'hw-subpanel',
+            children: [
+              jsx('h4', {
+                className: 'hw-subpanel-title',
+                children: 'googlecalendar config',
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-3',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'calendar_id' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'primary',
+                        value: draft.gcalCalendarId,
+                        onChange: (e) => updateDraft({ gcalCalendarId: e.target.value }),
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'lookahead_hours',
+                      }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 720,
+                        step: 1,
+                        value: draft.gcalLookaheadHours,
+                        onChange: (e) => updateDraft({ gcalLookaheadHours: e.target.value }),
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_results' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        step: 1,
+                        value: draft.gcalMaxResults,
+                        onChange: (e) => updateDraft({ gcalMaxResults: e.target.value }),
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'single_events' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gcalSingleEvents),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gcalSingleEvents: Boolean(val) }),
+                            'aria-label': `Expand recurring events (single_events) for ${routeId}`,
+                          }),
+                          jsx('span', {
+                            children: 'Expand recurring series into instances',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'order_by' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'startTime',
+                        value: draft.gcalOrderBy,
+                        onChange: (e) => updateDraft({ gcalOrderBy: e.target.value }),
+                        'aria-label': `Google Calendar order_by for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gcalTrackVanished),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gcalTrackVanished: Boolean(val) }),
+                            'aria-label': `Track vanished events (track_vanished) for ${routeId}`,
+                          }),
+                          jsx('span', {
+                            children: 'Refetch events that leave the poll window',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'max_refetch_per_poll',
+                      }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 50,
+                        step: 1,
+                        placeholder: '10',
+                        value: draft.gcalMaxRefetchPerPoll,
+                        onChange: (e) => updateDraft({ gcalMaxRefetchPerPoll: e.target.value }),
+                        'aria-label': `Google Calendar max_refetch_per_poll for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'extra_params (JSON)',
+                  }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{"showDeleted": false}',
+                    value: draft.gcalExtraParams,
+                    onChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
+                    'aria-label': `Google Calendar extra_params JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    const check = parseJsonObject(
+                      draft.gcalExtraParams,
+                      'Google Calendar extra_params'
+                    )
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+            ],
+          })
+        : null,
+
+      gmailEnabled
+        ? jsxs('div', {
+            className: 'hw-subpanel',
+            children: [
+              jsx('h4', {
+                className: 'hw-subpanel-title',
+                children: 'gmail config',
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'query' }),
+                      jsx(Input, {
+                        type: 'text',
+                        placeholder: 'in:inbox is:unread',
+                        value: draft.gmailQuery,
+                        onChange: (e) => updateDraft({ gmailQuery: e.target.value }),
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'max_results' }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 100,
+                        step: 1,
+                        placeholder: '20',
+                        value: draft.gmailMaxResults,
+                        onChange: (e) => updateDraft({ gmailMaxResults: e.target.value }),
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('div', {
+                className: 'hw-field-grid-2',
+                children: [
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', { className: 'hw-label', children: 'track_vanished' }),
+                      jsxs('span', {
+                        className: 'hw-checkbox-row',
+                        children: [
+                          jsx(Checkbox, {
+                            checked: Boolean(draft.gmailTrackVanished),
+                            onCheckedChange: (val) =>
+                              updateDraft({ gmailTrackVanished: Boolean(val) }),
+                            'aria-label': `Track vanished messages (track_vanished) for ${routeId}`,
+                          }),
+                          jsx('span', {
+                            children: 'Refetch messages that leave the query window',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  jsxs('label', {
+                    className: 'hw-field',
+                    children: [
+                      jsx('span', {
+                        className: 'hw-label',
+                        children: 'max_refetch_per_poll',
+                      }),
+                      jsx(Input, {
+                        type: 'number',
+                        min: 1,
+                        max: 50,
+                        step: 1,
+                        placeholder: '10',
+                        value: draft.gmailMaxRefetchPerPoll,
+                        onChange: (e) => updateDraft({ gmailMaxRefetchPerPoll: e.target.value }),
+                        'aria-label': `Gmail max_refetch_per_poll for ${routeId}`,
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'extra_params (JSON)',
+                  }),
+                  jsx(Textarea, {
+                    rows: 2,
+                    className: 'hw-json-textarea',
+                    placeholder: '{"include_spam_trash": false}',
+                    value: draft.gmailExtraParams,
+                    onChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
+                    'aria-label': `Gmail extra_params JSON for ${routeId}`,
+                  }),
+                  (() => {
+                    const check = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
+                    return check.ok
+                      ? null
+                      : jsx('span', {
+                          className: 'hw-status-err',
+                          role: 'alert',
+                          children: check.error,
+                        })
+                  })(),
+                ],
+              }),
+            ],
+          })
+        : null,
+
+      jsx(CustomConnectorsSection, {
+        summary: customConnectorsSummary,
+        open: sectionsOpen.customConnectors,
+        onToggle: () => toggleSection('customConnectors'),
+        customSources: draft.customSources,
+        updateCustomSource,
+        removeCustomSource,
+        newConnector,
+        setNewConnector,
+        connectorFeedback,
+        setConnectorFeedback,
+        handleAddConnectorSource,
+      }),
+    ],
+  })
+}
+
+// --- components/route-card/RouteStatusSection.mjs ---
+
+function RouteHeaderSection({
+  route,
+  routeId,
+  trackedCount,
+  activeTimersCount,
+  isDirty,
+  pendingManualWake,
+  routeSourceErrorsCount,
+  deliveryWarning,
+  waking,
+  saving,
+  deleting,
+  confirmingDelete,
+  setConfirmingDelete,
+  allExpanded,
+  handleWakeNow,
+  handleSaveSettings,
+  handleToggleAllSections,
+  handleDeleteRoute,
+  wakeFeedback,
+  saveFeedback,
+  copiedRebindPrompt,
+  handleCopyRebindPrompt,
+  stats24h,
+  stats7d,
+  pendingOutboxCount,
+}) {
+  return jsxs('header', {
+    className: 'hw-card-header',
+    children: [
+      jsxs('div', {
+        className: 'hw-card-header-top',
+        children: [
+          jsxs('div', {
+            className: 'hw-card-title-group',
+            children: [
+              jsx('h2', { className: 'hw-route-title', children: routeId }),
+              jsx(Badge, {
+                variant: 'secondary',
+                children: `${trackedCount} tracked ${trackedCount === 1 ? 'event' : 'events'}`,
+              }),
+              activeTimersCount > 0
+                ? jsx(Badge, {
+                    variant: 'secondary',
+                    children: `${activeTimersCount} active ${
+                      activeTimersCount === 1 ? 'timer' : 'timers'
+                    }`,
+                  })
+                : null,
+              isDirty
+                ? jsx(Badge, {
+                    variant: 'outline',
+                    children: 'Unsaved',
+                  })
+                : null,
+              pendingManualWake
+                ? jsx(Badge, { variant: 'default', children: 'Queued for next tick' })
+                : null,
+              routeSourceErrorsCount > 0
+                ? jsx(Badge, {
+                    variant: 'destructive',
+                    children: `${routeSourceErrorsCount} source ${
+                      routeSourceErrorsCount === 1 ? 'error' : 'errors'
+                    }`,
+                  })
+                : null,
+              deliveryWarning
+                ? jsx(Badge, {
+                    variant: deliveryWarning.badgeVariant,
+                    children: deliveryWarning.badgeLabel,
+                  })
+                : null,
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-card-actions',
+            children: [
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'outline',
+                disabled: waking || deleting,
+                onClick: () => void handleWakeNow(),
+                children: waking ? 'Queuing…' : 'Wake Now',
+              }),
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                disabled: saving || deleting,
+                onClick: () => void handleSaveSettings(),
+                children: saving ? 'Saving…' : isDirty ? 'Save Settings *' : 'Save Settings',
+              }),
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'outline',
+                onClick: handleToggleAllSections,
+                children: allExpanded ? 'Collapse All' : 'Expand All',
+              }),
+              confirmingDelete
+                ? jsxs('div', {
+                    className: 'hw-card-actions',
+                    children: [
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'destructive',
+                        disabled: deleting,
+                        onClick: () => void handleDeleteRoute(),
+                        children: deleting ? 'Deleting…' : 'Confirm Delete',
+                      }),
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: deleting,
+                        onClick: () => setConfirmingDelete(false),
+                        children: 'Cancel',
+                      }),
+                    ],
+                  })
+                : jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: saving || deleting,
+                    onClick: () => setConfirmingDelete(true),
+                    children: 'Delete Route',
+                  }),
+            ],
+          }),
+        ],
+      }),
+      pendingManualWake || wakeFeedback || saveFeedback
+        ? jsxs('div', {
+            className: 'hw-status-bar',
+            children: [
+              pendingManualWake && (!wakeFeedback || wakeFeedback.kind === 'ok')
+                ? jsx('span', {
+                    role: 'status',
+                    className: 'hw-wake-queued',
+                    children: 'Manual wake queued for next tick.',
+                  })
+                : null,
+              wakeFeedback && wakeFeedback.kind === 'error'
+                ? jsx('span', {
+                    role: 'alert',
+                    className: 'hw-status-err',
+                    children: wakeFeedback.text,
+                  })
+                : null,
+              saveFeedback
+                ? jsx('span', {
+                    role: saveFeedback.kind === 'error' ? 'alert' : 'status',
+                    className:
+                      saveFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
+                    children: saveFeedback.text,
+                  })
+                : null,
+            ],
+          })
+        : null,
+      deliveryWarning
+        ? jsxs('div', {
+            role: 'alert',
+            className: deliveryWarning.awaitingVerification
+              ? 'hw-delivery-banner hw-delivery-banner-verifying'
+              : 'hw-delivery-banner',
+            children: [
+              jsxs('div', {
+                className: 'hw-delivery-banner-top',
+                children: [
+                  jsx('strong', {
+                    className: 'hw-delivery-banner-title',
+                    children: deliveryWarning.title,
+                  }),
+                  jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    onClick: () => void handleCopyRebindPrompt(),
+                    children: copiedRebindPrompt ? 'Copied Prompt' : 'Copy Re-bind Prompt',
+                  }),
+                ],
+              }),
+              jsx('p', {
+                className: 'hw-delivery-banner-msg',
+                children: deliveryWarning.message,
+              }),
+              deliveryWarning.metaParts.length > 0
+                ? jsx('div', {
+                    className: 'hw-delivery-banner-meta',
+                    children: deliveryWarning.metaParts.join(' · '),
+                  })
+                : null,
+              jsxs('div', {
+                className: 'hw-delivery-banner-hint',
+                children: [
+                  jsx('span', {
+                    children: 'Open a new target chat and send: ',
+                  }),
+                  jsx('code', {
+                    className: 'hw-mono hw-delivery-prompt',
+                    children: deliveryWarning.prompt,
+                  }),
+                ],
+              }),
+            ],
+          })
+        : null,
+      jsxs('div', {
+        className: 'hw-meta-grid',
+        children: [
+          jsxs('div', {
+            className: 'hw-meta-item',
+            title: route.session_key || '',
+            children: [
+              jsx('span', { className: 'hw-meta-label', children: 'Session:' }),
+              jsx('code', {
+                className: 'hw-mono hw-code-pill',
+                children: route.session_key || '—',
+              }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-meta-item',
+            children: [
+              jsx('span', { className: 'hw-meta-label', children: 'Seeded:' }),
+              jsx('span', { children: formatTimestamp(route.seeded_at) }),
+            ],
+          }),
+          jsxs('div', {
+            className: 'hw-meta-item',
+            children: [
+              jsx('span', { className: 'hw-meta-label', children: 'Last daily brief:' }),
+              jsx('span', { children: route.last_daily_brief_date || '—' }),
+            ],
+          }),
+        ],
+      }),
+      stats24h || stats7d
+        ? jsxs('div', {
+            className: 'hw-stats-strip',
+            children: [
+              stats24h
+                ? jsxs('div', {
+                    className: 'hw-stats-window',
+                    children: [
+                      jsx('span', { className: 'hw-stats-label', children: '24h:' }),
+                      jsx('span', {
+                        className:
+                          Number(stats24h.errors || 0) > 0 ||
+                          Number(stats24h.source_error_runs || 0) > 0
+                            ? 'hw-stats-warn'
+                            : undefined,
+                        children: formatSummaryWindow(stats24h),
+                      }),
+                    ],
+                  })
+                : null,
+              stats7d
+                ? jsxs('div', {
+                    className: 'hw-stats-window',
+                    children: [
+                      jsx('span', { className: 'hw-stats-label', children: '7d:' }),
+                      jsx('span', {
+                        className:
+                          Number(stats7d.errors || 0) > 0 ||
+                          Number(stats7d.source_error_runs || 0) > 0
+                            ? 'hw-stats-warn'
+                            : undefined,
+                        children: formatSummaryWindow(stats7d),
+                      }),
+                    ],
+                  })
+                : null,
+              pendingOutboxCount > 0
+                ? jsx(Badge, {
+                    variant: 'outline',
+                    children: `${pendingOutboxCount} pending outbox`,
+                  })
+                : null,
+            ],
+          })
+        : null,
+    ],
+  })
+}
+
+function RouteActivitySection({
+  routeId,
+  sectionsOpen,
+  toggleSection,
+  timersSummary,
+  activeTimers,
+  cancellingTimerId,
+  handleCancelTimer,
+  handleAddTimer,
+  followupTitle,
+  setFollowupTitle,
+  followupDelay,
+  setFollowupDelay,
+  addingTimer,
+  timerFeedback,
+  setTimerFeedback,
+  runsSummary,
+  runsSummaryTone,
+  runsError,
+  runsLoading,
+  runsOffset,
+  runsTotal,
+  runsPage,
+  fetchRunsPage,
+  expandedRunId,
+  handleToggleRun,
+  runDetails,
+  loadingRunId,
+  runDetailErrors,
+  fetchRunDetail,
+  handleChangeRunsPage,
+}) {
+  return [
+    /* 5. Active Follow-Up Timers */
+    jsxs(
+      CollapsibleSection,
+      {
+        title: 'Active Follow-Up Timers',
+        summary: timersSummary,
+        open: sectionsOpen.timers,
+        onToggle: () => toggleSection('timers'),
+        children: [
+          activeTimers.length === 0
+            ? jsx('p', { className: 'hw-hint', children: 'No pending follow-up timers.' })
+            : jsx('div', {
+                className: 'hw-timer-list',
+                children: activeTimers.map((timer) => {
+                  const itemSource =
+                    typeof timer.item_source === 'string' && timer.item_source.trim()
+                      ? timer.item_source.trim()
+                      : ''
+                  const itemId =
+                    typeof timer.item_id === 'string' && timer.item_id.trim()
+                      ? timer.item_id.trim()
+                      : ''
+                  const snapshot =
+                    timer && timer.item_snapshot && typeof timer.item_snapshot === 'object'
+                      ? timer.item_snapshot
+                      : null
+                  const inboxMeta =
+                    snapshot && snapshot.metadata && typeof snapshot.metadata === 'object'
+                      ? snapshot.metadata
+                      : null
+                  const linkedTitle = inboxMeta
+                    ? [inboxMeta.title, inboxMeta.subject, inboxMeta.summary, inboxMeta.label].find(
+                        (v) => typeof v === 'string' && v.trim()
+                      ) || ''
+                    : ''
+                  const linkedSender = inboxMeta
+                    ? [inboxMeta.sender, inboxMeta.organizer].find(
+                        (v) => typeof v === 'string' && v.trim()
+                      ) || ''
+                    : ''
+                  return jsxs(
+                    'div',
+                    {
+                      className: 'hw-timer-row',
+                      children: [
+                        jsxs('div', {
+                          className: 'hw-timer-info',
+                          children: [
+                            jsx('span', { className: 'hw-timer-title', children: timer.title }),
+                            jsxs('span', {
+                              className: 'hw-timer-meta',
+                              children: [
+                                `Due: ${formatTimestamp(timer.due_at)} · ID: `,
+                                jsx('code', { className: 'hw-mono', children: timer.id }),
+                              ],
+                            }),
+                            itemSource && itemId
+                              ? jsxs('span', {
+                                  className: 'hw-timer-meta',
+                                  children: [
+                                    `Item: ${itemSource} · `,
+                                    jsx('code', {
+                                      className: 'hw-mono',
+                                      children: itemId,
+                                    }),
+                                    snapshot && snapshot.found === false
+                                      ? ' · Reference only'
+                                      : [linkedTitle, linkedSender ? `(${linkedSender})` : '']
+                                          .filter(Boolean)
+                                          .join(' ')
+                                        ? ` · ${[
+                                            linkedTitle,
+                                            linkedSender ? `(${linkedSender})` : '',
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' ')}`
+                                        : '',
+                                  ],
+                                })
+                              : null,
+                          ],
+                        }),
+                        jsx(Button, {
+                          type: 'button',
+                          size: 'sm',
+                          variant: 'outline',
+                          disabled: cancellingTimerId === timer.id,
+                          onClick: () => void handleCancelTimer(timer.id),
+                          children: cancellingTimerId === timer.id ? 'Cancelling…' : 'Cancel',
+                        }),
+                      ],
+                    },
+                    timer.id
+                  )
+                }),
+              }),
+          jsxs('form', {
+            onSubmit: handleAddTimer,
+            className: 'hw-inline-form',
+            children: [
+              jsxs('label', {
+                className: 'hw-field hw-inline-grow',
+                children: [
+                  jsx('span', { className: 'hw-label', children: 'Add Follow-up' }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: 'Check whether the dentist confirmed Thursday',
+                    value: followupTitle,
+                    onChange: (e) => {
+                      setTimerFeedback(null)
+                      setFollowupTitle(e.target.value)
+                    },
+                    'aria-label': `Follow-up title for ${routeId}`,
+                  }),
+                ],
+              }),
+              jsxs('label', {
+                className: 'hw-field hw-inline-delay',
+                children: [
+                  jsx('span', {
+                    className: 'hw-label',
+                    children: 'Delay (e.g. 1h30m, 45m, 2d)',
+                  }),
+                  jsx(Input, {
+                    type: 'text',
+                    placeholder: '1h30m',
+                    value: followupDelay,
+                    onChange: (e) => {
+                      setTimerFeedback(null)
+                      setFollowupDelay(e.target.value)
+                    },
+                    'aria-label': `Follow-up delay for ${routeId}`,
+                  }),
+                ],
+              }),
+              jsx(Button, {
+                type: 'submit',
+                size: 'sm',
+                disabled: addingTimer,
+                children: addingTimer ? 'Adding…' : 'Add',
+              }),
+            ],
+          }),
+          timerFeedback
+            ? jsx('span', {
+                role: timerFeedback.kind === 'error' ? 'alert' : 'status',
+                className: timerFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
+                children: timerFeedback.text,
+              })
+            : null,
+        ],
+      },
+      'timers'
+    ),
+
+    /* 6. Recent Wake Runs & Source Errors */
+    jsxs(
+      CollapsibleSection,
+      {
+        title: 'Recent Wake Runs & Source Errors',
+        summary: runsSummary,
+        summaryTone: runsSummaryTone,
+        open: sectionsOpen.runs,
+        onToggle: () => toggleSection('runs'),
+        children: [
+          runsError
+            ? jsxs('div', {
+                className: 'hw-status-bar',
+                role: 'alert',
+                children: [
+                  jsx('span', { className: 'hw-status-err', children: runsError }),
+                  jsx(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: runsLoading,
+                    onClick: () => void fetchRunsPage(runsOffset),
+                    children: 'Retry',
+                  }),
+                ],
+              })
+            : null,
+          runsTotal === 0 && runsPage.length === 0
+            ? jsx('p', { className: 'hw-hint', children: 'No wake runs recorded yet.' })
+            : jsx('div', {
+                className: 'hw-runs-table-wrap',
+                children: jsxs('table', {
+                  className: 'hw-runs-table',
+                  children: [
+                    jsx('thead', {
+                      children: jsxs('tr', {
+                        children: [
+                          jsx('th', { children: 'Trigger' }),
+                          jsx('th', { children: 'Decision' }),
+                          jsx('th', { children: 'Fetched' }),
+                          jsx('th', { children: 'Changed' }),
+                          jsx('th', { children: 'Due Timers' }),
+                          jsx('th', { children: 'Finished' }),
+                          jsx('th', { children: 'Source Errors' }),
+                        ],
+                      }),
+                    }),
+                    jsx('tbody', {
+                      children: runsPage.flatMap((run) => {
+                        const errs = Array.isArray(run.source_errors) ? run.source_errors : []
+                        const isExpanded = expandedRunId === run.id
+                        const rows = [
+                          jsxs(
+                            'tr',
+                            {
+                              className: isExpanded
+                                ? 'hw-run-row hw-run-row-selected'
+                                : 'hw-run-row',
+                              onClick: () => handleToggleRun(run.id),
+                              title: 'Click to inspect run trace',
+                              children: [
+                                jsxs('td', {
+                                  children: [
+                                    jsx('span', {
+                                      className: 'hw-run-chevron',
+                                      'aria-hidden': 'true',
+                                      children: isExpanded ? '▾' : '▸',
+                                    }),
+                                    run.trigger || 'poll',
+                                  ],
+                                }),
+                                jsx('td', {
+                                  children: jsx(Badge, {
+                                    variant: decisionVariant(run.decision),
+                                    children: run.decision || 'unknown',
+                                  }),
+                                }),
+                                jsx('td', {
+                                  children:
+                                    run.fetched_items != null ? String(run.fetched_items) : '—',
+                                }),
+                                jsx('td', { children: String(run.changed_events ?? 0) }),
+                                jsx('td', { children: String(run.due_timers ?? 0) }),
+                                jsx('td', { children: formatTimestamp(run.finished_at) }),
+                                jsx('td', {
+                                  children:
+                                    errs.length === 0
+                                      ? '—'
+                                      : jsx('ul', {
+                                          className: 'hw-error-list',
+                                          children: errs.map((errItem, idx) =>
+                                            jsx(
+                                              'li',
+                                              { children: formatSourceError(errItem) },
+                                              `${run.id}-err-${idx}`
+                                            )
+                                          ),
+                                        }),
+                                }),
+                              ],
+                            },
+                            String(run.id)
+                          ),
+                        ]
+                        if (isExpanded) {
+                          rows.push(
+                            jsx(
+                              'tr',
+                              {
+                                children: jsx('td', {
+                                  colSpan: 7,
+                                  className: 'hw-run-detail-cell',
+                                  children: jsx(RunInspectorPanel, {
+                                    detail: runDetails[run.id] || null,
+                                    loading: loadingRunId === run.id,
+                                    error: runDetailErrors[run.id] || null,
+                                    onRetry: () => void fetchRunDetail(run.id),
+                                  }),
+                                }),
+                              },
+                              `${run.id}-detail`
+                            )
+                          )
+                        }
+                        return rows
+                      }),
+                    }),
+                  ],
+                }),
+              }),
+          runsTotal > 0
+            ? jsxs('div', {
+                className: 'hw-pagination',
+                children: [
+                  jsx('span', {
+                    children:
+                      runsPage.length > 0
+                        ? `Showing ${runsOffset + 1}–${runsOffset + runsPage.length} of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`
+                        : `Showing 0 of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`,
+                  }),
+                  jsxs('div', {
+                    className: 'hw-pagination-actions',
+                    children: [
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: runsLoading || runsOffset <= 0,
+                        onClick: () => handleChangeRunsPage(runsOffset - RUNS_PAGE_SIZE),
+                        children: 'Prev',
+                      }),
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        disabled: runsLoading || runsOffset + runsPage.length >= runsTotal,
+                        onClick: () => handleChangeRunsPage(runsOffset + RUNS_PAGE_SIZE),
+                        children: 'Next',
+                      }),
+                    ],
+                  }),
+                ],
+              })
+            : null,
+        ],
+      },
+      'runs'
+    ),
+  ]
+}
+
 // --- components/RouteCard.mjs ---
 
 function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refreshNonce }) {
@@ -3084,2092 +5213,121 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   return jsxs('article', {
     className: 'hw-card',
     children: [
-      /* Route Header */
-      jsxs('header', {
-        className: 'hw-card-header',
-        children: [
-          jsxs('div', {
-            className: 'hw-card-header-top',
-            children: [
-              jsxs('div', {
-                className: 'hw-card-title-group',
-                children: [
-                  jsx('h2', { className: 'hw-route-title', children: routeId }),
-                  jsx(Badge, {
-                    variant: 'secondary',
-                    children: `${trackedCount} tracked ${trackedCount === 1 ? 'event' : 'events'}`,
-                  }),
-                  activeTimers.length > 0
-                    ? jsx(Badge, {
-                        variant: 'secondary',
-                        children: `${activeTimers.length} active ${
-                          activeTimers.length === 1 ? 'timer' : 'timers'
-                        }`,
-                      })
-                    : null,
-                  isDirty
-                    ? jsx(Badge, {
-                        variant: 'outline',
-                        children: 'Unsaved',
-                      })
-                    : null,
-                  pendingManualWake
-                    ? jsx(Badge, { variant: 'default', children: 'Queued for next tick' })
-                    : null,
-                  routeSourceErrors.length > 0
-                    ? jsx(Badge, {
-                        variant: 'destructive',
-                        children: `${routeSourceErrors.length} source ${
-                          routeSourceErrors.length === 1 ? 'error' : 'errors'
-                        }`,
-                      })
-                    : null,
-                  deliveryWarning
-                    ? jsx(Badge, {
-                        variant: deliveryWarning.badgeVariant,
-                        children: deliveryWarning.badgeLabel,
-                      })
-                    : null,
-                ],
-              }),
-              jsxs('div', {
-                className: 'hw-card-actions',
-                children: [
-                  jsx(Button, {
-                    type: 'button',
-                    size: 'sm',
-                    variant: 'outline',
-                    disabled: waking || deleting,
-                    onClick: () => void handleWakeNow(),
-                    children: waking ? 'Queuing…' : 'Wake Now',
-                  }),
-                  jsx(Button, {
-                    type: 'button',
-                    size: 'sm',
-                    disabled: saving || deleting,
-                    onClick: () => void handleSaveSettings(),
-                    children: saving ? 'Saving…' : isDirty ? 'Save Settings *' : 'Save Settings',
-                  }),
-                  jsx(Button, {
-                    type: 'button',
-                    size: 'sm',
-                    variant: 'outline',
-                    onClick: handleToggleAllSections,
-                    children: allExpanded ? 'Collapse All' : 'Expand All',
-                  }),
-                  confirmingDelete
-                    ? jsxs('div', {
-                        className: 'hw-card-actions',
-                        children: [
-                          jsx(Button, {
-                            type: 'button',
-                            size: 'sm',
-                            variant: 'destructive',
-                            disabled: deleting,
-                            onClick: () => void handleDeleteRoute(),
-                            children: deleting ? 'Deleting…' : 'Confirm Delete',
-                          }),
-                          jsx(Button, {
-                            type: 'button',
-                            size: 'sm',
-                            variant: 'outline',
-                            disabled: deleting,
-                            onClick: () => setConfirmingDelete(false),
-                            children: 'Cancel',
-                          }),
-                        ],
-                      })
-                    : jsx(Button, {
-                        type: 'button',
-                        size: 'sm',
-                        variant: 'outline',
-                        disabled: saving || deleting,
-                        onClick: () => setConfirmingDelete(true),
-                        children: 'Delete Route',
-                      }),
-                ],
-              }),
-            ],
-          }),
-          (pendingManualWake || wakeFeedback || saveFeedback)
-            ? jsxs('div', {
-                className: 'hw-status-bar',
-                children: [
-                  pendingManualWake && (!wakeFeedback || wakeFeedback.kind === 'ok')
-                    ? jsx('span', {
-                        role: 'status',
-                        className: 'hw-wake-queued',
-                        children: 'Manual wake queued for next tick.',
-                      })
-                    : null,
-                  wakeFeedback && wakeFeedback.kind === 'error'
-                    ? jsx('span', {
-                        role: 'alert',
-                        className: 'hw-status-err',
-                        children: wakeFeedback.text,
-                      })
-                    : null,
-                  saveFeedback
-                    ? jsx('span', {
-                        role: saveFeedback.kind === 'error' ? 'alert' : 'status',
-                        className:
-                          saveFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
-                        children: saveFeedback.text,
-                      })
-                    : null,
-                ],
-              })
-            : null,
-          deliveryWarning
-            ? jsxs('div', {
-                role: 'alert',
-                className: deliveryWarning.awaitingVerification
-                  ? 'hw-delivery-banner hw-delivery-banner-verifying'
-                  : 'hw-delivery-banner',
-                children: [
-                  jsxs('div', {
-                    className: 'hw-delivery-banner-top',
-                    children: [
-                      jsx('strong', {
-                        className: 'hw-delivery-banner-title',
-                        children: deliveryWarning.title,
-                      }),
-                      jsx(Button, {
-                        type: 'button',
-                        size: 'sm',
-                        variant: 'outline',
-                        onClick: () => void handleCopyRebindPrompt(),
-                        children: copiedRebindPrompt ? 'Copied Prompt' : 'Copy Re-bind Prompt',
-                      }),
-                    ],
-                  }),
-                  jsx('p', {
-                    className: 'hw-delivery-banner-msg',
-                    children: deliveryWarning.message,
-                  }),
-                  deliveryWarning.metaParts.length > 0
-                    ? jsx('div', {
-                        className: 'hw-delivery-banner-meta',
-                        children: deliveryWarning.metaParts.join(' · '),
-                      })
-                    : null,
-                  jsxs('div', {
-                    className: 'hw-delivery-banner-hint',
-                    children: [
-                      jsx('span', {
-                        children: 'Open a new target chat and send: ',
-                      }),
-                      jsx('code', {
-                        className: 'hw-mono hw-delivery-prompt',
-                        children: deliveryWarning.prompt,
-                      }),
-                    ],
-                  }),
-                ],
-              })
-            : null,
-          jsxs('div', {
-            className: 'hw-meta-grid',
-            children: [
-              jsxs('div', {
-                className: 'hw-meta-item',
-                title: route.session_key || '',
-                children: [
-                  jsx('span', { className: 'hw-meta-label', children: 'Session:' }),
-                  jsx('code', {
-                    className: 'hw-mono hw-code-pill',
-                    children: route.session_key || '—',
-                  }),
-                ],
-              }),
-              jsxs('div', {
-                className: 'hw-meta-item',
-                children: [
-                  jsx('span', { className: 'hw-meta-label', children: 'Seeded:' }),
-                  jsx('span', { children: formatTimestamp(route.seeded_at) }),
-                ],
-              }),
-              jsxs('div', {
-                className: 'hw-meta-item',
-                children: [
-                  jsx('span', { className: 'hw-meta-label', children: 'Last daily brief:' }),
-                  jsx('span', { children: route.last_daily_brief_date || '—' }),
-                ],
-              }),
-            ],
-          }),
-          stats24h || stats7d
-            ? jsxs('div', {
-                className: 'hw-stats-strip',
-                children: [
-                  stats24h
-                    ? jsxs('div', {
-                        className: 'hw-stats-window',
-                        children: [
-                          jsx('span', { className: 'hw-stats-label', children: '24h:' }),
-                          jsx('span', {
-                            className:
-                              Number(stats24h.errors || 0) > 0 ||
-                              Number(stats24h.source_error_runs || 0) > 0
-                                ? 'hw-stats-warn'
-                                : undefined,
-                            children: formatSummaryWindow(stats24h),
-                          }),
-                        ],
-                      })
-                    : null,
-                  stats7d
-                    ? jsxs('div', {
-                        className: 'hw-stats-window',
-                        children: [
-                          jsx('span', { className: 'hw-stats-label', children: '7d:' }),
-                          jsx('span', {
-                            className:
-                              Number(stats7d.errors || 0) > 0 ||
-                              Number(stats7d.source_error_runs || 0) > 0
-                                ? 'hw-stats-warn'
-                                : undefined,
-                            children: formatSummaryWindow(stats7d),
-                          }),
-                        ],
-                      })
-                    : null,
-                  pendingOutboxCount > 0
-                    ? jsx(Badge, {
-                        variant: 'outline',
-                        children: `${pendingOutboxCount} pending outbox`,
-                      })
-                    : null,
-                ],
-              })
-            : null,
-        ],
+      jsx(RouteHeaderSection, {
+        route,
+        routeId,
+        trackedCount,
+        activeTimersCount: activeTimers.length,
+        isDirty,
+        pendingManualWake,
+        routeSourceErrorsCount: routeSourceErrors.length,
+        deliveryWarning,
+        waking,
+        saving,
+        deleting,
+        confirmingDelete,
+        setConfirmingDelete,
+        allExpanded,
+        handleWakeNow,
+        handleSaveSettings,
+        handleToggleAllSections,
+        handleDeleteRoute,
+        wakeFeedback,
+        saveFeedback,
+        copiedRebindPrompt,
+        handleCopyRebindPrompt,
+        stats24h,
+        stats7d,
+        pendingOutboxCount,
       }),
-
-      /* Card Body */
       jsxs('div', {
         className: 'hw-card-body',
         children: [
-          /* Settings Form (Sections 1–4) */
           jsxs('form', {
             onSubmit: handleSaveSettings,
             className: 'hw-settings-form',
             children: [
-              /* 1. Schedule & Quiet Hours */
-              jsxs(CollapsibleSection, {
-                title: 'Schedule & Quiet Hours',
-                summary: scheduleSummary,
-                open: sectionsOpen.schedule,
-                onToggle: () => toggleSection('schedule'),
-                children: [
-                  jsxs('div', {
-                    className: 'hw-field-grid-2',
-                    children: [
-                      jsxs('label', {
-                        className: 'hw-field',
-                        children: [
-                          jsx('span', {
-                            className: 'hw-label',
-                            children: 'Poll Interval (seconds)',
-                          }),
-                          jsx(Input, {
-                            type: 'number',
-                            min: 0,
-                            step: 1,
-                            value: draft.pollInterval,
-                            onChange: (e) => updateDraft({ pollInterval: e.target.value }),
-                            'aria-label': `Poll interval for ${routeId}`,
-                          }),
-                        ],
-                      }),
-                      jsxs('label', {
-                        className: 'hw-field',
-                        children: [
-                          jsx('span', { className: 'hw-label', children: 'Timezone (IANA)' }),
-                          jsx(Input, {
-                            type: 'text',
-                            placeholder: 'Asia/Tokyo',
-                            value: draft.timezone,
-                            onChange: (e) => updateDraft({ timezone: e.target.value }),
-                            'aria-label': `Timezone for ${routeId}`,
-                          }),
-                        ],
-                      }),
-                    ],
-                  }),
-                  jsxs('div', {
-                    className: 'hw-subsection-divider',
-                    children: [
-                      jsxs('div', {
-                        className: 'hw-switch-row',
-                        children: [
-                          jsxs('div', {
-                            className: 'hw-switch-copy',
-                            children: [
-                              jsx('span', { className: 'hw-label', children: 'Quiet Hours' }),
-                              jsx('span', {
-                                className: 'hw-hint',
-                                children:
-                                  'Suppress ordinary poll alerts during local quiet hours (daily briefs and follow-ups still fire).',
-                              }),
-                            ],
-                          }),
-                          jsx(Switch, {
-                            checked: draft.quietEnabled,
-                            onCheckedChange: (val) => updateDraft({ quietEnabled: Boolean(val) }),
-                            'aria-label': `Enable quiet hours for ${routeId}`,
-                          }),
-                        ],
-                      }),
-                      draft.quietEnabled
-                        ? jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'Start (HH:MM)' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: '23:00',
-                                    value: draft.quietStart,
-                                    onChange: (e) => updateDraft({ quietStart: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'End (HH:MM)' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: '07:00',
-                                    value: draft.quietEnd,
-                                    onChange: (e) => updateDraft({ quietEnd: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          })
-                        : null,
-                    ],
-                  }),
-                ],
+              jsx(ScheduleDeliverySection, {
+                routeId,
+                draft,
+                updateDraft,
+                sectionsOpen,
+                toggleSection,
+                scheduleSummary,
+                dailyBriefSummary,
+                triageSummary,
+                triageRulesSummary,
+                autoActionsSummary,
+                defaultProvider,
+                defaultModel,
+                registeredProviders,
+                hasSavedFallbackProvider,
+                availableModels,
+                hasSavedFallbackModel,
+                triageModelHint,
+                allSourceOptions,
+                addTriageRule,
+                updateTriageRule,
+                toggleTriageRuleSource,
+                removeTriageRule,
+                addAutoAction,
+                updateAutoAction,
+                toggleAutoActionSource,
+                removeAutoAction,
               }),
-
-              /* 2. Daily Brief */
-              jsxs(CollapsibleSection, {
-                title: 'Daily Brief',
-                summary: dailyBriefSummary,
-                open: sectionsOpen.dailyBrief,
-                onToggle: () => toggleSection('dailyBrief'),
-                children: [
-                  jsxs('div', {
-                    className: 'hw-switch-row',
-                    children: [
-                      jsxs('div', {
-                        className: 'hw-switch-copy',
-                        children: [
-                          jsx('span', { className: 'hw-label', children: 'Enable Daily Brief' }),
-                          jsx('span', {
-                            className: 'hw-hint',
-                            children:
-                              'Deliver a scheduled once-per-day briefing in the route timezone.',
-                          }),
-                        ],
-                      }),
-                      jsx(Switch, {
-                        checked: draft.dailyBriefEnabled,
-                        onCheckedChange: (val) =>
-                          updateDraft({ dailyBriefEnabled: Boolean(val) }),
-                        'aria-label': `Enable daily brief for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Daily Brief Time (HH:MM)',
-                      }),
-                      jsx(Input, {
-                        type: 'text',
-                        placeholder: '08:00',
-                        disabled: !draft.dailyBriefEnabled,
-                        value: draft.dailyBriefTime,
-                        onChange: (e) => updateDraft({ dailyBriefTime: e.target.value }),
-                        'aria-label': `Daily brief time for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Brief Instructions',
-                      }),
-                      jsx(Textarea, {
-                        rows: 3,
-                        maxLength: MAX_INSTRUCTIONS,
-                        placeholder: DEFAULT_BRIEF_INSTRUCTIONS,
-                        value: draft.briefInstructions,
-                        onChange: (e) => updateDraft({ briefInstructions: e.target.value }),
-                        'aria-label': `Brief instructions for ${routeId}`,
-                      }),
-                      jsx('span', {
-                        className: 'hw-char-count',
-                        children: `${draft.briefInstructions.length} / ${MAX_INSTRUCTIONS}`,
-                      }),
-                    ],
-                  }),
-                ],
-              }),
-
-              /* 3. Triage */
-              jsxs(CollapsibleSection, {
-                title: 'Triage',
-                summary: triageSummary,
-                open: sectionsOpen.triage,
-                onToggle: () => toggleSection('triage'),
-                children: [
-                  jsxs('div', {
-                    className: 'hw-switch-row',
-                    children: [
-                      jsxs('div', {
-                        className: 'hw-switch-copy',
-                        children: [
-                          jsx('span', { className: 'hw-label', children: 'Enable Triage' }),
-                          jsx('span', {
-                            className: 'hw-hint',
-                            children:
-                              'Run LLM triage on ordinary Inbox changes before interrupting you.',
-                          }),
-                        ],
-                      }),
-                      jsx(Switch, {
-                        checked: draft.triageEnabled,
-                        onCheckedChange: (val) => updateDraft({ triageEnabled: Boolean(val) }),
-                        'aria-label': `Enable LLM triage for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Triage Mode',
-                      }),
-                      jsxs('select', {
-                        className: 'hw-select',
-                        value: draft.triageMode,
-                        disabled: !draft.triageEnabled,
-                        onChange: (e) =>
-                          updateDraft({
-                            triageMode: e.target.value === 'full' ? 'full' : 'light',
-                          }),
-                        'aria-label': `Triage mode for ${routeId}`,
-                        children: [
-                          jsx('option', {
-                            value: 'light',
-                            children: 'Light (ctx.llm + Hermes memory)',
-                          }),
-                          jsx('option', {
-                            value: 'full',
-                            children: 'Full (hermes chat -q harness)',
-                          }),
-                        ],
-                      }),
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children:
-                          'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Triage Timeout (sec)',
-                      }),
-                      jsx(Input, {
-                        type: 'number',
-                        min: MIN_TRIAGE_TIMEOUT_SEC,
-                        max: MAX_TRIAGE_TIMEOUT_SEC,
-                        step: 1,
-                        placeholder: String(DEFAULT_TRIAGE_TIMEOUT_SEC),
-                        value: draft.triageTimeoutSec,
-                        disabled: !draft.triageEnabled,
-                        onChange: (e) => updateDraft({ triageTimeoutSec: e.target.value }),
-                        'aria-label': `Triage timeout seconds for ${routeId}`,
-                      }),
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children: `Maximum time allowed for triage execution (${MIN_TRIAGE_TIMEOUT_SEC}-${MAX_TRIAGE_TIMEOUT_SEC}s, default ${DEFAULT_TRIAGE_TIMEOUT_SEC}s).`,
-                      }),
-                    ],
-                  }),
-                  jsxs('div', {
-                    className: 'hw-field-grid-2',
-                    children: [
-                      jsxs('label', {
-                        className: 'hw-field',
-                        children: [
-                          jsx('span', {
-                            className: 'hw-label',
-                            children: 'Triage Provider',
-                          }),
-                          jsxs('select', {
-                            className: 'hw-select',
-                            value: draft.triageProvider,
-                            disabled: !draft.triageEnabled,
-                            onChange: (e) => {
-                              const nextProvider = e.target.value
-                              const nextPatch = { triageProvider: nextProvider }
-                              if (draft.triageModel) {
-                                const targetSlug = nextProvider || defaultProvider
-                                const targetProvider =
-                                  registeredProviders.find(
-                                    (provider) => provider.slug === targetSlug
-                                  ) ||
-                                  (!nextProvider
-                                    ? registeredProviders.find((provider) => provider.isCurrent)
-                                    : null)
-                                if (
-                                  targetProvider &&
-                                  targetProvider.models.length > 0 &&
-                                  !targetProvider.models.includes(draft.triageModel)
-                                ) {
-                                  nextPatch.triageModel = ''
-                                }
-                              }
-                              updateDraft(nextPatch)
-                            },
-                            'aria-label': `Triage provider for ${routeId}`,
-                            children: [
-                              jsx(
-                                'option',
-                                {
-                                  value: '',
-                                  children: defaultProvider
-                                    ? `Default (Hermes: ${defaultProvider})`
-                                    : 'Default (inherit Hermes)',
-                                },
-                                '__default__'
-                              ),
-                              ...registeredProviders.map((provider) =>
-                                jsx(
-                                  'option',
-                                  {
-                                    value: provider.slug,
-                                    children:
-                                      provider.name && provider.name !== provider.slug
-                                        ? `${provider.name} (${provider.slug})`
-                                        : provider.slug,
-                                  },
-                                  provider.slug
-                                )
-                              ),
-                              hasSavedFallbackProvider
-                                ? jsx(
-                                    'option',
-                                    {
-                                      value: draft.triageProvider,
-                                      children: `Saved: ${draft.triageProvider}`,
-                                    },
-                                    '__saved__'
-                                  )
-                                : null,
-                            ],
-                          }),
-                          jsx('span', {
-                            className: 'hw-hint',
-                            children:
-                              'Optional provider override for light and full triage (leave on Default to inherit Hermes).',
-                          }),
-                        ],
-                      }),
-                      jsxs('label', {
-                        className: 'hw-field',
-                        children: [
-                          jsx('span', {
-                            className: 'hw-label',
-                            children: 'Triage Model',
-                          }),
-                          jsxs('select', {
-                            className: 'hw-select',
-                            value: draft.triageModel,
-                            disabled: !draft.triageEnabled,
-                            onChange: (e) => updateDraft({ triageModel: e.target.value }),
-                            'aria-label': `Triage model for ${routeId}`,
-                            children: [
-                              jsx(
-                                'option',
-                                {
-                                  value: '',
-                                  children:
-                                    defaultModel && !draft.triageProvider
-                                      ? `Default (Hermes: ${defaultModel})`
-                                      : 'Default (inherit Hermes)',
-                                },
-                                '__default__'
-                              ),
-                              ...availableModels.map((modelId) =>
-                                jsx(
-                                  'option',
-                                  {
-                                    value: modelId,
-                                    children: modelId,
-                                  },
-                                  modelId
-                                )
-                              ),
-                              hasSavedFallbackModel
-                                ? jsx(
-                                    'option',
-                                    {
-                                      value: draft.triageModel,
-                                      children: `Saved: ${draft.triageModel}`,
-                                    },
-                                    '__saved__'
-                                  )
-                                : null,
-                            ],
-                          }),
-                          jsx('span', {
-                            className: 'hw-hint',
-                            children: triageModelHint,
-                          }),
-                        ],
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Workspace Directory',
-                      }),
-                      jsx(Input, {
-                        type: 'text',
-                        maxLength: MAX_WORKSPACE_DIR,
-                        placeholder: '/path/to/workspace',
-                        value: draft.workspaceDir,
-                        onChange: (e) => updateDraft({ workspaceDir: e.target.value }),
-                        'aria-label': `Workspace directory for ${routeId}`,
-                      }),
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children:
-                          'Directory passed to full-mode triage (hermes chat --in) so Hermes loads the bound session AGENTS.md and project context.',
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field',
-                    children: [
-                      jsx('span', {
-                        className: 'hw-label',
-                        children: 'Triage Instructions',
-                      }),
-                      jsx(Textarea, {
-                        rows: 3,
-                        maxLength: MAX_INSTRUCTIONS,
-                        placeholder: DEFAULT_TRIAGE_INSTRUCTIONS,
-                        value: draft.triageInstructions,
-                        onChange: (e) => updateDraft({ triageInstructions: e.target.value }),
-                        'aria-label': `Triage instructions for ${routeId}`,
-                      }),
-                      jsx('span', {
-                        className: 'hw-char-count',
-                        children: `${draft.triageInstructions.length} / ${MAX_INSTRUCTIONS}`,
-                      }),
-                    ],
-                  }),
-                  jsxs(CollapsibleSection, {
-                    nested: true,
-                    title: 'Triage Rules',
-                    summary: triageRulesSummary,
-                    open: sectionsOpen.triageRules,
-                    onToggle: () => toggleSection('triageRules'),
-                    children: [
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children:
-                          'Source-scoped triage rules appended to triage context alongside common Triage Instructions when enabled and matching the changed items’ sources (leave Sources empty for all sources). Click Save Settings to persist changes.',
-                      }),
-                      draft.triageRules.length === 0
-                        ? jsx('p', {
-                            className: 'hw-hint',
-                            children: 'No Triage Rules configured for this route.',
-                          })
-                        : jsx('div', {
-                            className: 'hw-connector-list',
-                            children: draft.triageRules.map((rule, idx) =>
-                              jsxs(
-                                'div',
-                                {
-                                  className: 'hw-connector-card',
-                                  children: [
-                                    jsxs('div', {
-                                      className: 'hw-connector-card-head',
-                                      children: [
-                                        jsxs('label', {
-                                          className: 'hw-checkbox-row',
-                                          children: [
-                                            jsx(Checkbox, {
-                                              checked: Boolean(rule.enabled),
-                                              onCheckedChange: (val) =>
-                                                updateTriageRule(idx, { enabled: Boolean(val) }),
-                                              'aria-label': `Enable Triage Rule ${
-                                                rule.title || idx + 1
-                                              } for ${routeId}`,
-                                            }),
-                                            jsx('span', { children: 'Enabled' }),
-                                          ],
-                                        }),
-                                        jsx(Button, {
-                                          type: 'button',
-                                          size: 'sm',
-                                          variant: 'outline',
-                                          onClick: () => removeTriageRule(idx),
-                                          children: 'Remove',
-                                        }),
-                                      ],
-                                    }),
-                                    jsxs('label', {
-                                      className: 'hw-field',
-                                      children: [
-                                        jsx('span', { className: 'hw-label', children: 'Title' }),
-                                        jsx(Input, {
-                                          type: 'text',
-                                          maxLength: MAX_TRIAGE_RULE_TITLE,
-                                          placeholder: 'Prioritize VIP sender emails',
-                                          value: rule.title,
-                                          onChange: (e) =>
-                                            updateTriageRule(idx, { title: e.target.value }),
-                                          'aria-label': `Triage Rule ${idx + 1} title for ${routeId}`,
-                                        }),
-                                      ],
-                                    }),
-                                    (() => {
-                                      const selectedSources = Array.isArray(rule.sources)
-                                        ? rule.sources
-                                        : []
-                                      const sourceFilterOptions = normalizeSourceList([
-                                        ...allSourceOptions,
-                                        ...draft.customSources.map((entry) => entry.name),
-                                        ...selectedSources,
-                                      ])
-                                      return jsxs('div', {
-                                        className: 'hw-field',
-                                        children: [
-                                          jsxs('div', {
-                                            className: 'hw-field-label-row',
-                                            children: [
-                                              jsx('span', {
-                                                className: 'hw-label',
-                                                children: 'Sources',
-                                              }),
-                                              selectedSources.length === 0
-                                                ? jsx('span', {
-                                                    className: 'hw-hint',
-                                                    children: 'All sources',
-                                                  })
-                                                : null,
-                                            ],
-                                          }),
-                                          jsx('div', {
-                                            className: 'hw-source-list',
-                                            children: sourceFilterOptions.map((sourceName) => {
-                                              const checked = selectedSources.includes(sourceName)
-                                              return jsxs(
-                                                'label',
-                                                {
-                                                  className: 'hw-source-chip hw-source-chip-sm',
-                                                  children: [
-                                                    jsx(Checkbox, {
-                                                      checked,
-                                                      onCheckedChange: (val) =>
-                                                        toggleTriageRuleSource(
-                                                          idx,
-                                                          sourceName,
-                                                          Boolean(val)
-                                                        ),
-                                                      'aria-label': `Filter Triage Rule ${
-                                                        rule.title || idx + 1
-                                                      } to source ${sourceName} for ${routeId}`,
-                                                    }),
-                                                    jsx('span', { children: sourceName }),
-                                                  ],
-                                                },
-                                                `tr-${rule.id || idx}-src-${sourceName}`
-                                              )
-                                            }),
-                                          }),
-                                        ],
-                                      })
-                                    })(),
-                                    jsxs('label', {
-                                      className: 'hw-field',
-                                      children: [
-                                        jsx('span', {
-                                          className: 'hw-label',
-                                          children: 'Instruction',
-                                        }),
-                                        jsx(Textarea, {
-                                          rows: 3,
-                                          maxLength: MAX_TRIAGE_RULE_INSTRUCTION,
-                                          placeholder:
-                                            'Describe when items from the selected sources should interrupt or stay silent.',
-                                          value: rule.instruction,
-                                          onChange: (e) =>
-                                            updateTriageRule(idx, { instruction: e.target.value }),
-                                          'aria-label': `Triage Rule ${idx + 1} instruction for ${routeId}`,
-                                        }),
-                                        jsx('span', {
-                                          className: 'hw-char-count',
-                                          children: `${rule.instruction.length} / ${MAX_TRIAGE_RULE_INSTRUCTION}`,
-                                        }),
-                                      ],
-                                    }),
-                                  ],
-                                },
-                                rule.id || `triage-rule-${idx}`
-                              )
-                            ),
-                          }),
-                      jsxs('div', {
-                        className: 'hw-status-bar',
-                        children: [
-                          jsx(Button, {
-                            type: 'button',
-                            size: 'sm',
-                            variant: 'outline',
-                            disabled: draft.triageRules.length >= MAX_TRIAGE_RULES,
-                            onClick: addTriageRule,
-                            children: '+ Add Triage Rule',
-                          }),
-                          jsx('span', {
-                            className: 'hw-hint',
-                            children: `${draft.triageRules.length} / ${MAX_TRIAGE_RULES} rules`,
-                          }),
-                        ],
-                      }),
-                    ],
-                  }),
-                ],
-              }),
-
-              /* 4. Auto-Actions */
-              jsxs(CollapsibleSection, {
-                title: 'Auto-Actions',
-                summary: autoActionsSummary,
-                open: sectionsOpen.autoActions,
-                onToggle: () => toggleSection('autoActions'),
-                children: [
-                  jsx('span', {
-                    className: 'hw-hint',
-                    children:
-                      'Enabled rules are injected when Waltz wakes the bound channel after triage so Hermes can execute matching actions without asking first (still respecting channel approvals and untrusted-excerpt safety). Click Save Settings to persist changes.',
-                  }),
-                  draft.autoActions.length === 0
-                    ? jsx('p', {
-                        className: 'hw-hint',
-                        children: 'No Auto-Actions configured for this route.',
-                      })
-                    : jsx('div', {
-                        className: 'hw-connector-list',
-                        children: draft.autoActions.map((action, idx) =>
-                          jsxs(
-                            'div',
-                            {
-                              className: 'hw-connector-card',
-                              children: [
-                                jsxs('div', {
-                                  className: 'hw-connector-card-head',
-                                  children: [
-                                    jsxs('label', {
-                                      className: 'hw-checkbox-row',
-                                      children: [
-                                        jsx(Checkbox, {
-                                          checked: Boolean(action.enabled),
-                                          onCheckedChange: (val) =>
-                                            updateAutoAction(idx, { enabled: Boolean(val) }),
-                                          'aria-label': `Enable Auto-Action ${
-                                            action.title || idx + 1
-                                          } for ${routeId}`,
-                                        }),
-                                        jsx('span', { children: 'Enabled' }),
-                                      ],
-                                    }),
-                                    jsx(Button, {
-                                      type: 'button',
-                                      size: 'sm',
-                                      variant: 'outline',
-                                      onClick: () => removeAutoAction(idx),
-                                      children: 'Remove',
-                                    }),
-                                  ],
-                                }),
-                                jsxs('label', {
-                                  className: 'hw-field',
-                                  children: [
-                                    jsx('span', { className: 'hw-label', children: 'Title' }),
-                                    jsx(Input, {
-                                      type: 'text',
-                                      maxLength: MAX_AUTO_ACTION_TITLE,
-                                      placeholder: 'Auto-RSVP team standups',
-                                      value: action.title,
-                                      onChange: (e) =>
-                                        updateAutoAction(idx, { title: e.target.value }),
-                                      'aria-label': `Auto-Action ${idx + 1} title for ${routeId}`,
-                                    }),
-                                  ],
-                                }),
-                                (() => {
-                                  const selectedSources = Array.isArray(action.sources)
-                                    ? action.sources
-                                    : []
-                                  const sourceFilterOptions = normalizeSourceList([
-                                    ...allSourceOptions,
-                                    ...draft.customSources.map((entry) => entry.name),
-                                    ...selectedSources,
-                                  ])
-                                  return jsxs('div', {
-                                    className: 'hw-field',
-                                    children: [
-                                      jsxs('div', {
-                                        className: 'hw-field-label-row',
-                                        children: [
-                                          jsx('span', { className: 'hw-label', children: 'Sources' }),
-                                          selectedSources.length === 0
-                                            ? jsx('span', {
-                                                className: 'hw-hint',
-                                                children: 'All sources',
-                                              })
-                                            : null,
-                                        ],
-                                      }),
-                                      jsx('div', {
-                                        className: 'hw-source-list',
-                                        children: sourceFilterOptions.map((sourceName) => {
-                                          const checked = selectedSources.includes(sourceName)
-                                          return jsxs(
-                                            'label',
-                                            {
-                                              className: 'hw-source-chip hw-source-chip-sm',
-                                              children: [
-                                                jsx(Checkbox, {
-                                                  checked,
-                                                  onCheckedChange: (val) =>
-                                                    toggleAutoActionSource(
-                                                      idx,
-                                                      sourceName,
-                                                      Boolean(val)
-                                                    ),
-                                                  'aria-label': `Filter Auto-Action ${
-                                                    action.title || idx + 1
-                                                  } to source ${sourceName} for ${routeId}`,
-                                                }),
-                                                jsx('span', { children: sourceName }),
-                                              ],
-                                            },
-                                            `aa-${action.id || idx}-src-${sourceName}`
-                                          )
-                                        }),
-                                      }),
-                                    ],
-                                  })
-                                })(),
-                                jsxs('label', {
-                                  className: 'hw-field',
-                                  children: [
-                                    jsx('span', { className: 'hw-label', children: 'Instruction' }),
-                                    jsx(Textarea, {
-                                      rows: 3,
-                                      maxLength: MAX_AUTO_ACTION_INSTRUCTION,
-                                      placeholder:
-                                        'When a matching event or email arrives, execute this action directly and report a concise summary.',
-                                      value: action.instruction,
-                                      onChange: (e) =>
-                                        updateAutoAction(idx, { instruction: e.target.value }),
-                                      'aria-label': `Auto-Action ${idx + 1} instruction for ${routeId}`,
-                                    }),
-                                    jsx('span', {
-                                      className: 'hw-char-count',
-                                      children: `${action.instruction.length} / ${MAX_AUTO_ACTION_INSTRUCTION}`,
-                                    }),
-                                  ],
-                                }),
-                              ],
-                            },
-                            action.id || `auto-action-${idx}`
-                          )
-                        ),
-                      }),
-                  jsxs('div', {
-                    className: 'hw-status-bar',
-                    children: [
-                      jsx(Button, {
-                        type: 'button',
-                        size: 'sm',
-                        variant: 'outline',
-                        disabled: draft.autoActions.length >= MAX_AUTO_ACTIONS,
-                        onClick: addAutoAction,
-                        children: '+ Add Auto-Action',
-                      }),
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children: `${draft.autoActions.length} / ${MAX_AUTO_ACTIONS} rules`,
-                      }),
-                    ],
-                  }),
-                ],
-              }),
-
-              /* 5. Inbox Sources (+ Nested Custom Connectors) */
-              jsxs(CollapsibleSection, {
-                title: 'Inbox Sources',
-                summary: inboxSourcesSummary,
-                open: sectionsOpen.inboxSources,
-                onToggle: () => toggleSection('inboxSources'),
-                children: [
-                  jsx('div', {
-                    className: 'hw-source-list',
-                    children: allSourceOptions.map((sourceName) => {
-                      const checked = draft.sources.includes(sourceName)
-                      return jsxs(
-                        'label',
-                        {
-                          className: 'hw-source-chip',
-                          children: [
-                            jsx(Checkbox, {
-                              checked,
-                              onCheckedChange: (val) => toggleSource(sourceName, Boolean(val)),
-                              'aria-label': `Enable ${sourceName} for ${routeId}`,
-                            }),
-                            jsx('span', { children: sourceName }),
-                          ],
-                        },
-                        sourceName
-                      )
-                    }),
-                  }),
-
-                  gcalEnabled
-                    ? jsxs('div', {
-                        className: 'hw-subpanel',
-                        children: [
-                          jsx('h4', {
-                            className: 'hw-subpanel-title',
-                            children: 'googlecalendar config',
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-3',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'calendar_id' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'primary',
-                                    value: draft.gcalCalendarId,
-                                    onChange: (e) =>
-                                      updateDraft({ gcalCalendarId: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', {
-                                    className: 'hw-label',
-                                    children: 'lookahead_hours',
-                                  }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    min: 1,
-                                    max: 720,
-                                    step: 1,
-                                    value: draft.gcalLookaheadHours,
-                                    onChange: (e) =>
-                                      updateDraft({ gcalLookaheadHours: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'max_results' }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    min: 1,
-                                    max: 100,
-                                    step: 1,
-                                    value: draft.gcalMaxResults,
-                                    onChange: (e) =>
-                                      updateDraft({ gcalMaxResults: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'single_events' }),
-                                  jsxs('span', {
-                                    className: 'hw-checkbox-row',
-                                    children: [
-                                      jsx(Checkbox, {
-                                        checked: Boolean(draft.gcalSingleEvents),
-                                        onCheckedChange: (val) =>
-                                          updateDraft({ gcalSingleEvents: Boolean(val) }),
-                                        'aria-label': `Expand recurring events (single_events) for ${routeId}`,
-                                      }),
-                                      jsx('span', {
-                                        children: 'Expand recurring series into instances',
-                                      }),
-                                    ],
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'order_by' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'startTime',
-                                    value: draft.gcalOrderBy,
-                                    onChange: (e) =>
-                                      updateDraft({ gcalOrderBy: e.target.value }),
-                                    'aria-label': `Google Calendar order_by for ${routeId}`,
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'track_vanished' }),
-                                  jsxs('span', {
-                                    className: 'hw-checkbox-row',
-                                    children: [
-                                      jsx(Checkbox, {
-                                        checked: Boolean(draft.gcalTrackVanished),
-                                        onCheckedChange: (val) =>
-                                          updateDraft({ gcalTrackVanished: Boolean(val) }),
-                                        'aria-label': `Track vanished events (track_vanished) for ${routeId}`,
-                                      }),
-                                      jsx('span', {
-                                        children: 'Refetch events that leave the poll window',
-                                      }),
-                                    ],
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', {
-                                    className: 'hw-label',
-                                    children: 'max_refetch_per_poll',
-                                  }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    min: 1,
-                                    max: 50,
-                                    step: 1,
-                                    placeholder: '10',
-                                    value: draft.gcalMaxRefetchPerPoll,
-                                    onChange: (e) =>
-                                      updateDraft({ gcalMaxRefetchPerPoll: e.target.value }),
-                                    'aria-label': `Google Calendar max_refetch_per_poll for ${routeId}`,
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('label', {
-                            className: 'hw-field',
-                            children: [
-                              jsx('span', {
-                                className: 'hw-label',
-                                children: 'extra_params (JSON)',
-                              }),
-                              jsx(Textarea, {
-                                rows: 2,
-                                className: 'hw-json-textarea',
-                                placeholder: '{"showDeleted": false}',
-                                value: draft.gcalExtraParams,
-                                onChange: (e) =>
-                                  updateDraft({ gcalExtraParams: e.target.value }),
-                                'aria-label': `Google Calendar extra_params JSON for ${routeId}`,
-                              }),
-                              (() => {
-                                const check = parseJsonObject(
-                                  draft.gcalExtraParams,
-                                  'Google Calendar extra_params'
-                                )
-                                return check.ok
-                                  ? null
-                                  : jsx('span', {
-                                      className: 'hw-status-err',
-                                      role: 'alert',
-                                      children: check.error,
-                                    })
-                              })(),
-                            ],
-                          }),
-                        ],
-                      })
-                    : null,
-
-                  gmailEnabled
-                    ? jsxs('div', {
-                        className: 'hw-subpanel',
-                        children: [
-                          jsx('h4', {
-                            className: 'hw-subpanel-title',
-                            children: 'gmail config',
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'query' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'in:inbox is:unread',
-                                    value: draft.gmailQuery,
-                                    onChange: (e) => updateDraft({ gmailQuery: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'max_results' }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    min: 1,
-                                    max: 100,
-                                    step: 1,
-                                    placeholder: '20',
-                                    value: draft.gmailMaxResults,
-                                    onChange: (e) =>
-                                      updateDraft({ gmailMaxResults: e.target.value }),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'track_vanished' }),
-                                  jsxs('span', {
-                                    className: 'hw-checkbox-row',
-                                    children: [
-                                      jsx(Checkbox, {
-                                        checked: Boolean(draft.gmailTrackVanished),
-                                        onCheckedChange: (val) =>
-                                          updateDraft({ gmailTrackVanished: Boolean(val) }),
-                                        'aria-label': `Track vanished messages (track_vanished) for ${routeId}`,
-                                      }),
-                                      jsx('span', {
-                                        children: 'Refetch messages that leave the query window',
-                                      }),
-                                    ],
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', {
-                                    className: 'hw-label',
-                                    children: 'max_refetch_per_poll',
-                                  }),
-                                  jsx(Input, {
-                                    type: 'number',
-                                    min: 1,
-                                    max: 50,
-                                    step: 1,
-                                    placeholder: '10',
-                                    value: draft.gmailMaxRefetchPerPoll,
-                                    onChange: (e) =>
-                                      updateDraft({ gmailMaxRefetchPerPoll: e.target.value }),
-                                    'aria-label': `Gmail max_refetch_per_poll for ${routeId}`,
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('label', {
-                            className: 'hw-field',
-                            children: [
-                              jsx('span', {
-                                className: 'hw-label',
-                                children: 'extra_params (JSON)',
-                              }),
-                              jsx(Textarea, {
-                                rows: 2,
-                                className: 'hw-json-textarea',
-                                placeholder: '{"include_spam_trash": false}',
-                                value: draft.gmailExtraParams,
-                                onChange: (e) =>
-                                  updateDraft({ gmailExtraParams: e.target.value }),
-                                'aria-label': `Gmail extra_params JSON for ${routeId}`,
-                              }),
-                              (() => {
-                                const check = parseJsonObject(
-                                  draft.gmailExtraParams,
-                                  'Gmail extra_params'
-                                )
-                                return check.ok
-                                  ? null
-                                  : jsx('span', {
-                                      className: 'hw-status-err',
-                                      role: 'alert',
-                                      children: check.error,
-                                    })
-                              })(),
-                            ],
-                          }),
-                        ],
-                      })
-                    : null,
-
-                  /* Nested CollapsibleSection: Custom Connectors */
-                  jsxs(CollapsibleSection, {
-                    title: 'Custom Connectors',
-                    summary: customConnectorsSummary,
-                    open: sectionsOpen.customConnectors,
-                    onToggle: () => toggleSection('customConnectors'),
-                    nested: true,
-                    children: [
-                      jsx('span', {
-                        className: 'hw-hint',
-                        children:
-                          'Poll additional read-only Hermes connector tools (LIST, GET, FETCH, SEARCH, QUERY, READ). Write/mutation tools are rejected. Click Save Settings to persist changes.',
-                      }),
-                      draft.customSources.length === 0
-                        ? jsx('p', {
-                            className: 'hw-hint',
-                            children: 'No custom connectors configured for this route.',
-                          })
-                        : jsx('div', {
-                            className: 'hw-connector-list',
-                            children: draft.customSources.map((src, idx) => {
-                              const paramsCheck = parseJsonObject(
-                                src.paramsText,
-                                `Custom connector "${src.name || idx + 1}" params`
-                              )
-                              return jsxs(
-                                'div',
-                                {
-                                  className: 'hw-connector-card',
-                                  children: [
-                                    jsxs('div', {
-                                      className: 'hw-connector-card-head',
-                                      children: [
-                                        jsx('h4', {
-                                          className: 'hw-subpanel-title',
-                                          children: src.name || `Custom Connector ${idx + 1}`,
-                                        }),
-                                        jsx(Button, {
-                                          type: 'button',
-                                          size: 'sm',
-                                          variant: 'outline',
-                                          onClick: () => removeCustomSource(idx),
-                                          children: 'Remove',
-                                        }),
-                                      ],
-                                    }),
-                                    jsxs('div', {
-                                      className: 'hw-field-grid-2',
-                                      children: [
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', { className: 'hw-label', children: 'name' }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'github-issues',
-                                              value: src.name,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, { name: e.target.value }),
-                                            }),
-                                          ],
-                                        }),
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', { className: 'hw-label', children: 'tool' }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'connectors__github__LIST_ISSUES',
-                                              value: src.tool,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, { tool: e.target.value }),
-                                            }),
-                                          ],
-                                        }),
-                                      ],
-                                    }),
-                                    jsxs('div', {
-                                      className: 'hw-field-grid-3',
-                                      children: [
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', {
-                                              className: 'hw-label',
-                                              children: 'items_path',
-                                            }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'data.items',
-                                              value: src.items_path,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, {
-                                                  items_path: e.target.value,
-                                                }),
-                                            }),
-                                          ],
-                                        }),
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', {
-                                              className: 'hw-label',
-                                              children: 'id_field',
-                                            }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'id',
-                                              value: src.id_field,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, {
-                                                  id_field: e.target.value,
-                                                }),
-                                            }),
-                                          ],
-                                        }),
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', {
-                                              className: 'hw-label',
-                                              children: 'title_field',
-                                            }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'title',
-                                              value: src.title_field,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, {
-                                                  title_field: e.target.value,
-                                                }),
-                                            }),
-                                          ],
-                                        }),
-                                      ],
-                                    }),
-                                    jsxs('div', {
-                                      className: 'hw-field-grid-2',
-                                      children: [
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', {
-                                              className: 'hw-label',
-                                              children: 'timestamp_field',
-                                            }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'updated_at',
-                                              value: src.timestamp_field,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, {
-                                                  timestamp_field: e.target.value,
-                                                }),
-                                            }),
-                                          ],
-                                        }),
-                                        jsxs('label', {
-                                          className: 'hw-field',
-                                          children: [
-                                            jsx('span', {
-                                              className: 'hw-label',
-                                              children: 'snippet_field',
-                                            }),
-                                            jsx(Input, {
-                                              type: 'text',
-                                              placeholder: 'body',
-                                              value: src.snippet_field,
-                                              onChange: (e) =>
-                                                updateCustomSource(idx, {
-                                                  snippet_field: e.target.value,
-                                                }),
-                                            }),
-                                          ],
-                                        }),
-                                      ],
-                                    }),
-                                    jsxs('label', {
-                                      className: 'hw-field',
-                                      children: [
-                                        jsx('span', {
-                                          className: 'hw-label',
-                                          children: 'params (JSON)',
-                                        }),
-                                        jsx(Textarea, {
-                                          rows: 2,
-                                          className: 'hw-json-textarea',
-                                          placeholder: '{}',
-                                          value: src.paramsText,
-                                          onChange: (e) =>
-                                            updateCustomSource(idx, { paramsText: e.target.value }),
-                                        }),
-                                        paramsCheck.ok
-                                          ? null
-                                          : jsx('span', {
-                                              className: 'hw-status-err',
-                                              role: 'alert',
-                                              children: paramsCheck.error,
-                                            }),
-                                      ],
-                                    }),
-                                  ],
-                                },
-                                `connector-${idx}`
-                              )
-                            }),
-                          }),
-                      jsxs('div', {
-                        className: 'hw-subpanel',
-                        children: [
-                          jsx('h4', {
-                            className: 'hw-subpanel-title',
-                            children: 'Add Custom Connector',
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'name' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'github-issues',
-                                    value: newConnector.name,
-                                    onChange: (e) => {
-                                      setConnectorFeedback(null)
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { name: e.target.value })
-                                      )
-                                    },
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'tool' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'connectors__github__LIST_ISSUES',
-                                    value: newConnector.tool,
-                                    onChange: (e) => {
-                                      setConnectorFeedback(null)
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { tool: e.target.value })
-                                      )
-                                    },
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-3',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'items_path' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'data.items',
-                                    value: newConnector.items_path,
-                                    onChange: (e) =>
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { items_path: e.target.value })
-                                      ),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'id_field' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'id',
-                                    value: newConnector.id_field,
-                                    onChange: (e) =>
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { id_field: e.target.value })
-                                      ),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'title_field' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'title',
-                                    value: newConnector.title_field,
-                                    onChange: (e) =>
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { title_field: e.target.value })
-                                      ),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-field-grid-2',
-                            children: [
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', {
-                                    className: 'hw-label',
-                                    children: 'timestamp_field',
-                                  }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'updated_at',
-                                    value: newConnector.timestamp_field,
-                                    onChange: (e) =>
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, {
-                                          timestamp_field: e.target.value,
-                                        })
-                                      ),
-                                  }),
-                                ],
-                              }),
-                              jsxs('label', {
-                                className: 'hw-field',
-                                children: [
-                                  jsx('span', { className: 'hw-label', children: 'snippet_field' }),
-                                  jsx(Input, {
-                                    type: 'text',
-                                    placeholder: 'body',
-                                    value: newConnector.snippet_field,
-                                    onChange: (e) =>
-                                      setNewConnector((prev) =>
-                                        Object.assign({}, prev, { snippet_field: e.target.value })
-                                      ),
-                                  }),
-                                ],
-                              }),
-                            ],
-                          }),
-                          jsxs('label', {
-                            className: 'hw-field',
-                            children: [
-                              jsx('span', { className: 'hw-label', children: 'params (JSON)' }),
-                              jsx(Textarea, {
-                                rows: 2,
-                                className: 'hw-json-textarea',
-                                placeholder: '{"state": "open"}',
-                                value: newConnector.paramsText,
-                                onChange: (e) => {
-                                  setConnectorFeedback(null)
-                                  setNewConnector((prev) =>
-                                    Object.assign({}, prev, { paramsText: e.target.value })
-                                  )
-                                },
-                              }),
-                            ],
-                          }),
-                          jsxs('div', {
-                            className: 'hw-status-bar',
-                            children: [
-                              jsx(Button, {
-                                type: 'button',
-                                size: 'sm',
-                                variant: 'outline',
-                                onClick: handleAddConnectorSource,
-                                children: 'Add Custom Connector',
-                              }),
-                              connectorFeedback
-                                ? jsx('span', {
-                                    role: connectorFeedback.kind === 'error' ? 'alert' : 'status',
-                                    className:
-                                      connectorFeedback.kind === 'error'
-                                        ? 'hw-status-err'
-                                        : 'hw-status-ok',
-                                    children: connectorFeedback.text,
-                                  })
-                                : null,
-                            ],
-                          }),
-                        ],
-                      }),
-                    ],
-                  }),
-                ],
+              jsx(SourceConfigSection, {
+                routeId,
+                draft,
+                updateDraft,
+                allSourceOptions,
+                toggleSource,
+                gmailEnabled,
+                gcalEnabled,
+                inboxSourcesSummary,
+                customConnectorsSummary,
+                sectionsOpen,
+                toggleSection,
+                updateCustomSource,
+                removeCustomSource,
+                newConnector,
+                setNewConnector,
+                connectorFeedback,
+                setConnectorFeedback,
+                handleAddConnectorSource,
               }),
             ],
           }),
-
-          /* 5. Active Follow-Up Timers */
-          jsxs(CollapsibleSection, {
-            title: 'Active Follow-Up Timers',
-            summary: timersSummary,
-            open: sectionsOpen.timers,
-            onToggle: () => toggleSection('timers'),
-            children: [
-              activeTimers.length === 0
-                ? jsx('p', { className: 'hw-hint', children: 'No pending follow-up timers.' })
-                : jsx('div', {
-                    className: 'hw-timer-list',
-                    children: activeTimers.map((timer) => {
-                      const itemSource =
-                        typeof timer.item_source === 'string' && timer.item_source.trim()
-                          ? timer.item_source.trim()
-                          : ''
-                      const itemId =
-                        typeof timer.item_id === 'string' && timer.item_id.trim()
-                          ? timer.item_id.trim()
-                          : ''
-                      const snapshot =
-                        timer && timer.item_snapshot && typeof timer.item_snapshot === 'object'
-                          ? timer.item_snapshot
-                          : null
-                      const inboxMeta =
-                        snapshot && snapshot.metadata && typeof snapshot.metadata === 'object'
-                          ? snapshot.metadata
-                          : null
-                      const linkedTitle = inboxMeta
-                        ? [inboxMeta.title, inboxMeta.subject, inboxMeta.summary, inboxMeta.label].find(
-                            (v) => typeof v === 'string' && v.trim()
-                          ) || ''
-                        : ''
-                      const linkedSender = inboxMeta
-                        ? [inboxMeta.sender, inboxMeta.organizer].find(
-                            (v) => typeof v === 'string' && v.trim()
-                          ) || ''
-                        : ''
-                      return jsxs(
-                        'div',
-                        {
-                          className: 'hw-timer-row',
-                          children: [
-                            jsxs('div', {
-                              className: 'hw-timer-info',
-                              children: [
-                                jsx('span', { className: 'hw-timer-title', children: timer.title }),
-                                jsxs('span', {
-                                  className: 'hw-timer-meta',
-                                  children: [
-                                    `Due: ${formatTimestamp(timer.due_at)} · ID: `,
-                                    jsx('code', { className: 'hw-mono', children: timer.id }),
-                                  ],
-                                }),
-                                itemSource && itemId
-                                  ? jsxs('span', {
-                                      className: 'hw-timer-meta',
-                                      children: [
-                                        `Item: ${itemSource} · `,
-                                        jsx('code', {
-                                          className: 'hw-mono',
-                                          children: itemId,
-                                        }),
-                                        snapshot && snapshot.found === false
-                                          ? ' · Reference only'
-                                          : [
-                                              linkedTitle,
-                                              linkedSender ? `(${linkedSender})` : '',
-                                            ]
-                                              .filter(Boolean)
-                                              .join(' ')
-                                            ? ` · ${[
-                                                linkedTitle,
-                                                linkedSender ? `(${linkedSender})` : '',
-                                              ]
-                                                .filter(Boolean)
-                                                .join(' ')}`
-                                            : '',
-                                      ],
-                                    })
-                                  : null,
-                              ],
-                            }),
-                            jsx(Button, {
-                              type: 'button',
-                              size: 'sm',
-                              variant: 'outline',
-                              disabled: cancellingTimerId === timer.id,
-                              onClick: () => void handleCancelTimer(timer.id),
-                              children: cancellingTimerId === timer.id ? 'Cancelling…' : 'Cancel',
-                            }),
-                          ],
-                        },
-                        timer.id
-                      )
-                    }),
-                  }),
-              jsxs('form', {
-                onSubmit: handleAddTimer,
-                className: 'hw-inline-form',
-                children: [
-                  jsxs('label', {
-                    className: 'hw-field hw-inline-grow',
-                    children: [
-                      jsx('span', { className: 'hw-label', children: 'Add Follow-up' }),
-                      jsx(Input, {
-                        type: 'text',
-                        placeholder: 'Check whether the dentist confirmed Thursday',
-                        value: followupTitle,
-                        onChange: (e) => {
-                          setTimerFeedback(null)
-                          setFollowupTitle(e.target.value)
-                        },
-                        'aria-label': `Follow-up title for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsxs('label', {
-                    className: 'hw-field hw-inline-delay',
-                    children: [
-                      jsx('span', { className: 'hw-label', children: 'Delay (e.g. 1h30m, 45m, 2d)' }),
-                      jsx(Input, {
-                        type: 'text',
-                        placeholder: '1h30m',
-                        value: followupDelay,
-                        onChange: (e) => {
-                          setTimerFeedback(null)
-                          setFollowupDelay(e.target.value)
-                        },
-                        'aria-label': `Follow-up delay for ${routeId}`,
-                      }),
-                    ],
-                  }),
-                  jsx(Button, {
-                    type: 'submit',
-                    size: 'sm',
-                    disabled: addingTimer,
-                    children: addingTimer ? 'Adding…' : 'Add',
-                  }),
-                ],
-              }),
-              timerFeedback
-                ? jsx('span', {
-                    role: timerFeedback.kind === 'error' ? 'alert' : 'status',
-                    className:
-                      timerFeedback.kind === 'error' ? 'hw-status-err' : 'hw-status-ok',
-                    children: timerFeedback.text,
-                  })
-                : null,
-            ],
-          }),
-
-          /* 6. Recent Wake Runs & Source Errors */
-          jsxs(CollapsibleSection, {
-            title: 'Recent Wake Runs & Source Errors',
-            summary: runsSummary,
-            summaryTone: runsSummaryTone,
-            open: sectionsOpen.runs,
-            onToggle: () => toggleSection('runs'),
-            children: [
-              runsError
-                ? jsxs('div', {
-                    className: 'hw-status-bar',
-                    role: 'alert',
-                    children: [
-                      jsx('span', { className: 'hw-status-err', children: runsError }),
-                      jsx(Button, {
-                        type: 'button',
-                        size: 'sm',
-                        variant: 'outline',
-                        disabled: runsLoading,
-                        onClick: () => void fetchRunsPage(runsOffset),
-                        children: 'Retry',
-                      }),
-                    ],
-                  })
-                : null,
-              runsTotal === 0 && runsPage.length === 0
-                ? jsx('p', { className: 'hw-hint', children: 'No wake runs recorded yet.' })
-                : jsx('div', {
-                    className: 'hw-runs-table-wrap',
-                    children: jsxs('table', {
-                      className: 'hw-runs-table',
-                      children: [
-                        jsx('thead', {
-                          children: jsxs('tr', {
-                            children: [
-                              jsx('th', { children: 'Trigger' }),
-                              jsx('th', { children: 'Decision' }),
-                              jsx('th', { children: 'Fetched' }),
-                              jsx('th', { children: 'Changed' }),
-                              jsx('th', { children: 'Due Timers' }),
-                              jsx('th', { children: 'Finished' }),
-                              jsx('th', { children: 'Source Errors' }),
-                            ],
-                          }),
-                        }),
-                        jsx('tbody', {
-                          children: runsPage.flatMap((run) => {
-                            const errs = Array.isArray(run.source_errors) ? run.source_errors : []
-                            const isExpanded = expandedRunId === run.id
-                            const rows = [
-                              jsxs(
-                                'tr',
-                                {
-                                  className: isExpanded
-                                    ? 'hw-run-row hw-run-row-selected'
-                                    : 'hw-run-row',
-                                  onClick: () => handleToggleRun(run.id),
-                                  title: 'Click to inspect run trace',
-                                  children: [
-                                    jsxs('td', {
-                                      children: [
-                                        jsx('span', {
-                                          className: 'hw-run-chevron',
-                                          'aria-hidden': 'true',
-                                          children: isExpanded ? '▾' : '▸',
-                                        }),
-                                        run.trigger || 'poll',
-                                      ],
-                                    }),
-                                    jsx('td', {
-                                      children: jsx(Badge, {
-                                        variant: decisionVariant(run.decision),
-                                        children: run.decision || 'unknown',
-                                      }),
-                                    }),
-                                    jsx('td', {
-                                      children:
-                                        run.fetched_items != null
-                                          ? String(run.fetched_items)
-                                          : '—',
-                                    }),
-                                    jsx('td', { children: String(run.changed_events ?? 0) }),
-                                    jsx('td', { children: String(run.due_timers ?? 0) }),
-                                    jsx('td', { children: formatTimestamp(run.finished_at) }),
-                                    jsx('td', {
-                                      children:
-                                        errs.length === 0
-                                          ? '—'
-                                          : jsx('ul', {
-                                              className: 'hw-error-list',
-                                              children: errs.map((errItem, idx) =>
-                                                jsx(
-                                                  'li',
-                                                  { children: formatSourceError(errItem) },
-                                                  `${run.id}-err-${idx}`
-                                                )
-                                              ),
-                                            }),
-                                    }),
-                                  ],
-                                },
-                                String(run.id)
-                              ),
-                            ]
-                            if (isExpanded) {
-                              rows.push(
-                                jsx(
-                                  'tr',
-                                  {
-                                    children: jsx('td', {
-                                      colSpan: 7,
-                                      className: 'hw-run-detail-cell',
-                                      children: jsx(RunInspectorPanel, {
-                                        detail: runDetails[run.id] || null,
-                                        loading: loadingRunId === run.id,
-                                        error: runDetailErrors[run.id] || null,
-                                        onRetry: () => void fetchRunDetail(run.id),
-                                      }),
-                                    }),
-                                  },
-                                  `${run.id}-detail`
-                                )
-                              )
-                            }
-                            return rows
-                          }),
-                        }),
-                      ],
-                    }),
-                  }),
-              runsTotal > 0
-                ? jsxs('div', {
-                    className: 'hw-pagination',
-                    children: [
-                      jsx('span', {
-                        children:
-                          runsPage.length > 0
-                            ? `Showing ${runsOffset + 1}–${runsOffset + runsPage.length} of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`
-                            : `Showing 0 of ${runsTotal}${runsLoading ? ' (Loading…)' : ''}`,
-                      }),
-                      jsxs('div', {
-                        className: 'hw-pagination-actions',
-                        children: [
-                          jsx(Button, {
-                            type: 'button',
-                            size: 'sm',
-                            variant: 'outline',
-                            disabled: runsLoading || runsOffset <= 0,
-                            onClick: () => handleChangeRunsPage(runsOffset - RUNS_PAGE_SIZE),
-                            children: 'Prev',
-                          }),
-                          jsx(Button, {
-                            type: 'button',
-                            size: 'sm',
-                            variant: 'outline',
-                            disabled: runsLoading || runsOffset + runsPage.length >= runsTotal,
-                            onClick: () => handleChangeRunsPage(runsOffset + RUNS_PAGE_SIZE),
-                            children: 'Next',
-                          }),
-                        ],
-                      }),
-                    ],
-                  })
-                : null,
-            ],
+          jsx(RouteActivitySection, {
+            routeId,
+            sectionsOpen,
+            toggleSection,
+            timersSummary,
+            activeTimers,
+            cancellingTimerId,
+            handleCancelTimer,
+            handleAddTimer,
+            followupTitle,
+            setFollowupTitle,
+            followupDelay,
+            setFollowupDelay,
+            addingTimer,
+            timerFeedback,
+            setTimerFeedback,
+            runsSummary,
+            runsSummaryTone,
+            runsError,
+            runsLoading,
+            runsOffset,
+            runsTotal,
+            runsPage,
+            fetchRunsPage,
+            expandedRunId,
+            handleToggleRun,
+            runDetails,
+            loadingRunId,
+            runDetailErrors,
+            fetchRunDetail,
+            handleChangeRunsPage,
           }),
         ],
       }),
