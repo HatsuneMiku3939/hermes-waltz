@@ -13,6 +13,7 @@ from waltz.sources.generic_mcp import GenericMcpSource
 from waltz.sources.generic_plugin import GenericPluginSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
+from waltz.sources.item_mapping import FieldMapping
 from waltz.sources.mcp_port import McpToolPort
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.plugin_port import PluginToolPort
@@ -81,26 +82,20 @@ def _build_gmail(
     )
 
 
-def _build_connector(
+def _parse_generic_source_spec(
+    source_kind: str,
     config: dict[str, Any],
-    connector: ConnectorPort | None,
-    clock: Clock | None,
-) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'connector' requires a ConnectorPort instance.")
+) -> tuple[str, str, dict[str, Any] | None, FieldMapping]:
+    """Validate common tool/name/params fields and build FieldMapping for generic sources."""
     raw_tool = config.get("tool")
     if not isinstance(raw_tool, str) or not raw_tool.strip():
-        raise ValueError("Source 'connector' requires a non-empty 'tool' string.")
+        raise ValueError(f"Source '{source_kind}' requires a non-empty 'tool' string.")
     raw_name = config.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
-        raise ValueError("Source 'connector' requires a non-empty 'name' string.")
+        raise ValueError(f"Source '{source_kind}' requires a non-empty 'name' string.")
     raw_params = config.get("params")
     params = dict(raw_params) if isinstance(raw_params, dict) else None
-    return GenericConnectorSource(
-        connector=connector,
-        tool=raw_tool.strip(),
-        name=raw_name.strip(),
-        params=params,
+    mapping = FieldMapping.from_raw(
         items_path=str(config.get("items_path", "") or ""),
         id_field=str(config.get("id_field", "id") or "id"),
         title_field=str(config.get("title_field", "title") or "title"),
@@ -109,6 +104,24 @@ def _build_connector(
         thread_field=str(config.get("thread_field", "") or ""),
         participants_field=str(config.get("participants_field", "") or ""),
         due_field=str(config.get("due_field", "") or ""),
+    )
+    return raw_tool.strip(), raw_name.strip(), params, mapping
+
+
+def _build_connector(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+) -> SourceAdapter:
+    if connector is None:
+        raise ValueError("Source 'connector' requires a ConnectorPort instance.")
+    tool, name, params, field_mapping = _parse_generic_source_spec("connector", config)
+    return GenericConnectorSource(
+        connector=connector,
+        tool=tool,
+        name=name,
+        params=params,
+        field_mapping=field_mapping,
         clock=clock,
     )
 
@@ -125,28 +138,14 @@ def _build_mcp(
     raw_server = config.get("server")
     if not isinstance(raw_server, str) or not raw_server.strip():
         raise ValueError("Source 'mcp' requires a non-empty 'server' string.")
-    raw_tool = config.get("tool")
-    if not isinstance(raw_tool, str) or not raw_tool.strip():
-        raise ValueError("Source 'mcp' requires a non-empty 'tool' string.")
-    raw_name = config.get("name")
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raise ValueError("Source 'mcp' requires a non-empty 'name' string.")
-    raw_params = config.get("params")
-    params = dict(raw_params) if isinstance(raw_params, dict) else None
+    tool, name, params, field_mapping = _parse_generic_source_spec("mcp", config)
     return GenericMcpSource(
         mcp_port=mcp_port,
         server=raw_server.strip(),
-        tool=raw_tool.strip(),
-        name=raw_name.strip(),
+        tool=tool,
+        name=name,
         params=params,
-        items_path=str(config.get("items_path", "") or ""),
-        id_field=str(config.get("id_field", "id") or "id"),
-        title_field=str(config.get("title_field", "title") or "title"),
-        timestamp_field=str(config.get("timestamp_field", "") or ""),
-        snippet_field=str(config.get("snippet_field", "") or ""),
-        thread_field=str(config.get("thread_field", "") or ""),
-        participants_field=str(config.get("participants_field", "") or ""),
-        due_field=str(config.get("due_field", "") or ""),
+        field_mapping=field_mapping,
         clock=clock,
     )
 
@@ -160,27 +159,13 @@ def _build_plugin(
     del connector
     if plugin_port is None:
         raise ValueError("Source 'plugin' requires a PluginToolPort instance.")
-    raw_tool = config.get("tool")
-    if not isinstance(raw_tool, str) or not raw_tool.strip():
-        raise ValueError("Source 'plugin' requires a non-empty 'tool' string.")
-    raw_name = config.get("name")
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raise ValueError("Source 'plugin' requires a non-empty 'name' string.")
-    raw_params = config.get("params")
-    params = dict(raw_params) if isinstance(raw_params, dict) else None
+    tool, name, params, field_mapping = _parse_generic_source_spec("plugin", config)
     return GenericPluginSource(
         plugin_port=plugin_port,
-        tool=raw_tool.strip(),
-        name=raw_name.strip(),
+        tool=tool,
+        name=name,
         params=params,
-        items_path=str(config.get("items_path", "") or ""),
-        id_field=str(config.get("id_field", "id") or "id"),
-        title_field=str(config.get("title_field", "title") or "title"),
-        timestamp_field=str(config.get("timestamp_field", "") or ""),
-        snippet_field=str(config.get("snippet_field", "") or ""),
-        thread_field=str(config.get("thread_field", "") or ""),
-        participants_field=str(config.get("participants_field", "") or ""),
-        due_field=str(config.get("due_field", "") or ""),
+        field_mapping=field_mapping,
         clock=clock,
     )
 

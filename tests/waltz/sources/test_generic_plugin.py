@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from waltz.sources.generic_plugin import GenericPluginSource
+from waltz.sources.item_mapping import FieldMapping
 from waltz.sources.registry import SourceRegistry
 from waltz.sources.validation import (
     validate_custom_sources,
@@ -60,8 +61,7 @@ class TestGenericPluginSource(unittest.TestCase):
             tool="custom_list_tasks",
             name="custom_tasks",
             params={"limit": 10},
-            items_path="items",
-            snippet_field="notes",
+            field_mapping=FieldMapping(items_path="items", snippet_field="notes"),
             clock=FakeClock(),
         )
         items, err = source.poll()
