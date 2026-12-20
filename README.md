@@ -398,6 +398,7 @@ hermes-waltz/
 - [Design Principles (`docs/design/000-principles.md`)](docs/design/000-principles.md)
 - [Kernel & Plugin Architecture (`docs/design/001-architecture.md`)](docs/design/001-architecture.md)
 - [Multi-Profile Isolation (`docs/design/003-multi-profile-isolation.md`)](docs/design/003-multi-profile-isolation.md)
+- [Security Model & Trust Boundaries (`docs/design/006-security-model.md`)](docs/design/006-security-model.md)
 - [Changelog (`CHANGELOG.md`)](CHANGELOG.md)
 
 ---
