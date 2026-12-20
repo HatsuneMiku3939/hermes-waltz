@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildRebindPrompt,
   decisionVariant,
   errorMessage,
   formatJsonObject,
@@ -14,6 +15,7 @@ import {
   normalizeSourceName,
   parseJsonObject,
   readSourceConfig,
+  summarizeDeliveryHealth,
 } from '../src/formatters.mjs'
 
 test('normalizeSourceName and normalizeSourceList handle strings and objects', () => {
@@ -53,6 +55,7 @@ test('formatJsonObject and parseJsonObject validate JSON objects strictly', () =
 
 test('badge variants and helper formatters return expected shapes', () => {
   assert.equal(decisionVariant('DELIVERED'), 'default')
+  assert.equal(decisionVariant('OUTBOX_EXPIRED'), 'destructive')
   assert.equal(decisionVariant('TRIAGE_ERROR'), 'destructive')
   assert.equal(decisionVariant('SILENT'), 'secondary')
 
@@ -88,4 +91,53 @@ test('formatTimestamp and formatTimeUntil handle missing, past, and future times
   assert.equal(formatTimeUntil(new Date(Date.now() - 60_000).toISOString()), null)
   assert.equal(formatTimeUntil(new Date(Date.now() + 20_000).toISOString()), '<1m')
   assert.match(formatTimeUntil(new Date(Date.now() + 3_700_000).toISOString()), /^1h/)
+})
+
+test('buildRebindPrompt and summarizeDeliveryHealth cover healthy, unreachable, and verifying states', () => {
+  assert.equal(
+    buildRebindPrompt('work'),
+    'Re-bind my Waltz route "work" to this chat using waltz_bind with must_exist=true.',
+  )
+  assert.equal(summarizeDeliveryHealth(null, 'personal'), null)
+  assert.equal(summarizeDeliveryHealth({ status: 'healthy', warning: false }, 'personal'), null)
+  assert.equal(summarizeDeliveryHealth({ status: 'degraded', warning: false }, 'personal'), null)
+
+  const unreachable = summarizeDeliveryHealth(
+    {
+      status: 'unreachable',
+      warning: true,
+      awaiting_verification: false,
+      consecutive_failures: 3,
+      expired_outbox_count: 1,
+      last_error_at: '2026-12-20T09:55:00Z',
+      last_error: 'Delivery adapter returned False',
+      warning_message: 'Channel unreachable.',
+    },
+    'personal',
+  )
+  assert.ok(unreachable)
+  assert.equal(unreachable.badgeLabel, 'Channel Unreachable')
+  assert.equal(unreachable.badgeVariant, 'destructive')
+  assert.equal(unreachable.awaitingVerification, false)
+  assert.equal(unreachable.message, 'Channel unreachable.')
+  assert.ok(unreachable.metaParts.some((part) => part.includes('3 consecutive failures')))
+  assert.ok(unreachable.metaParts.some((part) => part.includes('1 expired delivery')))
+  assert.ok(unreachable.prompt.includes('route "personal"'))
+
+  const verifying = summarizeDeliveryHealth(
+    {
+      status: 'unreachable',
+      warning: true,
+      awaiting_verification: true,
+      consecutive_failures: 3,
+      expired_outbox_count: 0,
+      last_error: 'old error',
+    },
+    'work',
+  )
+  assert.ok(verifying)
+  assert.equal(verifying.badgeLabel, 'Re-bound · Verifying')
+  assert.equal(verifying.badgeVariant, 'outline')
+  assert.equal(verifying.awaitingVerification, true)
+  assert.match(verifying.title, /waiting for delivery verification/)
 })

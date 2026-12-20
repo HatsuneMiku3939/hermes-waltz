@@ -30,6 +30,7 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 - **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
 - **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Triage Rules` and `Custom Connectors` sections) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
+- **Per-Route Unreachable-Channel Warning Banner**: When `delivery_health.warning` is `true` (3 consecutive delivery failures or at least 1 expired outbox delivery), the card header displays a `Channel Unreachable` badge (or `Re-bound · Verifying` when `awaiting_verification` is `true` after a chat-initiated re-bind) and an alert banner showing failure/expiry counts, last error details, and a one-click **Copy Re-bind Prompt** button (`waltz_bind` with `must_exist=true`). `session_key` remains read-only in the Webapp; once delivery succeeds on the new channel, the warning clears automatically.
 
 Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus nested collapsible **`Triage Rules`** inside **`Triage`** and **`Custom Connectors`** inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 

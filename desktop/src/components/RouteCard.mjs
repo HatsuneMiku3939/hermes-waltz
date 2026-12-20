@@ -37,6 +37,7 @@ import {
   formatTimestamp,
   normalizeSourceList,
   parseJsonObject,
+  summarizeDeliveryHealth,
 } from '../formatters.mjs'
 import { CollapsibleSection } from './CollapsibleSection.mjs'
 import { RunInspectorPanel } from './RunInspectorPanel.mjs'
@@ -51,6 +52,11 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
   const routeSourceErrors = Array.isArray(entry.source_errors) ? entry.source_errors : []
   const trackedCount = Number(entry.tracked_events_count || 0)
   const pendingManualWake = Boolean(route.pending_manual_wake)
+  const deliveryHealth =
+    entry.delivery_health && typeof entry.delivery_health === 'object'
+      ? entry.delivery_health
+      : null
+  const deliveryWarning = summarizeDeliveryHealth(deliveryHealth, routeId)
   const summaryStats =
     entry.summary_stats && typeof entry.summary_stats === 'object' ? entry.summary_stats : null
   const stats24h = summaryStats && summaryStats['24h'] ? summaryStats['24h'] : null
@@ -81,6 +87,22 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
   const [wakeFeedback, setWakeFeedback] = useState(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [copiedRebindPrompt, setCopiedRebindPrompt] = useState(false)
+
+  const handleCopyRebindPrompt = async () => {
+    if (!deliveryWarning) {
+      return
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(deliveryWarning.prompt)
+        setCopiedRebindPrompt(true)
+        setTimeout(() => setCopiedRebindPrompt(false), 2500)
+      }
+    } catch {
+      setCopiedRebindPrompt(false)
+    }
+  }
 
   const [followupTitle, setFollowupTitle] = useState('')
   const [followupDelay, setFollowupDelay] = useState('1h')
@@ -1132,6 +1154,12 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
                         }`,
                       })
                     : null,
+                  deliveryWarning
+                    ? jsx(Badge, {
+                        variant: deliveryWarning.badgeVariant,
+                        children: deliveryWarning.badgeLabel,
+                      })
+                    : null,
                 ],
               }),
               jsxs('div', {
@@ -1219,6 +1247,54 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
                         children: saveFeedback.text,
                       })
                     : null,
+                ],
+              })
+            : null,
+          deliveryWarning
+            ? jsxs('div', {
+                role: 'alert',
+                className: deliveryWarning.awaitingVerification
+                  ? 'hw-delivery-banner hw-delivery-banner-verifying'
+                  : 'hw-delivery-banner',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-delivery-banner-top',
+                    children: [
+                      jsx('strong', {
+                        className: 'hw-delivery-banner-title',
+                        children: deliveryWarning.title,
+                      }),
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        onClick: () => void handleCopyRebindPrompt(),
+                        children: copiedRebindPrompt ? 'Copied Prompt' : 'Copy Re-bind Prompt',
+                      }),
+                    ],
+                  }),
+                  jsx('p', {
+                    className: 'hw-delivery-banner-msg',
+                    children: deliveryWarning.message,
+                  }),
+                  deliveryWarning.metaParts.length > 0
+                    ? jsx('div', {
+                        className: 'hw-delivery-banner-meta',
+                        children: deliveryWarning.metaParts.join(' · '),
+                      })
+                    : null,
+                  jsxs('div', {
+                    className: 'hw-delivery-banner-hint',
+                    children: [
+                      jsx('span', {
+                        children: 'Open a new target chat and send: ',
+                      }),
+                      jsx('code', {
+                        className: 'hw-mono hw-delivery-prompt',
+                        children: deliveryWarning.prompt,
+                      }),
+                    ],
+                  }),
                 ],
               })
             : null,

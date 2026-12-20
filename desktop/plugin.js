@@ -583,6 +583,69 @@ const CSS = `
   color: var(--ui-accent, var(--ui-text-primary));
 }
 
+.hw-delivery-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-red, var(--ui-stroke-secondary));
+  border-left: 3px solid var(--ui-red, var(--ui-stroke-secondary));
+  background: var(--ui-surface-background);
+}
+
+.hw-delivery-banner-verifying {
+  border-color: var(--ui-accent, var(--ui-stroke-secondary));
+  border-left-color: var(--ui-accent, var(--ui-stroke-secondary));
+}
+
+.hw-delivery-banner-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-delivery-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-red, var(--ui-text-primary));
+}
+
+.hw-delivery-banner-verifying .hw-delivery-banner-title {
+  color: var(--ui-accent, var(--ui-text-primary));
+}
+
+.hw-delivery-banner-msg {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ui-text-primary);
+}
+
+.hw-delivery-banner-meta {
+  font-size: 11.5px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-delivery-banner-hint {
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hw-delivery-prompt {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ui-surface-secondary);
+  border: 1px solid var(--ui-stroke-secondary);
+  color: var(--ui-text-primary);
+}
+
 .hw-timer-list {
   display: flex;
   flex-direction: column;
@@ -1038,6 +1101,7 @@ function decisionVariant(decision) {
   }
   if (
     value === 'DELIVERY_FAILED' ||
+    value === 'OUTBOX_EXPIRED' ||
     value === 'TRIAGE_ERROR' ||
     value === 'ERROR' ||
     value === 'FAILED'
@@ -1115,6 +1179,48 @@ function formatSummaryWindow(stats) {
     parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
   }
   return parts.join(' · ')
+}
+
+function buildRebindPrompt(routeId) {
+  const safeId = String(routeId || '').trim() || 'personal'
+  return `Re-bind my Waltz route "${safeId}" to this chat using waltz_bind with must_exist=true.`
+}
+
+function summarizeDeliveryHealth(deliveryHealth, routeId) {
+  if (!deliveryHealth || typeof deliveryHealth !== 'object' || !deliveryHealth.warning) {
+    return null
+  }
+  const awaitingVerification = Boolean(deliveryHealth.awaiting_verification)
+  const failures = Number(deliveryHealth.consecutive_failures || 0)
+  const expired = Number(deliveryHealth.expired_outbox_count || 0)
+  const metaParts = []
+  if (failures > 0) {
+    metaParts.push(`${failures} consecutive ${failures === 1 ? 'failure' : 'failures'}`)
+  }
+  if (expired > 0) {
+    metaParts.push(`${expired} expired ${expired === 1 ? 'delivery' : 'deliveries'}`)
+  }
+  if (deliveryHealth.last_error_at) {
+    metaParts.push(`last error ${formatTimestamp(deliveryHealth.last_error_at)}`)
+  }
+  if (deliveryHealth.last_error) {
+    metaParts.push(String(deliveryHealth.last_error))
+  }
+  const safeId = String(routeId || '').trim() || 'personal'
+  const fallbackMessage = awaitingVerification
+    ? `Route '${safeId}' was re-bound to a new channel and is waiting for its first successful delivery to clear this warning.`
+    : `Deliveries to the bound channel for route '${safeId}' have repeatedly failed or expired. The channel may have been deleted, archived, or become unreachable.`
+  return {
+    awaitingVerification,
+    badgeLabel: awaitingVerification ? 'Re-bound · Verifying' : 'Channel Unreachable',
+    badgeVariant: awaitingVerification ? 'outline' : 'destructive',
+    title: awaitingVerification
+      ? 'Route re-bound - waiting for delivery verification'
+      : 'Bound channel appears unreachable',
+    message: deliveryHealth.warning_message || fallbackMessage,
+    metaParts,
+    prompt: buildRebindPrompt(safeId),
+  }
 }
 
 // --- drafts.mjs ---
@@ -1929,6 +2035,11 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   const routeSourceErrors = Array.isArray(entry.source_errors) ? entry.source_errors : []
   const trackedCount = Number(entry.tracked_events_count || 0)
   const pendingManualWake = Boolean(route.pending_manual_wake)
+  const deliveryHealth =
+    entry.delivery_health && typeof entry.delivery_health === 'object'
+      ? entry.delivery_health
+      : null
+  const deliveryWarning = summarizeDeliveryHealth(deliveryHealth, routeId)
   const summaryStats =
     entry.summary_stats && typeof entry.summary_stats === 'object' ? entry.summary_stats : null
   const stats24h = summaryStats && summaryStats['24h'] ? summaryStats['24h'] : null
@@ -1959,6 +2070,22 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   const [wakeFeedback, setWakeFeedback] = useState(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [copiedRebindPrompt, setCopiedRebindPrompt] = useState(false)
+
+  const handleCopyRebindPrompt = async () => {
+    if (!deliveryWarning) {
+      return
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(deliveryWarning.prompt)
+        setCopiedRebindPrompt(true)
+        setTimeout(() => setCopiedRebindPrompt(false), 2500)
+      }
+    } catch {
+      setCopiedRebindPrompt(false)
+    }
+  }
 
   const [followupTitle, setFollowupTitle] = useState('')
   const [followupDelay, setFollowupDelay] = useState('1h')
@@ -3010,6 +3137,12 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                         }`,
                       })
                     : null,
+                  deliveryWarning
+                    ? jsx(Badge, {
+                        variant: deliveryWarning.badgeVariant,
+                        children: deliveryWarning.badgeLabel,
+                      })
+                    : null,
                 ],
               }),
               jsxs('div', {
@@ -3097,6 +3230,54 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
                         children: saveFeedback.text,
                       })
                     : null,
+                ],
+              })
+            : null,
+          deliveryWarning
+            ? jsxs('div', {
+                role: 'alert',
+                className: deliveryWarning.awaitingVerification
+                  ? 'hw-delivery-banner hw-delivery-banner-verifying'
+                  : 'hw-delivery-banner',
+                children: [
+                  jsxs('div', {
+                    className: 'hw-delivery-banner-top',
+                    children: [
+                      jsx('strong', {
+                        className: 'hw-delivery-banner-title',
+                        children: deliveryWarning.title,
+                      }),
+                      jsx(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: 'outline',
+                        onClick: () => void handleCopyRebindPrompt(),
+                        children: copiedRebindPrompt ? 'Copied Prompt' : 'Copy Re-bind Prompt',
+                      }),
+                    ],
+                  }),
+                  jsx('p', {
+                    className: 'hw-delivery-banner-msg',
+                    children: deliveryWarning.message,
+                  }),
+                  deliveryWarning.metaParts.length > 0
+                    ? jsx('div', {
+                        className: 'hw-delivery-banner-meta',
+                        children: deliveryWarning.metaParts.join(' · '),
+                      })
+                    : null,
+                  jsxs('div', {
+                    className: 'hw-delivery-banner-hint',
+                    children: [
+                      jsx('span', {
+                        children: 'Open a new target chat and send: ',
+                      }),
+                      jsx('code', {
+                        className: 'hw-mono hw-delivery-prompt',
+                        children: deliveryWarning.prompt,
+                      }),
+                    ],
+                  }),
                 ],
               })
             : null,

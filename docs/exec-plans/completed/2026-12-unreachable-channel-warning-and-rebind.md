@@ -15,7 +15,7 @@ After this change, an operator will see three concrete improvements. First, when
 - [x] (2026-12-20 03:55Z) Completed architecture review, verified Hermes Core `ctx.inject_message` admissibility semantics, and published `docs/design/005-unreachable-channel-and-rebind.md` and candidate #7 in `docs/upstream-issue-candidates.md`.
 - [x] (2026-12-20 04:55Z) Milestone 1 (PR 1): Implemented kernel delivery-health persistence, `route_status().delivery_health`, daily-brief hot-loop guard, Stage 4/5 route re-read, and kernel/store unit tests.
 - [x] (2026-12-20 05:05Z) Milestone 2 (PR 2): Implemented lock-safe lossless route re-binding in `WaltzStore`, `WaltzKernel`, and `waltz_bind` (with `must_exist`, dynamic `seed` default, and delegated-child/Full-Triage prompt-injection guards) plus adapter/kernel tests.
-- [ ] Milestone 3 (PR 3): Implement Settings UI warning and verification banners with Copy Re-bind Prompt in `desktop/src/components/RouteCard.mjs`, rebuild `desktop/plugin.js`, add JS unit tests, and update `SKILL.md` and product/architecture docs.
+- [x] (2026-12-20 05:10Z) Milestone 3 (PR 3): Implemented Settings UI warning and verification banners with Copy Re-bind Prompt in `desktop/src/components/RouteCard.mjs`, rebuilt `desktop/plugin.js`, added JS unit tests, and updated `SKILL.md` and `docs/prd/002-settings-ui.md`.
 
 ## Surprises & Discoveries
 
@@ -55,7 +55,12 @@ After this change, an operator will see three concrete improvements. First, when
 
 ## Outcomes & Retrospective
 
-Not yet implemented. This section will be updated as Milestones 1 through 3 are merged and verified.
+All three milestones for issue #99 are implemented and verified:
+
+- Design & ExecPlan: PR #144 (`docs/design/005-unreachable-channel-and-rebind.md`, `docs/upstream-issue-candidates.md` Candidate #7).
+- Milestone 1 (PR #145): Added 6 delivery-health columns on `routes`, atomic outbox transitions, `route_status().delivery_health`, daily-brief hot-loop suppression, and Stage 4/5 route re-read. Independent review caught a potential post-rebind `SILENT_DUPLICATE_DIGEST` hot-loop on expired daily briefs, leading to the simpler same-day suppression rule and clearing `rebound_at` on post-rebind retry failures.
+- Milestone 2 (PR #146): Added lock-safe lossless re-binding in `WaltzStore`/`WaltzKernel`/`waltz_bind` (`must_exist`, dynamic `seed` default, existing-route precedence, immediate pending outbox drain, `in_delegated_child` and Full Triage guards). Independent review caught that `skip_unknown=True` without `persisted_sources` would drop temporarily unavailable sources from SQLite, which was fixed and covered by unit tests.
+- Milestone 3: Added per-route unreachable-channel and `awaiting_verification` banners with one-click Copy Re-bind Prompt in `RouteCard.mjs` (keeping `session_key` read-only), rebuilt `desktop/plugin.js`, added JS formatter tests, and updated `SKILL.md` and `docs/prd/002-settings-ui.md`.
 
 ## Context and Orientation
 
