@@ -321,6 +321,73 @@ class TestGoogleCalendarSource(unittest.TestCase):
         self.assertEqual(items[0].snapshot_hash, expected_hash)
         self.assertEqual(items[0].metadata["status"], "cancelled")
 
+    def test_poll_stops_on_repeated_page_token_cycle(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "items": [{"id": "e1", "summary": "First"}],
+                            "nextPageToken": "tok-loop",
+                        },
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "items": [{"id": "e2", "summary": "Second"}],
+                            "nextPageToken": "tok-loop",
+                        },
+                    }
+                },
+            ]
+        )
+        src = GoogleCalendarSource(conn, clock=clock, max_pages=5)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual([i.item_id for i in items], ["e1", "e2"])
+        self.assertEqual(len(conn.calls), 2)
+        self.assertFalse(src.last_poll_truncated)
+
+    def test_refetch_items_dedups_classifies_errors_and_unwraps_envelopes(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "event": {
+                                "id": "e-ok",
+                                "summary": "Recovered Event",
+                                "status": "confirmed",
+                                "start": {"dateTime": "2026-12-16T14:00:00Z"},
+                                "end": {"dateTime": "2026-12-16T15:00:00Z"},
+                            }
+                        },
+                    }
+                },
+                {"error": {"code": "404", "message": "Event not found"}},
+                RuntimeError("410 Gone"),
+                {"error": {"code": "503", "message": "Backend unavailable"}},
+                {"response": {"successful": True, "data": {"unexpected": True}}},
+            ]
+        )
+        src = GoogleCalendarSource(conn, clock=clock)
+        result = src.refetch_items(
+            [" e-ok ", "e-ok", "", "e-404-resp", "e-410-exc", "e-503", "e-bad"]
+        )
+        self.assertEqual(len(conn.calls), 5)
+        self.assertEqual([i.item_id for i in result.items], ["e-ok"])
+        self.assertEqual(result.deleted_ids, ["e-404-resp", "e-410-exc"])
+        self.assertEqual(result.failed_ids, ["e-503", "e-bad"])
+        self.assertIsNotNone(result.error)
+        self.assertEqual(src.refetch_items(["  "]).items, [])
+        self.assertEqual(len(conn.calls), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

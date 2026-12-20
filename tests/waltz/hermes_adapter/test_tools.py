@@ -895,6 +895,110 @@ class TestAdapterTools(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_bind_authorization_order_and_workspace_validation_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. Delegated child is rejected before must_exist / session_key checks.
+            class DelegatedChildContext(StubPluginContext):
+                def in_delegated_child(self) -> bool:
+                    return True
+
+            ctx = DelegatedChildContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                res = json.loads(
+                    ctx.tools["waltz_bind"]["handler"]({"route_id": "missing", "must_exist": True})
+                )
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["error"], "DELEGATED_CHILD_FORBIDDEN")
+            finally:
+                runtime.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 2. must_exist=True -> UNKNOWN_ROUTE; missing session_key -> SESSION_KEY_REQUIRED;
+            #    explicit args.workspace_dir > 1024 -> INVALID_ARGUMENT.
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                unknown = json.loads(
+                    ctx.tools["waltz_bind"]["handler"]({"route_id": "missing", "must_exist": True})
+                )
+                self.assertFalse(unknown["ok"])
+                self.assertEqual(unknown["error"], "UNKNOWN_ROUTE")
+                self.assertEqual(unknown["available_routes"], [])
+
+                with mock.patch(
+                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    return_value="",
+                ):
+                    no_session = json.loads(
+                        ctx.tools["waltz_bind"]["handler"]({"route_id": "personal"})
+                    )
+                self.assertFalse(no_session["ok"])
+                self.assertEqual(no_session["error"], "SESSION_KEY_REQUIRED")
+
+                bad_arg_ws = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:1",
+                            "workspace_dir": "x" * 1025,
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertFalse(bad_arg_ws["ok"])
+                self.assertEqual(bad_arg_ws["error"], "INVALID_ARGUMENT")
+                self.assertIn("workspace_dir", bad_arg_ws["message"])
+            finally:
+                runtime.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 3. session_cwd > 1024 -> INVALID_ARGUMENT.
+            ctx = StubPluginContext(Path(tmpdir), session_cwd_value="y" * 1025)
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                bad_cwd = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:2",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertFalse(bad_cwd["ok"])
+                self.assertEqual(bad_cwd["error"], "INVALID_ARGUMENT")
+                self.assertIn("workspace_dir", bad_cwd["message"])
+            finally:
+                runtime.close()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 4. route_defaults.workspace_dir > 1024 -> INVALID_ARGUMENT.
+            ctx = StubPluginContext(
+                Path(tmpdir),
+                config={"routes": {"personal": {"workspace_dir": "z" * 1025}}},
+            )
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                bad_default_ws = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:3",
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertFalse(bad_default_ws["ok"])
+                self.assertEqual(bad_default_ws["error"], "INVALID_ARGUMENT")
+                self.assertIn("workspace_dir", bad_default_ws["message"])
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

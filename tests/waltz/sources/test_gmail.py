@@ -283,6 +283,70 @@ class TestGmailSource(unittest.TestCase):
         self.assertEqual(items[1].metadata["thread_id"], "thr-meta-2")
         self.assertEqual(items[1].metadata["participants"], [])
 
+    def test_poll_stops_on_repeated_page_token_cycle(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "messages": [{"messageId": "m1", "subject": "Page 1"}],
+                            "nextPageToken": "tok-loop",
+                        },
+                    }
+                },
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "messages": [{"messageId": "m2", "subject": "Page 2"}],
+                            "nextPageToken": "tok-loop",
+                        },
+                    }
+                },
+            ]
+        )
+        src = GmailSource(conn, clock=clock, max_pages=5)
+        items, err = src.poll()
+        self.assertIsNone(err)
+        self.assertEqual([i.item_id for i in items], ["m1", "m2"])
+        self.assertEqual(len(conn.calls), 2)
+        self.assertFalse(src.last_poll_truncated)
+
+    def test_refetch_items_dedups_classifies_errors_and_unwraps_envelopes(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        conn = StubConnector(
+            responses=[
+                {
+                    "response": {
+                        "successful": True,
+                        "data": {
+                            "messageId": "m-ok",
+                            "threadId": "t-ok",
+                            "subject": "Recovered",
+                            "labelIds": ["INBOX"],
+                        },
+                    }
+                },
+                {"error": {"code": "404", "message": "Requested entity was not found"}},
+                RuntimeError("404 not found"),
+                {"error": {"code": "503", "message": "Service temporarily unavailable"}},
+                {"response": {"successful": True, "data": {"not_a_message": True}}},
+            ]
+        )
+        src = GmailSource(conn, clock=clock)
+        result = src.refetch_items(
+            ["  m-ok ", "m-ok", "", "m-404-resp", "m-404-exc", "m-503", "m-bad"]
+        )
+        self.assertEqual(len(conn.calls), 5)
+        self.assertEqual([i.item_id for i in result.items], ["m-ok"])
+        self.assertEqual(result.deleted_ids, ["m-404-resp", "m-404-exc"])
+        self.assertEqual(result.failed_ids, ["m-503", "m-bad"])
+        self.assertIsNotNone(result.error)
+        self.assertEqual(src.refetch_items(["", "   "]).items, [])
+        self.assertEqual(len(conn.calls), 5)
+
 
 if __name__ == "__main__":
     unittest.main()
