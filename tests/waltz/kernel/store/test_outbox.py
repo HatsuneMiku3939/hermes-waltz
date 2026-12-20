@@ -254,6 +254,83 @@ class TestOutboxStore(unittest.TestCase):
             self.assertEqual(fetched.payload_data["trigger"], "poll")
             self.assertIsNone(store.get_outbox_by_id(enqueued.id + 1))
 
+    def test_mark_outbox_sent_and_commit_delivery_commit_identical_artifacts(self) -> None:
+        now = "2026-12-17T08:00:00+00:00"
+        commit_ts = "2026-12-17T08:05:00+00:00"
+        item = InboxItem(
+            source="gmail",
+            item_id="msg-parity",
+            kind="email",
+            snapshot_hash="hash-parity",
+            metadata={"subject": "Parity"},
+        )
+
+        with WaltzStore(":memory:") as store_a, WaltzStore(":memory:") as store_b:
+            changed_by_store: list[tuple[list[InboxItem], str]] = []
+            for store in (store_a, store_b):
+                store.upsert_route(
+                    RouteConfig(route_id="personal", session_key="discord:1"),
+                    now,
+                )
+                changed = store.upsert_and_diff_events("personal", [item], now)
+                timer = store.add_timer(
+                    "personal",
+                    "followup",
+                    due_at=now,
+                    title="Follow up",
+                    created_at=now,
+                )
+                changed_by_store.append((changed, timer.id))
+
+            changed_a, timer_a = changed_by_store[0]
+            changed_b, timer_b = changed_by_store[1]
+
+            enqueued = store_a.enqueue_outbox(
+                "personal",
+                digest_hash="digest-parity",
+                summary="trigger=daily_brief",
+                payload_data={"trigger": "daily_brief"},
+                now_iso=now,
+                expires_at="2026-12-17T14:00:00+00:00",
+                items=changed_a,
+                timer_ids=[timer_a],
+            )
+            assert enqueued is not None
+            store_a.mark_outbox_sent(
+                "personal",
+                enqueued.id,
+                items=changed_a,
+                timer_ids=[timer_a],
+                now_iso=commit_ts,
+                daily_brief_date="2026-12-17",
+            )
+
+            store_b.commit_delivery(
+                "personal",
+                items=changed_b,
+                timer_ids=[timer_b],
+                digest_hash="digest-parity",
+                summary="trigger=daily_brief",
+                now_iso=commit_ts,
+                daily_brief_date="2026-12-17",
+            )
+
+            meta_a = store_a.get_route_meta("personal")
+            meta_b = store_b.get_route_meta("personal")
+            assert meta_a is not None and meta_b is not None
+            self.assertEqual(meta_a["last_daily_brief_date"], "2026-12-17")
+            self.assertEqual(meta_a["last_daily_brief_date"], meta_b["last_daily_brief_date"])
+            self.assertEqual(
+                store_a.get_delivery_health("personal"),
+                store_b.get_delivery_health("personal"),
+            )
+            self.assertEqual(
+                [t.status for t in store_a.list_timers("personal")],
+                [t.status for t in store_b.list_timers("personal")],
+            )
+            self.assertEqual(store_a.upsert_and_diff_events("personal", [item], commit_ts), [])
+            self.assertEqual(store_b.upsert_and_diff_events("personal", [item], commit_ts), [])
+
 
 if __name__ == "__main__":
     unittest.main()

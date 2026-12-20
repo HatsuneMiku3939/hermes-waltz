@@ -311,6 +311,57 @@ class _OutboxStoreMixin:
                 )
         return expired
 
+    def _commit_delivery_artifacts_locked(
+        self,
+        route_id: str,
+        *,
+        items: list[InboxItem],
+        timer_ids: list[str],
+        now_iso: str,
+        daily_brief_date: str | None = None,
+    ) -> None:
+        """Update inbox_events, timers, daily_brief_date, and delivery health inside a tx."""
+        if items:
+            self._conn.executemany(
+                """
+                UPDATE inbox_events
+                SET reported_hash = ?,
+                    processed_revision = MAX(processed_revision, COALESCE(?, revision)),
+                    notified_revision = MAX(notified_revision, COALESCE(?, revision))
+                WHERE route_id = ? AND source = ? AND item_id = ?
+                """,
+                [
+                    (
+                        item.snapshot_hash,
+                        item.revision,
+                        item.revision,
+                        route_id,
+                        item.source,
+                        item.item_id,
+                    )
+                    for item in items
+                ],
+            )
+        if timer_ids:
+            self._conn.executemany(
+                """
+                UPDATE timers
+                SET status = 'done', completed_at = ?
+                WHERE route_id = ? AND id = ?
+                """,
+                [(now_iso, route_id, timer_id) for timer_id in timer_ids],
+            )
+        if daily_brief_date is not None:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET last_daily_brief_date = ?, updated_at = ?
+                WHERE route_id = ?
+                """,
+                (daily_brief_date, now_iso, route_id),
+            )
+        self._record_route_delivery_ok_locked(route_id, now_iso)
+
     def mark_outbox_sent(
         self,
         route_id: str,
@@ -335,46 +386,13 @@ class _OutboxStoreMixin:
                 """,
                 (now_iso, route_id, outbox_id),
             )
-            if items:
-                self._conn.executemany(
-                    """
-                    UPDATE inbox_events
-                    SET reported_hash = ?,
-                        processed_revision = MAX(processed_revision, COALESCE(?, revision)),
-                        notified_revision = MAX(notified_revision, COALESCE(?, revision))
-                    WHERE route_id = ? AND source = ? AND item_id = ?
-                    """,
-                    [
-                        (
-                            item.snapshot_hash,
-                            item.revision,
-                            item.revision,
-                            route_id,
-                            item.source,
-                            item.item_id,
-                        )
-                        for item in items
-                    ],
-                )
-            if timer_ids:
-                self._conn.executemany(
-                    """
-                    UPDATE timers
-                    SET status = 'done', completed_at = ?
-                    WHERE route_id = ? AND id = ?
-                    """,
-                    [(now_iso, route_id, timer_id) for timer_id in timer_ids],
-                )
-            if daily_brief_date is not None:
-                self._conn.execute(
-                    """
-                    UPDATE routes
-                    SET last_daily_brief_date = ?, updated_at = ?
-                    WHERE route_id = ?
-                    """,
-                    (daily_brief_date, now_iso, route_id),
-                )
-            self._record_route_delivery_ok_locked(route_id, now_iso)
+            self._commit_delivery_artifacts_locked(
+                route_id,
+                items=items,
+                timer_ids=timer_ids,
+                now_iso=now_iso,
+                daily_brief_date=daily_brief_date,
+            )
 
     def mark_outbox_retry(
         self,
@@ -465,36 +483,6 @@ class _OutboxStoreMixin:
     ) -> None:
         """Atomically commit reported hashes, completed timers, outbox digest, and brief date."""
         with self._lock, self._conn:
-            if items:
-                self._conn.executemany(
-                    """
-                    UPDATE inbox_events
-                    SET reported_hash = ?,
-                        processed_revision = MAX(processed_revision, COALESCE(?, revision)),
-                        notified_revision = MAX(notified_revision, COALESCE(?, revision))
-                    WHERE route_id = ? AND source = ? AND item_id = ?
-                    """,
-                    [
-                        (
-                            item.snapshot_hash,
-                            item.revision,
-                            item.revision,
-                            route_id,
-                            item.source,
-                            item.item_id,
-                        )
-                        for item in items
-                    ],
-                )
-            if timer_ids:
-                self._conn.executemany(
-                    """
-                    UPDATE timers
-                    SET status = 'done', completed_at = ?
-                    WHERE route_id = ? AND id = ?
-                    """,
-                    [(now_iso, route_id, timer_id) for timer_id in timer_ids],
-                )
             self._conn.execute(
                 """
                 INSERT OR IGNORE INTO outbox (route_id, digest_hash, summary, created_at)
@@ -502,16 +490,13 @@ class _OutboxStoreMixin:
                 """,
                 (route_id, digest_hash, summary, now_iso),
             )
-            if daily_brief_date is not None:
-                self._conn.execute(
-                    """
-                    UPDATE routes
-                    SET last_daily_brief_date = ?, updated_at = ?
-                    WHERE route_id = ?
-                    """,
-                    (daily_brief_date, now_iso, route_id),
-                )
-            self._record_route_delivery_ok_locked(route_id, now_iso)
+            self._commit_delivery_artifacts_locked(
+                route_id,
+                items=items,
+                timer_ids=timer_ids,
+                now_iso=now_iso,
+                daily_brief_date=daily_brief_date,
+            )
 
     @staticmethod
     def _extract_outbox_timer_ids(payload_data: dict[str, Any]) -> list[str]:

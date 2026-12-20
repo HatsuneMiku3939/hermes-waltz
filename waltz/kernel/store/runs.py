@@ -17,6 +17,11 @@ if TYPE_CHECKING:
 _SILENT_DECISIONS = frozenset({"SILENT", "TRIAGED_SILENT", "SILENT_DUPLICATE_DIGEST"})
 _ERROR_DECISIONS = frozenset({"DELIVERY_FAILED", "TRIAGE_ERROR", "OUTBOX_EXPIRED"})
 _PRUNE_DELETE_BATCH_SIZE = 500
+_PRUNE_DELETE_PREFIXES: dict[str, str] = {
+    "runs": "DELETE FROM runs WHERE id IN",
+    "triage_results": "DELETE FROM triage_results WHERE token IN",
+    "outbox": "DELETE FROM outbox WHERE status IN ('sent', 'expired') AND id IN",
+}
 
 
 class _RunsStoreMixin:
@@ -310,6 +315,18 @@ class _RunsStoreMixin:
             "summary_stats": self.route_summary_stats(route_id),
         }
 
+    def _prune_table_in_batches_locked(self, target: str, keys: list[int] | list[str]) -> int:
+        prefix = _PRUNE_DELETE_PREFIXES.get(target)
+        if prefix is None:
+            raise ValueError(f"Unsupported prune target: {target!r}")
+        deleted = 0
+        for i in range(0, len(keys), _PRUNE_DELETE_BATCH_SIZE):
+            chunk = keys[i : i + _PRUNE_DELETE_BATCH_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = self._conn.execute(f"{prefix} ({placeholders})", chunk)
+            deleted += cursor.rowcount
+        return deleted
+
     def prune_history(
         self,
         *,
@@ -341,24 +358,13 @@ class _RunsStoreMixin:
             except ValueError:
                 return False
 
-        deleted_runs = 0
-        deleted_triage = 0
-        deleted_outbox = 0
-
         with self._lock, self._conn:
             run_ids = [
                 int(row["id"])
                 for row in self._conn.execute("SELECT id, started_at FROM runs").fetchall()
                 if _is_before_cutoff(row["started_at"])
             ]
-            for i in range(0, len(run_ids), _PRUNE_DELETE_BATCH_SIZE):
-                chunk = run_ids[i : i + _PRUNE_DELETE_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                cursor = self._conn.execute(
-                    f"DELETE FROM runs WHERE id IN ({placeholders})",
-                    chunk,
-                )
-                deleted_runs += cursor.rowcount
+            deleted_runs = self._prune_table_in_batches_locked("runs", run_ids)
 
             triage_tokens = [
                 str(row["token"])
@@ -367,14 +373,7 @@ class _RunsStoreMixin:
                 ).fetchall()
                 if _is_before_cutoff(row["created_at"])
             ]
-            for i in range(0, len(triage_tokens), _PRUNE_DELETE_BATCH_SIZE):
-                token_chunk = triage_tokens[i : i + _PRUNE_DELETE_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in token_chunk)
-                cursor = self._conn.execute(
-                    f"DELETE FROM triage_results WHERE token IN ({placeholders})",
-                    token_chunk,
-                )
-                deleted_triage += cursor.rowcount
+            deleted_triage = self._prune_table_in_batches_locked("triage_results", triage_tokens)
 
             outbox_ids = [
                 int(row["id"])
@@ -387,17 +386,7 @@ class _RunsStoreMixin:
                 ).fetchall()
                 if _is_before_cutoff(row["updated_at"] or row["created_at"])
             ]
-            for i in range(0, len(outbox_ids), _PRUNE_DELETE_BATCH_SIZE):
-                chunk = outbox_ids[i : i + _PRUNE_DELETE_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                cursor = self._conn.execute(
-                    f"""
-                    DELETE FROM outbox
-                    WHERE status IN ('sent', 'expired') AND id IN ({placeholders})
-                    """,
-                    chunk,
-                )
-                deleted_outbox += cursor.rowcount
+            deleted_outbox = self._prune_table_in_batches_locked("outbox", outbox_ids)
 
         return {
             "runs": deleted_runs,
