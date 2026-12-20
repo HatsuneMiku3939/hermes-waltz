@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from waltz.kernel.models import MAX_REFETCH_PER_POLL_CAP
@@ -16,6 +17,152 @@ _MAX_RESULTS_MIN = 1
 _MAX_RESULTS_MAX = 100
 _LOOKAHEAD_HOURS_MIN = 1
 _LOOKAHEAD_HOURS_MAX = 720
+_PHONE_WAIT_SECONDS_MIN = 0
+_PHONE_WAIT_SECONDS_MAX = 20
+_PHONE_REMINDER_STATUSES = frozenset({"incomplete", "completed", "all"})
+
+
+def _validate_optional_int(
+    cleaned: dict[str, Any],
+    source_name: str,
+    key: str,
+    *,
+    minimum: int,
+    maximum: int,
+) -> None:
+    if key in cleaned:
+        cleaned[key] = _validate_int_bounds(
+            cleaned[key],
+            f"source_configs.{source_name}.{key}",
+            minimum=minimum,
+            maximum=maximum,
+        )
+
+
+def _validate_optional_bool(cleaned: dict[str, Any], source_name: str, key: str) -> None:
+    if key in cleaned and not isinstance(cleaned[key], bool):
+        raise ValueError(f"'source_configs.{source_name}.{key}' must be a boolean.")
+
+
+def _validate_optional_extra_params(cleaned: dict[str, Any], source_name: str) -> None:
+    if "extra_params" in cleaned:
+        cleaned["extra_params"] = _validate_extra_params(
+            cleaned["extra_params"],
+            f"source_configs.{source_name}.extra_params",
+        )
+
+
+def _validate_gmail_config(cleaned: dict[str, Any]) -> None:
+    if "query" in cleaned:
+        raw_query = cleaned["query"]
+        if raw_query is not None and not isinstance(raw_query, str):
+            raise ValueError("'source_configs.gmail.query' must be a string or null.")
+    _validate_optional_int(
+        cleaned, "gmail", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
+    )
+    _validate_optional_extra_params(cleaned, "gmail")
+    _validate_optional_bool(cleaned, "gmail", "track_vanished")
+    _validate_optional_int(
+        cleaned, "gmail", "max_refetch_per_poll", minimum=1, maximum=MAX_REFETCH_PER_POLL_CAP
+    )
+
+
+def _validate_googlecalendar_config(cleaned: dict[str, Any]) -> None:
+    if "calendar_id" in cleaned:
+        raw_cal = cleaned["calendar_id"]
+        if not isinstance(raw_cal, str) or not raw_cal.strip():
+            raise ValueError(
+                "'source_configs.googlecalendar.calendar_id' must be a non-empty string."
+            )
+        cleaned["calendar_id"] = raw_cal.strip()
+    _validate_optional_int(
+        cleaned,
+        "googlecalendar",
+        "lookahead_hours",
+        minimum=_LOOKAHEAD_HOURS_MIN,
+        maximum=_LOOKAHEAD_HOURS_MAX,
+    )
+    _validate_optional_int(
+        cleaned,
+        "googlecalendar",
+        "max_results",
+        minimum=_MAX_RESULTS_MIN,
+        maximum=_MAX_RESULTS_MAX,
+    )
+    _validate_optional_bool(cleaned, "googlecalendar", "single_events")
+    if "order_by" in cleaned:
+        raw_order = cleaned["order_by"]
+        if raw_order is not None and not isinstance(raw_order, str):
+            raise ValueError("'source_configs.googlecalendar.order_by' must be a string or null.")
+        cleaned["order_by"] = (
+            raw_order.strip() if isinstance(raw_order, str) and raw_order.strip() else None
+        )
+    _validate_optional_extra_params(cleaned, "googlecalendar")
+    _validate_optional_bool(cleaned, "googlecalendar", "track_vanished")
+    _validate_optional_int(
+        cleaned,
+        "googlecalendar",
+        "max_refetch_per_poll",
+        minimum=1,
+        maximum=MAX_REFETCH_PER_POLL_CAP,
+    )
+
+
+def _validate_phone_reminders_config(cleaned: dict[str, Any]) -> None:
+    _validate_optional_int(
+        cleaned,
+        "phone_reminders",
+        "max_results",
+        minimum=_MAX_RESULTS_MIN,
+        maximum=_MAX_RESULTS_MAX,
+    )
+    _validate_optional_int(
+        cleaned,
+        "phone_reminders",
+        "wait_seconds",
+        minimum=_PHONE_WAIT_SECONDS_MIN,
+        maximum=_PHONE_WAIT_SECONDS_MAX,
+    )
+    _validate_optional_bool(cleaned, "phone_reminders", "include_undated")
+    if "status" in cleaned:
+        raw_status = cleaned["status"]
+        if not isinstance(raw_status, str) or raw_status not in _PHONE_REMINDER_STATUSES:
+            raise ValueError(
+                "'source_configs.phone_reminders.status' must be one of: "
+                "incomplete, completed, all."
+            )
+
+
+def _validate_phone_calendar_config(cleaned: dict[str, Any]) -> None:
+    _validate_optional_int(
+        cleaned,
+        "phone_calendar",
+        "lookahead_hours",
+        minimum=_LOOKAHEAD_HOURS_MIN,
+        maximum=PHONE_LOOKAHEAD_HOURS_MAX,
+    )
+    _validate_optional_int(
+        cleaned,
+        "phone_calendar",
+        "max_results",
+        minimum=_MAX_RESULTS_MIN,
+        maximum=_MAX_RESULTS_MAX,
+    )
+    _validate_optional_int(
+        cleaned,
+        "phone_calendar",
+        "wait_seconds",
+        minimum=_PHONE_WAIT_SECONDS_MIN,
+        maximum=_PHONE_WAIT_SECONDS_MAX,
+    )
+
+
+_SOURCE_CONFIG_VALIDATORS: dict[str, Callable[[dict[str, Any]], None]] = {
+    "gmail": _validate_gmail_config,
+    "googlecalendar": _validate_googlecalendar_config,
+    "phone_reminders": _validate_phone_reminders_config,
+    "phone_calendar": _validate_phone_calendar_config,
+}
 
 
 def validate_source_configs(
@@ -42,134 +189,9 @@ def validate_source_configs(
             raise ValueError(f"'source_configs.{source_name}' must be a JSON object.")
 
         cleaned: dict[str, Any] = dict(raw_cfg)
-        if source_name == "gmail":
-            if "query" in cleaned:
-                raw_query = cleaned["query"]
-                if raw_query is not None and not isinstance(raw_query, str):
-                    raise ValueError("'source_configs.gmail.query' must be a string or null.")
-            if "max_results" in cleaned:
-                cleaned["max_results"] = _validate_int_bounds(
-                    cleaned["max_results"],
-                    "source_configs.gmail.max_results",
-                    minimum=_MAX_RESULTS_MIN,
-                    maximum=_MAX_RESULTS_MAX,
-                )
-            if "extra_params" in cleaned:
-                cleaned["extra_params"] = _validate_extra_params(
-                    cleaned["extra_params"],
-                    "source_configs.gmail.extra_params",
-                )
-            if "track_vanished" in cleaned and not isinstance(cleaned["track_vanished"], bool):
-                raise ValueError("'source_configs.gmail.track_vanished' must be a boolean.")
-            if "max_refetch_per_poll" in cleaned:
-                cleaned["max_refetch_per_poll"] = _validate_int_bounds(
-                    cleaned["max_refetch_per_poll"],
-                    "source_configs.gmail.max_refetch_per_poll",
-                    minimum=1,
-                    maximum=MAX_REFETCH_PER_POLL_CAP,
-                )
-        elif source_name == "googlecalendar":
-            if "calendar_id" in cleaned:
-                raw_cal = cleaned["calendar_id"]
-                if not isinstance(raw_cal, str) or not raw_cal.strip():
-                    raise ValueError(
-                        "'source_configs.googlecalendar.calendar_id' must be a non-empty string."
-                    )
-                cleaned["calendar_id"] = raw_cal.strip()
-            if "lookahead_hours" in cleaned:
-                cleaned["lookahead_hours"] = _validate_int_bounds(
-                    cleaned["lookahead_hours"],
-                    "source_configs.googlecalendar.lookahead_hours",
-                    minimum=_LOOKAHEAD_HOURS_MIN,
-                    maximum=_LOOKAHEAD_HOURS_MAX,
-                )
-            if "max_results" in cleaned:
-                cleaned["max_results"] = _validate_int_bounds(
-                    cleaned["max_results"],
-                    "source_configs.googlecalendar.max_results",
-                    minimum=_MAX_RESULTS_MIN,
-                    maximum=_MAX_RESULTS_MAX,
-                )
-            if "single_events" in cleaned and not isinstance(cleaned["single_events"], bool):
-                raise ValueError("'source_configs.googlecalendar.single_events' must be a boolean.")
-            if "order_by" in cleaned:
-                raw_order = cleaned["order_by"]
-                if raw_order is not None and not isinstance(raw_order, str):
-                    raise ValueError(
-                        "'source_configs.googlecalendar.order_by' must be a string or null."
-                    )
-                cleaned["order_by"] = (
-                    raw_order.strip() if isinstance(raw_order, str) and raw_order.strip() else None
-                )
-            if "extra_params" in cleaned:
-                cleaned["extra_params"] = _validate_extra_params(
-                    cleaned["extra_params"],
-                    "source_configs.googlecalendar.extra_params",
-                )
-            if "track_vanished" in cleaned and not isinstance(cleaned["track_vanished"], bool):
-                raise ValueError(
-                    "'source_configs.googlecalendar.track_vanished' must be a boolean."
-                )
-            if "max_refetch_per_poll" in cleaned:
-                cleaned["max_refetch_per_poll"] = _validate_int_bounds(
-                    cleaned["max_refetch_per_poll"],
-                    "source_configs.googlecalendar.max_refetch_per_poll",
-                    minimum=1,
-                    maximum=MAX_REFETCH_PER_POLL_CAP,
-                )
-        elif source_name == "phone_reminders":
-            if "max_results" in cleaned:
-                cleaned["max_results"] = _validate_int_bounds(
-                    cleaned["max_results"],
-                    "source_configs.phone_reminders.max_results",
-                    minimum=_MAX_RESULTS_MIN,
-                    maximum=_MAX_RESULTS_MAX,
-                )
-            if "wait_seconds" in cleaned:
-                cleaned["wait_seconds"] = _validate_int_bounds(
-                    cleaned["wait_seconds"],
-                    "source_configs.phone_reminders.wait_seconds",
-                    minimum=0,
-                    maximum=20,
-                )
-            if "include_undated" in cleaned and not isinstance(cleaned["include_undated"], bool):
-                raise ValueError(
-                    "'source_configs.phone_reminders.include_undated' must be a boolean."
-                )
-            if "status" in cleaned:
-                raw_status = cleaned["status"]
-                if not isinstance(raw_status, str) or raw_status not in {
-                    "incomplete",
-                    "completed",
-                    "all",
-                }:
-                    raise ValueError(
-                        "'source_configs.phone_reminders.status' must be one of: "
-                        "incomplete, completed, all."
-                    )
-        elif source_name == "phone_calendar":
-            if "lookahead_hours" in cleaned:
-                cleaned["lookahead_hours"] = _validate_int_bounds(
-                    cleaned["lookahead_hours"],
-                    "source_configs.phone_calendar.lookahead_hours",
-                    minimum=_LOOKAHEAD_HOURS_MIN,
-                    maximum=PHONE_LOOKAHEAD_HOURS_MAX,
-                )
-            if "max_results" in cleaned:
-                cleaned["max_results"] = _validate_int_bounds(
-                    cleaned["max_results"],
-                    "source_configs.phone_calendar.max_results",
-                    minimum=_MAX_RESULTS_MIN,
-                    maximum=_MAX_RESULTS_MAX,
-                )
-            if "wait_seconds" in cleaned:
-                cleaned["wait_seconds"] = _validate_int_bounds(
-                    cleaned["wait_seconds"],
-                    "source_configs.phone_calendar.wait_seconds",
-                    minimum=0,
-                    maximum=20,
-                )
-
+        validator = _SOURCE_CONFIG_VALIDATORS.get(source_name)
+        if validator is not None:
+            validator(cleaned)
         validated[source_name] = cleaned
 
     return validated
