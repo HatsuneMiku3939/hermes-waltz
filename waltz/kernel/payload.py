@@ -5,6 +5,26 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from waltz.kernel.briefing import (
+    _DAILY_BRIEF_MAX_COVERAGE_NOTES,
+    _DAILY_BRIEF_MAX_INBOX,
+    _DAILY_BRIEF_MAX_SOURCES,
+    _DAILY_BRIEF_MAX_TIMERS,
+    _DAILY_BRIEF_MAX_UPCOMING,
+    _sanitize_brief_coverage_note,
+    _sanitize_brief_inbox_entry,
+    _sanitize_brief_source_health_entry,
+    _sanitize_brief_timer_entry,
+    _sanitize_brief_upcoming_entry,
+)
+from waltz.kernel.formatting import (
+    _MAX_BRIEF_ERROR_CHARS,
+    _MAX_BRIEF_SOURCE_CHARS,
+    _UNTRUSTED_CLOSE,
+    _UNTRUSTED_OPEN,
+    _extract_linked_item_summary,
+    _sanitize_single_line,
+)
 from waltz.kernel.models import (
     InboxItem,
     RouteConfig,
@@ -16,34 +36,7 @@ from waltz.kernel.models import (
     normalize_remind_before_map,
 )
 from waltz.kernel.store import WaltzStore, bound_followup_metadata
-
-_UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
-_UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
-_MAX_BRIEF_SOURCE_CHARS = 64
-_MAX_BRIEF_ID_CHARS = 128
-_MAX_BRIEF_ERROR_CHARS = 200
-
-
-def _sanitize_single_line(value: Any, *, max_chars: int = 200) -> str:
-    """Collapse whitespace to a single line and bound length."""
-    if not isinstance(value, str):
-        return ""
-    cleaned = " ".join(value.split()).strip()
-    if len(cleaned) <= max_chars:
-        return cleaned
-    if max_chars <= 3:
-        return cleaned[:max_chars]
-    return cleaned[: max_chars - 3].rstrip() + "..."
-
-
-def _extract_item_title(item: InboxItem) -> str:
-    """Return a compact display title for an InboxItem without raw body dumps."""
-    meta = item.metadata or {}
-    for key in ("title", "subject", "summary", "label"):
-        val = meta.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()[:160]
-    return item.item_id[:160]
+from waltz.kernel.triage import _filter_source_scoped_rules
 
 
 def _escape_untrusted_text(text: str) -> str:
@@ -55,28 +48,6 @@ def _wrap_untrusted_json(data: Any) -> str:
     """Serialize external data as compact JSON inside an untrusted excerpt marker."""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
     return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{_UNTRUSTED_CLOSE}"
-
-
-def _extract_linked_item_summary(timer: TimerRecord) -> dict[str, Any] | None:
-    """Return a compact, sanitized summary of a timer's linked inbox item, if present."""
-    source = _sanitize_single_line(timer.item_source, max_chars=_MAX_BRIEF_SOURCE_CHARS)
-    item_id = _sanitize_single_line(timer.item_id, max_chars=_MAX_BRIEF_ID_CHARS)
-    if not source or not item_id:
-        return None
-    snapshot = timer.item_snapshot if isinstance(timer.item_snapshot, dict) else {}
-    entry: dict[str, Any] = {
-        "source": source,
-        "item_id": item_id,
-        "found": bool(snapshot.get("found")),
-    }
-    meta = snapshot.get("metadata")
-    if isinstance(meta, dict):
-        for key in ("title", "subject", "summary", "label"):
-            val = _sanitize_single_line(meta.get(key), max_chars=160)
-            if val:
-                entry["title"] = val
-                break
-    return entry
 
 
 def _summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
@@ -443,19 +414,6 @@ class _PayloadStageMixin:
         is_retry: bool = False,
     ) -> tuple[str, str]:
         effective_is_brief = (trigger == "daily_brief") if is_brief is None else bool(is_brief)
-        from waltz.kernel.briefing import (
-            _DAILY_BRIEF_MAX_COVERAGE_NOTES,
-            _DAILY_BRIEF_MAX_INBOX,
-            _DAILY_BRIEF_MAX_SOURCES,
-            _DAILY_BRIEF_MAX_TIMERS,
-            _DAILY_BRIEF_MAX_UPCOMING,
-            _sanitize_brief_coverage_note,
-            _sanitize_brief_inbox_entry,
-            _sanitize_brief_source_health_entry,
-            _sanitize_brief_timer_entry,
-            _sanitize_brief_upcoming_entry,
-        )
-        from waltz.kernel.triage import _filter_source_scoped_rules
 
         selected_items, unselected_items = _partition_changed_items_for_payload(
             changed_items,

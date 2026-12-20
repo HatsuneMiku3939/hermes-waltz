@@ -6,6 +6,14 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from waltz.kernel.formatting import (
+    _MAX_BRIEF_ERROR_CHARS,
+    _MAX_BRIEF_ID_CHARS,
+    _MAX_BRIEF_SOURCE_CHARS,
+    _extract_item_title,
+    _extract_linked_item_summary,
+    _sanitize_single_line,
+)
 from waltz.kernel.ingestion import (
     _extract_scheduled_time,
     _is_inactive_item_metadata,
@@ -15,14 +23,6 @@ from waltz.kernel.ingestion import (
     _SourcePollOutcome,
 )
 from waltz.kernel.models import InboxItem, RouteConfig, SourceError
-from waltz.kernel.payload import (
-    _MAX_BRIEF_ERROR_CHARS,
-    _MAX_BRIEF_ID_CHARS,
-    _MAX_BRIEF_SOURCE_CHARS,
-    _extract_item_title,
-    _extract_linked_item_summary,
-    _sanitize_single_line,
-)
 from waltz.kernel.ports import SourceAdapter
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 
