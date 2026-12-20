@@ -127,6 +127,9 @@ class WaltzScheduler:
         if meta.get("last_daily_brief_date") == local_date:
             return False
 
+        if self._store.has_daily_brief_outbox_for_date(route_id, local_date):
+            return False
+
         return (local_now.hour, local_now.minute) >= (target_hour, target_minute)
 
     def has_due_timers(self, route_id: str, now: datetime | None = None) -> bool:
