@@ -527,6 +527,69 @@ export const CSS = `
   color: var(--ui-accent, var(--ui-text-primary));
 }
 
+.hw-delivery-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-red, var(--ui-stroke-secondary));
+  border-left: 3px solid var(--ui-red, var(--ui-stroke-secondary));
+  background: var(--ui-surface-background);
+}
+
+.hw-delivery-banner-verifying {
+  border-color: var(--ui-accent, var(--ui-stroke-secondary));
+  border-left-color: var(--ui-accent, var(--ui-stroke-secondary));
+}
+
+.hw-delivery-banner-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-delivery-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ui-red, var(--ui-text-primary));
+}
+
+.hw-delivery-banner-verifying .hw-delivery-banner-title {
+  color: var(--ui-accent, var(--ui-text-primary));
+}
+
+.hw-delivery-banner-msg {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ui-text-primary);
+}
+
+.hw-delivery-banner-meta {
+  font-size: 11.5px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-delivery-banner-hint {
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hw-delivery-prompt {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ui-surface-secondary);
+  border: 1px solid var(--ui-stroke-secondary);
+  color: var(--ui-text-primary);
+}
+
 .hw-timer-list {
   display: flex;
   flex-direction: column;

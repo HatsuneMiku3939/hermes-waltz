@@ -119,6 +119,7 @@ export function decisionVariant(decision) {
   }
   if (
     value === 'DELIVERY_FAILED' ||
+    value === 'OUTBOX_EXPIRED' ||
     value === 'TRIAGE_ERROR' ||
     value === 'ERROR' ||
     value === 'FAILED'
@@ -196,4 +197,46 @@ export function formatSummaryWindow(stats) {
     parts.push(`${sourceErrors} source ${sourceErrors === 1 ? 'err' : 'errs'}`)
   }
   return parts.join(' · ')
+}
+
+export function buildRebindPrompt(routeId) {
+  const safeId = String(routeId || '').trim() || 'personal'
+  return `Re-bind my Waltz route "${safeId}" to this chat using waltz_bind with must_exist=true.`
+}
+
+export function summarizeDeliveryHealth(deliveryHealth, routeId) {
+  if (!deliveryHealth || typeof deliveryHealth !== 'object' || !deliveryHealth.warning) {
+    return null
+  }
+  const awaitingVerification = Boolean(deliveryHealth.awaiting_verification)
+  const failures = Number(deliveryHealth.consecutive_failures || 0)
+  const expired = Number(deliveryHealth.expired_outbox_count || 0)
+  const metaParts = []
+  if (failures > 0) {
+    metaParts.push(`${failures} consecutive ${failures === 1 ? 'failure' : 'failures'}`)
+  }
+  if (expired > 0) {
+    metaParts.push(`${expired} expired ${expired === 1 ? 'delivery' : 'deliveries'}`)
+  }
+  if (deliveryHealth.last_error_at) {
+    metaParts.push(`last error ${formatTimestamp(deliveryHealth.last_error_at)}`)
+  }
+  if (deliveryHealth.last_error) {
+    metaParts.push(String(deliveryHealth.last_error))
+  }
+  const safeId = String(routeId || '').trim() || 'personal'
+  const fallbackMessage = awaitingVerification
+    ? `Route '${safeId}' was re-bound to a new channel and is waiting for its first successful delivery to clear this warning.`
+    : `Deliveries to the bound channel for route '${safeId}' have repeatedly failed or expired. The channel may have been deleted, archived, or become unreachable.`
+  return {
+    awaitingVerification,
+    badgeLabel: awaitingVerification ? 'Re-bound · Verifying' : 'Channel Unreachable',
+    badgeVariant: awaitingVerification ? 'outline' : 'destructive',
+    title: awaitingVerification
+      ? 'Route re-bound - waiting for delivery verification'
+      : 'Bound channel appears unreachable',
+    message: deliveryHealth.warning_message || fallbackMessage,
+    metaParts,
+    prompt: buildRebindPrompt(safeId),
+  }
 }
