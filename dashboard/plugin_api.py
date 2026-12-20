@@ -28,7 +28,13 @@ from waltz.kernel.store import (  # noqa: E402
 from waltz.sources.registry import SourceRegistry  # noqa: E402
 from waltz.sources.validation import apply_route_update  # noqa: E402
 
-DEFAULT_AVAILABLE_SOURCES: tuple[str, ...] = ("googlecalendar", "gmail")
+DEFAULT_AVAILABLE_SOURCES: tuple[str, ...] = (
+    "googlecalendar",
+    "gmail",
+    "googletasks",
+    "linear",
+    "notion",
+)
 
 
 def _timer_to_dict(timer: TimerRecord) -> dict[str, Any]:
