@@ -36,6 +36,7 @@ from waltz.kernel.models import (
     normalize_remind_before_map,
 )
 from waltz.kernel.payload import (
+    PayloadSynthesisInput,
     _build_outbox_payload_data,
     _deserialize_triggered_reminders,
     _PayloadStageMixin,
@@ -299,18 +300,20 @@ class WaltzKernel(
 
         injected_auto_actions: list[dict[str, str]] = []
         payload, _summary = self._synthesize_payload(
-            route=route,
-            trigger=orig_trigger,
-            started_iso=orig_started_iso,
-            changed_items=changed_items,
-            due_timers=due_timers,
-            source_errors=source_errors,
-            triage_decision=triage_decision,
-            digest_hash=record.digest_hash,
+            PayloadSynthesisInput(
+                route=route,
+                trigger=orig_trigger,
+                started_iso=orig_started_iso,
+                changed_items=changed_items,
+                due_timers=due_timers,
+                source_errors=source_errors,
+                triage_decision=triage_decision,
+                digest_hash=record.digest_hash,
+                is_brief=orig_is_brief,
+                brief_context=orig_brief_context,
+                is_retry=(record.attempts > 1),
+            ),
             injected_auto_actions_out=injected_auto_actions,
-            is_brief=orig_is_brief,
-            brief_context=orig_brief_context,
-            is_retry=(record.attempts > 1),
         )
         return {
             "ok": True,
@@ -436,19 +439,21 @@ class WaltzKernel(
             injected_auto_actions: list[dict[str, str]] = []
             selection_counts: dict[str, int] = {}
             payload, _summary = self._synthesize_payload(
-                route=route,
-                trigger=orig_trigger,
-                started_iso=orig_started_iso,
-                changed_items=changed_items,
-                due_timers=due_timers,
-                source_errors=source_errors,
-                triage_decision=triage_decision,
-                digest_hash=record.digest_hash,
+                PayloadSynthesisInput(
+                    route=route,
+                    trigger=orig_trigger,
+                    started_iso=orig_started_iso,
+                    changed_items=changed_items,
+                    due_timers=due_timers,
+                    source_errors=source_errors,
+                    triage_decision=triage_decision,
+                    digest_hash=record.digest_hash,
+                    is_brief=orig_is_brief,
+                    brief_context=orig_brief_context,
+                    is_retry=True,
+                ),
                 injected_auto_actions_out=injected_auto_actions,
                 selection_counts_out=selection_counts,
-                is_brief=orig_is_brief,
-                brief_context=orig_brief_context,
-                is_retry=True,
             )
             trigger_text = self._build_compact_wake_trigger(
                 route_id=route.route_id,
@@ -1333,18 +1338,20 @@ class WaltzKernel(
             injected_auto_actions: list[dict[str, str]] = []
             selection_counts: dict[str, int] = {}
             payload, summary = self._synthesize_payload(
-                route=route,
-                trigger=trigger,
-                started_iso=started_iso,
-                changed_items=changed_items,
-                due_timers=due_timers,
-                source_errors=source_errors,
-                triage_decision=triage_decision,
-                digest_hash=digest_hash,
+                PayloadSynthesisInput(
+                    route=route,
+                    trigger=trigger,
+                    started_iso=started_iso,
+                    changed_items=changed_items,
+                    due_timers=due_timers,
+                    source_errors=source_errors,
+                    triage_decision=triage_decision,
+                    digest_hash=digest_hash,
+                    is_brief=is_brief,
+                    brief_context=brief_context,
+                ),
                 injected_auto_actions_out=injected_auto_actions,
                 selection_counts_out=selection_counts,
-                is_brief=is_brief,
-                brief_context=brief_context,
             )
 
             # Stage 5: Durable Outbox Enqueue -> Emit -> Commit / Schedule Retry
