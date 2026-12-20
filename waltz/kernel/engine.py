@@ -1242,6 +1242,22 @@ class WaltzKernel(
             else:
                 trace["triage"]["skipped_reason"] = "no_filter"
 
+            # Re-fetch route before Stage 4/5 in case a concurrent re-bind or delete occurred
+            # during long polling or triage execution.
+            latest_route = self._store.get_route(route_id)
+            if latest_route is None:
+                return WakeResult(
+                    route_id=route_id,
+                    trigger=trigger,
+                    decision="ROUTE_DELETED",
+                    changed_events=len(changed_items),
+                    due_timers=len(due_timers),
+                    delivered=False,
+                    source_errors=tuple(source_errors),
+                    triage_decision=triage_decision,
+                )
+            route = latest_route
+
             # Stage 4: Synthesize (untrusted envelope + idempotent digest)
             digest_hash = self._compute_digest_hash(
                 route_id=route_id,

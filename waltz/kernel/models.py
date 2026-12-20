@@ -209,6 +209,7 @@ OUTBOX_INITIAL_BACKOFF_SEC = 60
 OUTBOX_MAX_BACKOFF_SEC = 1800
 OUTBOX_MAX_ATTEMPTS = 8
 OUTBOX_DEFAULT_TTL_SEC = 6 * 3600
+DELIVERY_UNREACHABLE_FAILURE_THRESHOLD = 3
 DEFAULT_BRIEF_INSTRUCTIONS = (
     "Summarize today's schedule in chronological order, highlight urgent unread emails "
     "and active follow-up timers, and keep the briefing concise."

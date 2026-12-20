@@ -22,7 +22,13 @@ CREATE TABLE IF NOT EXISTS routes (
     seeded_at TEXT,
     updated_at TEXT NOT NULL,
     settings_json TEXT NOT NULL DEFAULT '{}',
-    pending_manual_wake INTEGER NOT NULL DEFAULT 0
+    pending_manual_wake INTEGER NOT NULL DEFAULT 0,
+    consecutive_delivery_failures INTEGER NOT NULL DEFAULT 0,
+    expired_outbox_since_last_delivery INTEGER NOT NULL DEFAULT 0,
+    last_delivery_ok_at TEXT,
+    last_delivery_error_at TEXT,
+    last_delivery_error TEXT NOT NULL DEFAULT '',
+    rebound_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS inbox_events (
@@ -168,6 +174,24 @@ class _SchemaStoreMixin:
             self._conn.execute(
                 "ALTER TABLE routes ADD COLUMN pending_manual_wake INTEGER NOT NULL DEFAULT 0"
             )
+        if "consecutive_delivery_failures" not in columns:
+            self._conn.execute(
+                "ALTER TABLE routes ADD COLUMN consecutive_delivery_failures INTEGER NOT NULL DEFAULT 0"
+            )
+        if "expired_outbox_since_last_delivery" not in columns:
+            self._conn.execute(
+                "ALTER TABLE routes ADD COLUMN expired_outbox_since_last_delivery INTEGER NOT NULL DEFAULT 0"
+            )
+        if "last_delivery_ok_at" not in columns:
+            self._conn.execute("ALTER TABLE routes ADD COLUMN last_delivery_ok_at TEXT")
+        if "last_delivery_error_at" not in columns:
+            self._conn.execute("ALTER TABLE routes ADD COLUMN last_delivery_error_at TEXT")
+        if "last_delivery_error" not in columns:
+            self._conn.execute(
+                "ALTER TABLE routes ADD COLUMN last_delivery_error TEXT NOT NULL DEFAULT ''"
+            )
+        if "rebound_at" not in columns:
+            self._conn.execute("ALTER TABLE routes ADD COLUMN rebound_at TEXT")
         run_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(runs)").fetchall()
         }

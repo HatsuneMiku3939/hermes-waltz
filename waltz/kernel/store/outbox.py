@@ -178,6 +178,50 @@ class _OutboxStoreMixin:
                 return True
         return False
 
+    def _record_route_delivery_ok_locked(self, route_id: str, now_iso: str) -> None:
+        """Reset route delivery failure counters after a successful delivery."""
+        self._conn.execute(
+            """
+            UPDATE routes
+            SET consecutive_delivery_failures = 0,
+                expired_outbox_since_last_delivery = 0,
+                last_delivery_ok_at = ?,
+                last_delivery_error = '',
+                rebound_at = NULL
+            WHERE route_id = ?
+            """,
+            (now_iso, route_id),
+        )
+
+    def has_daily_brief_outbox_for_date(
+        self,
+        route_id: str,
+        local_date: str,
+    ) -> bool:
+        """Return True if today's daily brief is already pending or expired in outbox."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT payload_json
+                FROM outbox
+                WHERE route_id = ? AND status IN ('pending', 'expired')
+                ORDER BY id DESC
+                """,
+                (route_id,),
+            ).fetchall()
+
+        for row in rows:
+            raw_payload = row["payload_json"]
+            if not isinstance(raw_payload, str) or not raw_payload.strip():
+                continue
+            try:
+                payload = json.loads(raw_payload)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict) and payload.get("daily_brief_date") == local_date:
+                return True
+        return False
+
     def expire_stale_outbox(
         self,
         route_id: str,
@@ -201,13 +245,28 @@ class _OutboxStoreMixin:
                 if not raw_expires or parse_utc_timestamp(raw_expires) > utc_now:
                     continue
                 record = self._row_to_outbox(row)
-                self._conn.execute(
+                cursor = self._conn.execute(
                     """
                     UPDATE outbox
                     SET status = 'expired', next_retry_at = NULL, updated_at = ?
                     WHERE route_id = ? AND id = ? AND status = 'pending'
                     """,
                     (now_iso, route_id, record.id),
+                )
+                if cursor.rowcount <= 0:
+                    continue
+                resolved_error = (
+                    record.last_error or "Outbox delivery expired before reaching bound channel"
+                )
+                self._conn.execute(
+                    """
+                    UPDATE routes
+                    SET expired_outbox_since_last_delivery = expired_outbox_since_last_delivery + 1,
+                        last_delivery_error_at = ?,
+                        last_delivery_error = ?
+                    WHERE route_id = ?
+                    """,
+                    (now_iso, resolved_error, route_id),
                 )
                 timer_ids = self._extract_outbox_timer_ids(record.payload_data)
                 if timer_ids:
@@ -300,6 +359,7 @@ class _OutboxStoreMixin:
                     """,
                     (daily_brief_date, now_iso, route_id),
                 )
+            self._record_route_delivery_ok_locked(route_id, now_iso)
 
     def mark_outbox_retry(
         self,
@@ -344,6 +404,19 @@ class _OutboxStoreMixin:
                     """,
                     [(now_iso, route_id, timer_id) for timer_id in timer_ids],
                 )
+            expired_inc = 1 if exhausted else 0
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET consecutive_delivery_failures = consecutive_delivery_failures + 1,
+                    expired_outbox_since_last_delivery = expired_outbox_since_last_delivery + ?,
+                    last_delivery_error_at = ?,
+                    last_delivery_error = ?,
+                    rebound_at = NULL
+                WHERE route_id = ?
+                """,
+                (expired_inc, now_iso, last_error, route_id),
+            )
         return final_status
 
     def insert_outbox(
@@ -423,6 +496,7 @@ class _OutboxStoreMixin:
                     """,
                     (daily_brief_date, now_iso, route_id),
                 )
+            self._record_route_delivery_ok_locked(route_id, now_iso)
 
     @staticmethod
     def _extract_outbox_timer_ids(payload_data: dict[str, Any]) -> list[str]:

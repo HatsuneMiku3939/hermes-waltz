@@ -30,6 +30,12 @@ class _RunsStoreMixin:
         def get_route_meta(self, route_id: str) -> dict[str, Any] | None: ...
         def list_timers(self, route_id: str, *, status: str | None = None) -> list[TimerRecord]: ...
         def get_source_states(self, route_id: str) -> dict[str, dict[str, Any]]: ...
+        def get_delivery_health(
+            self,
+            route_id: str,
+            *,
+            pending_outbox_count: int | None = None,
+        ) -> dict[str, Any]: ...
 
     def record_run(
         self,
@@ -270,6 +276,7 @@ class _RunsStoreMixin:
             ).fetchone()
 
         latest_errors = recent_runs[0]["source_errors"] if recent_runs else []
+        pending_outbox_count = int(outbox_count_row["cnt"]) if outbox_count_row else 0
 
         return {
             "route": meta,
@@ -295,7 +302,11 @@ class _RunsStoreMixin:
             "source_errors": latest_errors,
             "source_states": self.get_source_states(route_id),
             "tracked_events_count": int(event_count_row["cnt"]) if event_count_row else 0,
-            "pending_outbox_count": int(outbox_count_row["cnt"]) if outbox_count_row else 0,
+            "pending_outbox_count": pending_outbox_count,
+            "delivery_health": self.get_delivery_health(
+                route_id,
+                pending_outbox_count=pending_outbox_count,
+            ),
             "summary_stats": self.route_summary_stats(route_id),
         }
 

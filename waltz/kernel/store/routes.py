@@ -7,7 +7,12 @@ import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any
 
-from waltz.kernel.models import RouteConfig, normalize_route_settings
+from waltz.kernel.models import (
+    DELIVERY_UNREACHABLE_FAILURE_THRESHOLD,
+    RouteConfig,
+    normalize_route_settings,
+)
+from waltz.kernel.store.schema import parse_utc_timestamp
 
 
 class _RoutesStoreMixin:
@@ -94,6 +99,109 @@ class _RoutesStoreMixin:
             "updated_at": row["updated_at"],
             "settings": self._parse_settings_json(row["settings_json"]),
             "pending_manual_wake": bool(row["pending_manual_wake"]),
+            "consecutive_delivery_failures": int(row["consecutive_delivery_failures"] or 0),
+            "expired_outbox_since_last_delivery": int(
+                row["expired_outbox_since_last_delivery"] or 0
+            ),
+            "last_delivery_ok_at": row["last_delivery_ok_at"],
+            "last_delivery_error_at": row["last_delivery_error_at"],
+            "last_delivery_error": str(row["last_delivery_error"] or ""),
+            "rebound_at": row["rebound_at"],
+        }
+
+    def get_delivery_health(
+        self,
+        route_id: str,
+        *,
+        pending_outbox_count: int | None = None,
+    ) -> dict[str, Any]:
+        """Compute canonical per-route delivery health state for status and UI surfaces."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    consecutive_delivery_failures,
+                    expired_outbox_since_last_delivery,
+                    last_delivery_ok_at,
+                    last_delivery_error_at,
+                    last_delivery_error,
+                    rebound_at
+                FROM routes
+                WHERE route_id = ?
+                """,
+                (route_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown route: {route_id}")
+            if pending_outbox_count is None:
+                count_row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM outbox WHERE route_id = ? AND status = 'pending'",
+                    (route_id,),
+                ).fetchone()
+                resolved_pending = int(count_row["cnt"]) if count_row else 0
+            else:
+                resolved_pending = int(pending_outbox_count)
+
+        consecutive_failures = int(row["consecutive_delivery_failures"] or 0)
+        expired_count = int(row["expired_outbox_since_last_delivery"] or 0)
+        last_ok_at: str | None = row["last_delivery_ok_at"]
+        last_error_at: str | None = row["last_delivery_error_at"]
+        last_error = str(row["last_delivery_error"] or "")
+        rebound_at: str | None = row["rebound_at"]
+
+        if consecutive_failures >= DELIVERY_UNREACHABLE_FAILURE_THRESHOLD or expired_count >= 1:
+            status = "unreachable"
+        elif consecutive_failures >= 1:
+            status = "degraded"
+        else:
+            status = "healthy"
+
+        warning = status == "unreachable"
+        awaiting_verification = False
+        if warning and isinstance(rebound_at, str) and rebound_at.strip():
+            if not isinstance(last_error_at, str) or not last_error_at.strip():
+                awaiting_verification = True
+            else:
+                try:
+                    awaiting_verification = parse_utc_timestamp(rebound_at) >= parse_utc_timestamp(
+                        last_error_at
+                    )
+                except ValueError:
+                    awaiting_verification = False
+
+        warning_message: str | None = None
+        rebind_hint: str | None = None
+        if warning:
+            rebind_hint = (
+                f"Open a target chat and ask Hermes to run "
+                f"waltz_bind(route_id='{route_id}', must_exist=true)."
+            )
+            if awaiting_verification:
+                warning_message = (
+                    f"Route '{route_id}' was re-bound to a new channel and is waiting for its "
+                    "first successful delivery to clear this warning. Click Wake Now or wait "
+                    "for the next wake to verify."
+                )
+            else:
+                warning_message = (
+                    f"Deliveries to the bound channel for route '{route_id}' have repeatedly "
+                    "failed or expired. The channel may have been deleted, archived, or become "
+                    "unreachable."
+                )
+
+        return {
+            "status": status,
+            "warning": warning,
+            "awaiting_verification": awaiting_verification,
+            "consecutive_failures": consecutive_failures,
+            "expired_outbox_count": expired_count,
+            "pending_outbox_count": resolved_pending,
+            "last_ok_at": last_ok_at,
+            "last_error_at": last_error_at,
+            "last_error": last_error,
+            "rebound_at": rebound_at,
+            "warning_message": warning_message,
+            "rebind_hint": rebind_hint,
         }
 
     def list_routes(self) -> list[RouteConfig]:

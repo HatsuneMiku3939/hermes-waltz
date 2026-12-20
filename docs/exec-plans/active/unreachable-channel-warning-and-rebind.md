@@ -13,7 +13,7 @@ After this change, an operator will see three concrete improvements. First, when
 ## Progress
 
 - [x] (2026-12-20 03:55Z) Completed architecture review, verified Hermes Core `ctx.inject_message` admissibility semantics, and published `docs/design/005-unreachable-channel-and-rebind.md` and candidate #7 in `docs/upstream-issue-candidates.md`.
-- [ ] Milestone 1 (PR 1): Implement kernel delivery-health persistence, `route_status().delivery_health`, daily-brief hot-loop guard, Stage 4/5 route re-read, and kernel/store unit tests.
+- [x] (2026-12-20 04:55Z) Milestone 1 (PR 1): Implemented kernel delivery-health persistence, `route_status().delivery_health`, daily-brief hot-loop guard, Stage 4/5 route re-read, and kernel/store unit tests.
 - [ ] Milestone 2 (PR 2): Implement lock-safe lossless route re-binding in `WaltzStore`, `WaltzKernel`, and `waltz_bind` (with `must_exist`, dynamic `seed` default, and delegated-child/Full-Triage prompt-injection guards) plus adapter/kernel tests.
 - [ ] Milestone 3 (PR 3): Implement Settings UI warning and verification banners with Copy Re-bind Prompt in `desktop/src/components/RouteCard.mjs`, rebuild `desktop/plugin.js`, add JS unit tests, and update `SKILL.md` and product/architecture docs.
 
@@ -48,6 +48,10 @@ After this change, an operator will see three concrete improvements. First, when
 - Decision: Keep delivery failure/expiry counters intact across a re-bind and clear them only when a delivery succeeds on the new channel, exposing `awaiting_verification: bool` in `delivery_health` while waiting.
   Rationale: Satisfies issue #99 acceptance criterion #3 (warning clears automatically once delivery succeeds on the new channel) without confusing operators on quiet routes that have zero pending outbox rows immediately after re-binding.
   Date/Author: 2026-12-20 / Antigravity + Carbon review
+
+- Decision: Suppress `is_daily_brief_due` whenever `outbox` already has a `pending` or `expired` `daily_brief` row for `local_date` (without re-enabling expired briefs on `rebound_at`), and clear `rebound_at` inside `mark_outbox_retry` if a post-rebind delivery fails.
+  Rationale: Milestone 1 code review caught that re-enabling `is_daily_brief_due` after `rebound_at` for an already-expired brief collides with `UNIQUE(route_id, digest_hash)` in `outbox`, causing a permanent `SILENT_DUPLICATE_DIGEST` hot-loop. Suppressing for the rest of the day avoids duplicate digest loops while still delivering `pending` briefs immediately on re-bind and letting operators trigger `waltz_wake_now(force_brief=true)` if desired.
+  Date/Author: 2026-12-20 / Antigravity (Milestone 1 review)
 
 ## Outcomes & Retrospective
 
