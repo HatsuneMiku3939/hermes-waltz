@@ -26,6 +26,8 @@ export const MODULE_ORDER = [
   'components/CollapsibleSection.mjs',
   'components/OperatorDocsPanel.mjs',
   'components/RunInspectorPanel.mjs',
+  'components/route-card/ruleHelpers.mjs',
+  'components/route-card/settingsValidation.mjs',
   'components/RouteCard.mjs',
   'components/WaltzPage.mjs',
   'index.mjs',
