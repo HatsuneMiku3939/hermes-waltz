@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import UTC, datetime
+from typing import Any
 
 from tests.waltz.sources._fakes import FakeClock, StubConnector
 from waltz.kernel.models import (
@@ -11,6 +12,9 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.sources import (
+    GenericConnectorSource,
+    GenericMcpSource,
+    GenericPluginSource,
     GmailSource,
     GoogleCalendarSource,
     SourceRegistry,
@@ -98,6 +102,88 @@ class TestSourceRegistry(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].source, "ci-hooks")
         self.assertEqual(items[0].metadata["tag"], "deploy")
+
+    def test_builds_custom_connector_mcp_and_plugin_sources_and_validates_fields(self) -> None:
+        class StubMcpPort:
+            def call_readonly(
+                self,
+                server: str,
+                tool: str,
+                arguments: dict[str, Any],
+                call_id: str,
+            ) -> dict[str, Any]:
+                del server, tool, arguments, call_id
+                return {"ok": True, "result": []}
+
+        class StubPluginPort:
+            def call_readonly(
+                self,
+                tool: str,
+                arguments: dict[str, Any],
+                call_id: str,
+            ) -> dict[str, Any]:
+                del tool, arguments, call_id
+                return {"ok": True, "result": []}
+
+        registry = SourceRegistry()
+        conn = StubConnector()
+        mcp_port = StubMcpPort()
+        plugin_port = StubPluginPort()
+
+        conn_src = registry.build(
+            {
+                "type": "connector",
+                "name": " linear ",
+                "tool": " connectors__linear__LINEAR_LIST_ISSUES ",
+                "params": {"limit": 5},
+                "items_path": "data.nodes",
+                "id_field": "key",
+                "title_field": "summary",
+            },
+            connector=conn,
+        )
+        self.assertIsInstance(conn_src, GenericConnectorSource)
+        self.assertEqual(conn_src.name, "linear")
+
+        mcp_src = registry.build(
+            {
+                "type": "mcp",
+                "name": " gh-prs ",
+                "server": " github ",
+                "tool": " list_pull_requests ",
+                "items_path": "items",
+            },
+            mcp_port=mcp_port,
+        )
+        self.assertIsInstance(mcp_src, GenericMcpSource)
+        self.assertEqual(mcp_src.name, "gh-prs")
+
+        plugin_src = registry.build(
+            {
+                "type": "plugin",
+                "name": " feed ",
+                "tool": " feed_list_items ",
+                "due_field": "due_at",
+            },
+            plugin_port=plugin_port,
+        )
+        self.assertIsInstance(plugin_src, GenericPluginSource)
+        self.assertEqual(plugin_src.name, "feed")
+
+        with self.assertRaisesRegex(ValueError, "ConnectorPort"):
+            registry.build({"type": "connector", "name": "x", "tool": "t"})
+        with self.assertRaisesRegex(ValueError, "non-empty 'tool'"):
+            registry.build({"type": "connector", "name": "x", "tool": "  "}, connector=conn)
+        with self.assertRaisesRegex(ValueError, "non-empty 'name'"):
+            registry.build({"type": "connector", "name": "", "tool": "t"}, connector=conn)
+        with self.assertRaisesRegex(ValueError, "McpToolPort"):
+            registry.build({"type": "mcp", "server": "s", "name": "x", "tool": "t"})
+        with self.assertRaisesRegex(ValueError, "non-empty 'server'"):
+            registry.build(
+                {"type": "mcp", "server": " ", "name": "x", "tool": "t"}, mcp_port=mcp_port
+            )
+        with self.assertRaisesRegex(ValueError, "PluginToolPort"):
+            registry.build({"type": "plugin", "name": "x", "tool": "t"})
 
 
 if __name__ == "__main__":

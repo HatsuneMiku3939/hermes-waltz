@@ -1050,6 +1050,113 @@ class TestWaltzKernel(KernelTestCase):
             self.assertEqual(detail["trace"]["delivery"]["selected_event_count"], 1)
             self.assertEqual(detail["trace"]["delivery"]["unselected_event_count"], 1)
 
+    def test_vanished_refetch_exception_and_invalid_result_fall_back_identically(self) -> None:
+        class VanishingSource:
+            name = "gmail"
+            track_vanished = True
+            max_refetch_per_poll = 5
+
+            def __init__(self, mode: str) -> None:
+                self.items: list[InboxItem] = []
+                self.mode = mode
+
+            def poll(self) -> tuple[list[InboxItem], str | None]:
+                return list(self.items), None
+
+            def refetch_items(self, item_ids: list[str]) -> object:
+                assert item_ids == ["msg-vanished"]
+                if self.mode == "raise":
+                    raise RuntimeError("transient gateway error")
+                return {"not": "a RefetchResult"}
+
+        for mode, expected_err_substr in (
+            ("raise", "vanished refetch failed: RuntimeError: transient gateway error"),
+            ("invalid", "vanished refetch failed: invalid RefetchResult"),
+        ):
+            with self.subTest(mode=mode), WaltzStore(":memory:") as store:
+                clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+                src = VanishingSource(mode)
+                src.items = [_make_item("gmail", "msg-vanished", "v1", "Original Subject")]
+                dlv = FakeDelivery()
+                kernel = WaltzKernel(
+                    store=store,
+                    delivery_adapter=dlv,
+                    sources_by_route={"personal": [src]},
+                    clock=clock,
+                )
+                kernel.bind_route(
+                    RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                    seed=True,
+                )
+
+                # Item vanishes on next poll; refetch fails -> synthesized vanished item + diagnostic.
+                src.items = []
+                clock.advance(minutes=5)
+                res = kernel.wake_route("personal", trigger="poll")
+                self.assertEqual(res.decision, "DELIVERED")
+                self.assertEqual(len(res.source_errors), 1)
+                self.assertIn(expected_err_substr, res.source_errors[0].error)
+
+                run_id = store.route_status("personal")["recent_runs"][0]["id"]
+                detail = store.get_run_detail("personal", run_id)
+                assert detail is not None
+                diag = detail["trace"]["vanished_refetch"]["gmail"]
+                self.assertEqual(diag["candidates"], 1)
+                self.assertEqual(diag["refetched"], 0)
+                self.assertEqual(diag["deleted"], 0)
+                self.assertEqual(diag["vanished"], 1)
+                self.assertFalse(diag["vanished_refetch_capped"])
+                self.assertIn(expected_err_substr, diag["error"])
+
+    def test_drain_pending_outbox_handles_mixed_success_and_retry_across_records(self) -> None:
+        class ToggleDelivery:
+            def __init__(self) -> None:
+                self.outcomes: list[bool] = []
+                self.deliveries: list[tuple[str, str]] = []
+
+            def deliver(self, session_key: str, content: str) -> bool:
+                self.deliveries.append((session_key, content))
+                return self.outcomes.pop(0)
+
+        with WaltzStore(":memory:") as store:
+            clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+            src = FakeSource("gmail")
+            dlv = ToggleDelivery()
+            kernel = WaltzKernel(
+                store=store,
+                delivery_adapter=dlv,
+                sources_by_route={"personal": [src]},
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            # Enqueue two distinct pending outbox records by failing initial deliveries.
+            dlv.outcomes = [False, False]
+            src.items = [_make_item("gmail", "m1", "v1", "First")]
+            self.assertEqual(
+                kernel.wake_route("personal", trigger="poll").decision, "DELIVERY_FAILED"
+            )
+            clock.advance(seconds=10)
+            src.items = [
+                _make_item("gmail", "m1", "v1", "First"),
+                _make_item("gmail", "m2", "v1", "Second"),
+            ]
+            self.assertEqual(
+                kernel.wake_route("personal", trigger="poll").decision, "DELIVERY_FAILED"
+            )
+            self.assertEqual(len(store.list_outbox("personal", status="pending")), 2)
+
+            # Advance past backoff: first retry fails again, second succeeds.
+            clock.advance(minutes=2)
+            dlv.outcomes = [False, True]
+            results = kernel.drain_pending_outbox("personal")
+            self.assertEqual([r.decision for r in results], ["DELIVERY_FAILED", "DELIVERED"])
+            self.assertEqual(len(store.list_outbox("personal", status="pending")), 1)
+            self.assertEqual(len(store.list_outbox("personal", status="sent")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
