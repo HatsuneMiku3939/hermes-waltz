@@ -73,6 +73,17 @@ class WaltzDashboardService:
             return self._explicit_db_path
         return self._db_path_resolver()
 
+    def _resolve_existing_db_path(
+        self,
+        route_id: str,
+        *,
+        error_message: str | None = None,
+    ) -> Path:
+        path = self._resolve_db_path()
+        if path is None or not path.is_file():
+            raise LookupError(error_message or f"Unknown route: {route_id}")
+        return path
+
     def _now_utc(self) -> datetime:
         current = self._now_fn()
         if current.tzinfo is None:
@@ -110,9 +121,7 @@ class WaltzDashboardService:
         if not isinstance(body, dict):
             raise ValueError("Request body must be a JSON object.")
 
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route: {route_id}")
+        path = self._resolve_existing_db_path(route_id)
 
         with WaltzStore(path) as store:
             existing = store.get_route(route_id)
@@ -133,9 +142,7 @@ class WaltzDashboardService:
 
     def request_wake(self, route_id: str) -> dict[str, Any]:
         """Queue a durable manual wake for an existing route."""
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route: {route_id}")
+        path = self._resolve_existing_db_path(route_id)
 
         with WaltzStore(path) as store:
             queued = store.request_manual_wake(route_id)
@@ -157,9 +164,7 @@ class WaltzDashboardService:
 
     def delete_route(self, route_id: str) -> dict[str, Any]:
         """Delete a route and all of its state, raising LookupError if not found."""
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route: {route_id}")
+        path = self._resolve_existing_db_path(route_id)
 
         with WaltzStore(path) as store:
             deleted = store.delete_route(route_id)
@@ -173,9 +178,7 @@ class WaltzDashboardService:
         if not isinstance(body, dict):
             raise ValueError("Request body must be a JSON object.")
 
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route: {route_id}")
+        path = self._resolve_existing_db_path(route_id)
 
         with WaltzStore(path) as store:
             if store.get_route(route_id) is None:
@@ -277,9 +280,7 @@ class WaltzDashboardService:
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise ValueError("'offset' must be an integer >= 0.")
 
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route: {route_id}")
+        path = self._resolve_existing_db_path(route_id)
 
         with WaltzStore(path) as store:
             if store.get_route(route_id) is None:
@@ -297,9 +298,10 @@ class WaltzDashboardService:
 
     def get_run_detail(self, route_id: str, run_id: int) -> dict[str, Any]:
         """Return detailed run record including trace, raising LookupError if not found."""
-        path = self._resolve_db_path()
-        if path is None or not path.is_file():
-            raise LookupError(f"Unknown route or run: {route_id}/{run_id}")
+        path = self._resolve_existing_db_path(
+            route_id,
+            error_message=f"Unknown route or run: {route_id}/{run_id}",
+        )
 
         with WaltzStore(path) as store:
             if store.get_route(route_id) is None:
