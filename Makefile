@@ -18,4 +18,6 @@ format:
 
 js-check:
 	node --input-type=module --check < desktop/plugin.js
+	node scripts/build_desktop_plugin.mjs --check
+	node --test 'desktop/tests/**/*.test.mjs'
 	node --check dashboard/dist/index.js

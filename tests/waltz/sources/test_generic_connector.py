@@ -178,6 +178,26 @@ class TestGenericConnectorSource(unittest.TestCase):
         self.assertNotIn("due_at", items[1].metadata)
         self.assertEqual(items[1].metadata["participants"], ["erin@example.com"])
 
+    def test_surfaces_hosted_connector_unsuccessful_error_dict(self) -> None:
+        conn = StubConnector(
+            {
+                "response": {
+                    "successful": False,
+                    "error": "CONNECTION_REQUIRED: account disconnected",
+                }
+            }
+        )
+        src = GenericConnectorSource(
+            conn,
+            tool="connectors__github__GET_NOTIFICATIONS",
+            name="gh",
+        )
+        items, err = src.poll()
+        self.assertEqual(items, [])
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("CONNECTION_REQUIRED", err)
+
 
 if __name__ == "__main__":
     unittest.main()
