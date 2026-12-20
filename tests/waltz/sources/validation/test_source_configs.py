@@ -294,6 +294,55 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_source_configs({"linear": bad_cfg}, available)
 
+    def test_validate_notion_source_config(self) -> None:
+        available = SourceRegistry().available_types()
+        db_compact = "260beeb057b480dfacc9c3620f730dee"
+        db_uuid = "260beeb0-57b4-80df-acc9-c3620f730dee"
+        valid = validate_source_configs(
+            {
+                "notion": {
+                    "database_ids": [
+                        f"https://www.notion.so/team/Board-{db_compact}?v=1",
+                        db_uuid.upper(),
+                    ],
+                    "filter": {"property": "Status", "status": {"equals": "Open"}},
+                    "sort_timestamp": "created_time",
+                    "title_property": " Name ",
+                    "status_property": " Status ",
+                    "due_property": " Due Date ",
+                    "max_results": 30,
+                    "track_vanished": True,
+                    "max_refetch_per_poll": 5,
+                    "extra_params": {},
+                }
+            },
+            available,
+        )
+        nt = valid["notion"]
+        self.assertEqual(nt["database_ids"], [db_uuid])
+        self.assertEqual(nt["sort_timestamp"], "created_time")
+        self.assertEqual(nt["title_property"], "Name")
+        self.assertEqual(nt["status_property"], "Status")
+        self.assertEqual(nt["due_property"], "Due Date")
+        self.assertTrue(nt["track_vanished"])
+
+        for bad_cfg in (
+            {"database_ids": "not-a-list"},
+            {"database_ids": []},
+            {"database_ids": ["invalid-id"]},
+            {"database_ids": [f"00000000-0000-0000-0000-0000000000{i:02d}" for i in range(11)]},
+            {"filter": "not-a-dict"},
+            {"sort_timestamp": "invalid"},
+            {"title_property": 123},
+            {"status_property": "s" * 129},
+            {"due_property": ["Due"]},
+            {"max_results": 0},
+            {"track_vanished": "false"},
+            {"max_refetch_per_poll": 51},
+        ):
+            with self.assertRaises(ValueError):
+                validate_source_configs({"notion": bad_cfg}, available)
+
 
 if __name__ == "__main__":
     unittest.main()

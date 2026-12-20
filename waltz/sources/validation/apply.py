@@ -97,6 +97,14 @@ def apply_route_update(
     else:
         source_configs = existing_settings["source_configs"]
 
+    if "notion" in sources:
+        notion_cfg = source_configs.get("notion")
+        notion_dbs = notion_cfg.get("database_ids") if isinstance(notion_cfg, dict) else None
+        if not isinstance(notion_dbs, list) or not notion_dbs:
+            raise ValueError(
+                "Enabling 'notion' requires a non-empty 'source_configs.notion.database_ids' list."
+            )
+
     custom_sources = (
         validate_custom_sources(merged_input["custom_sources"])
         if "custom_sources" in merged_input

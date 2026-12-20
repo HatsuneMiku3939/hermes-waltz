@@ -19,6 +19,7 @@ from waltz.sources import (
     GoogleCalendarSource,
     GoogleTasksSource,
     LinearSource,
+    NotionSource,
     SourceRegistry,
 )
 
@@ -35,6 +36,7 @@ class TestSourceRegistry(unittest.TestCase):
                 "googletasks",
                 "linear",
                 "mcp",
+                "notion",
                 "phone_calendar",
                 "phone_reminders",
                 "plugin",
@@ -53,17 +55,24 @@ class TestSourceRegistry(unittest.TestCase):
                 {"type": "gmail", "name": "work-mail", "query": "is:unread", "max_results": 5},
                 {"type": "googletasks", "due_lookahead_days": 7, "tasklist_filter": ["Work"]},
                 {"type": "linear", "assignee_id": "me", "project_id": "proj-1"},
+                {
+                    "type": "notion",
+                    "database_ids": ["260beeb057b480dfacc9c3620f730dee"],
+                    "status_property": "Status",
+                },
             ],
             connector=conn,
             clock=clock,
         )
         self.assertEqual(
-            [s.name for s in sources], ["googlecalendar", "work-mail", "googletasks", "linear"]
+            [s.name for s in sources],
+            ["googlecalendar", "work-mail", "googletasks", "linear", "notion"],
         )
         self.assertIsInstance(sources[0], GoogleCalendarSource)
         self.assertIsInstance(sources[1], GmailSource)
         self.assertIsInstance(sources[2], GoogleTasksSource)
         self.assertIsInstance(sources[3], LinearSource)
+        self.assertIsInstance(sources[4], NotionSource)
 
     def test_raises_clear_errors_for_missing_connector_or_unknown_type(self) -> None:
         registry = SourceRegistry()
@@ -82,6 +91,10 @@ class TestSourceRegistry(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx_linear:
             registry.build("linear")
         self.assertIn("ConnectorPort", str(ctx_linear.exception))
+
+        with self.assertRaises(ValueError) as ctx_notion:
+            registry.build("notion")
+        self.assertIn("ConnectorPort", str(ctx_notion.exception))
 
         with self.assertRaises(ValueError) as ctx_unknown:
             registry.build("nonexistent")

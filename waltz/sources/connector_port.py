@@ -16,6 +16,8 @@ READONLY_CONNECTOR_ALLOWLIST: frozenset[str] = frozenset(
         "connectors__linear__LIST_LINEAR_ISSUES",
         "connectors__linear__GET_LINEAR_ISSUE",
         "connectors__linear__GET_CURRENT_USER",
+        "connectors__notion__QUERY_DATABASE_WITH_FILTER",
+        "connectors__notion__FETCH_ROW",
     }
 )
 

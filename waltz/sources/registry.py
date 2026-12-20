@@ -17,6 +17,7 @@ from waltz.sources.googletasks import GoogleTasksSource
 from waltz.sources.item_mapping import FieldMapping
 from waltz.sources.linear import LinearSource
 from waltz.sources.mcp_port import McpToolPort
+from waltz.sources.notion import NotionSource
 from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.plugin_port import PluginToolPort
 
@@ -132,6 +133,36 @@ def _build_linear(
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
         name=str(config.get("name", "linear")),
+    )
+
+
+def _build_notion(
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+    clock: Clock | None,
+) -> SourceAdapter:
+    if connector is None:
+        raise ValueError("Source 'notion' requires a ConnectorPort instance.")
+    raw_dbs = config.get("database_ids")
+    database_ids = list(raw_dbs) if isinstance(raw_dbs, list | tuple) else []
+    raw_filter = config.get("filter")
+    filter_spec = dict(raw_filter) if isinstance(raw_filter, dict) else None
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    return NotionSource(
+        connector=connector,
+        clock=clock,
+        database_ids=database_ids,
+        filter_spec=filter_spec,
+        sort_timestamp=str(config.get("sort_timestamp", "last_edited_time")),
+        title_property=str(config.get("title_property", "")),
+        status_property=str(config.get("status_property", "")),
+        due_property=str(config.get("due_property", "")),
+        max_results=int(config.get("max_results", 25)),
+        extra_params=extra_params,
+        track_vanished=bool(config.get("track_vanished", False)),
+        max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        name=str(config.get("name", "notion")),
     )
 
 
@@ -274,6 +305,7 @@ class SourceRegistry:
             self.register("gmail", _build_gmail)
             self.register("googletasks", _build_googletasks)
             self.register("linear", _build_linear)
+            self.register("notion", _build_notion)
             self.register("connector", _build_connector)
             self.register("mcp", _build_mcp, needs_mcp_port=True)
             self.register("plugin", _build_plugin, needs_plugin_port=True)
