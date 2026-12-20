@@ -151,6 +151,8 @@ def refetch_connector_items(
     normalize_raw: Callable[[dict[str, Any]], InboxItem | None],
     missing_payload_error: str,
     now_ts: int,
+    is_deleted_response: Callable[[Any], bool] | None = None,
+    is_deleted_item: Callable[[dict[str, Any]], bool] | None = None,
 ) -> RefetchResult:
     """Refetch vanished item IDs under the read-only allowlist with error classification."""
     cleaned_ids: list[str] = []
@@ -198,7 +200,14 @@ def refetch_connector_items(
                 last_error = error
             continue
 
+        if is_deleted_response is not None and is_deleted_response(response):
+            deleted_ids.append(item_id)
+            continue
+
         raw_item = extract_single(response)
+        if raw_item is not None and is_deleted_item is not None and is_deleted_item(raw_item):
+            deleted_ids.append(item_id)
+            continue
         item = normalize_raw(raw_item) if raw_item is not None else None
         if item is None:
             failed_ids.append(item_id)

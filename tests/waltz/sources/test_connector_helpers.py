@@ -120,3 +120,36 @@ def test_refetch_connector_items_enforces_allowlist_and_classifies_errors() -> N
     assert res.deleted_ids == ["del-1"]
     assert res.failed_ids == ["err-1", "bad-1"]
     assert res.error == "MISSING_PAYLOAD"
+
+
+def test_refetch_connector_items_supports_deleted_response_and_item_hooks() -> None:
+    conn = StubConnector(
+        responses=[
+            {"response": {"data": {"issue": None}}},
+            {"response": {"data": {"message": {"id": "m-del", "deleted": True}}}},
+            {"response": {"data": {"message": {"id": "m-live"}}}},
+        ]
+    )
+    res = refetch_connector_items(
+        connector=conn,
+        tool=GMAIL_FETCH_MESSAGE_TOOL,
+        item_ids=["null-resp", "tombstone", "live"],
+        call_id_prefix="test",
+        build_arguments=lambda iid: {"id": iid},
+        extract_single=lambda resp: unwrap_single_item_envelope(resp, envelope_key="message"),
+        normalize_raw=_make_item,
+        missing_payload_error="MISSING",
+        now_ts=100,
+        is_deleted_response=lambda resp: (
+            isinstance(resp, dict)
+            and isinstance(resp.get("response"), dict)
+            and isinstance(resp["response"].get("data"), dict)
+            and "issue" in resp["response"]["data"]
+            and resp["response"]["data"]["issue"] is None
+        ),
+        is_deleted_item=lambda raw: raw.get("deleted") is True,
+    )
+    assert res.deleted_ids == ["null-resp", "tombstone"]
+    assert [i.item_id for i in res.items] == ["m-live"]
+    assert res.failed_ids == []
+    assert res.error is None

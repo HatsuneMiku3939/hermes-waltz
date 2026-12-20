@@ -13,7 +13,7 @@ Each new connector will poll strictly read-only hosted connector tools, absorb e
 ## Progress
 
 - [x] (2026-12-20 11:06Z) M1: Authored PRD (`docs/prd/004-built-in-connectors.md`), technical design (`docs/design/007-built-in-connectors-expansion.md`), this ExecPlan, and documentation index cross-links.
-- [ ] M2: Implement `GoogleTasksSource`, read-only allowlist additions, shared `refetch_connector_items` tombstone hook, validation, registry wiring, and unit tests.
+- [x] (2026-12-20 11:20Z) M2: Implemented `GoogleTasksSource`, read-only allowlist additions, shared `refetch_connector_items` tombstone hooks, validation, registry wiring, and offline unit tests.
 - [ ] M3: Implement `LinearSource` (cached `"me"` resolution, cursor pagination, `refetch_items`), allowlist additions, validation, registry wiring, and unit tests.
 - [ ] M4: Implement `NotionSource` (multi-database polling, UUID URL extraction, partial-failure truncation guard, `refetch_items`), allowlist additions, validation, `apply.py` non-empty `database_ids` guard, registry wiring, and unit tests.
 - [ ] M5: Expose `googletasks`, `linear`, and `notion` in `dashboard/plugin_api.py`, add desktop UI configuration panels under `desktop/src/`, rebuild `desktop/plugin.js`, add desktop and API tests, and update `waltz/hermes_adapter/tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, `README.md`, and `docs/design/006-security-model.md`.

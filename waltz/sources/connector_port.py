@@ -11,6 +11,8 @@ READONLY_CONNECTOR_ALLOWLIST: frozenset[str] = frozenset(
         "connectors__googlecalendar__EVENTS_GET",
         "connectors__gmail__FETCH_EMAILS",
         "connectors__gmail__FETCH_MESSAGE_BY_MESSAGE_ID",
+        "connectors__googletasks__LIST_ALL_TASKS",
+        "connectors__googletasks__GET_TASK",
     }
 )
 

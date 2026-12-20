@@ -212,6 +212,51 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_source_configs({"gmail": {"max_refetch_per_poll": True}}, available)
 
+    def test_validate_googletasks_source_config(self) -> None:
+        available = SourceRegistry().available_types()
+        valid = validate_source_configs(
+            {
+                "googletasks": {
+                    "show_completed": True,
+                    "show_assigned": False,
+                    "due_lookahead_days": 14,
+                    "tasklist_filter": [" Work ", "work", "Personal"],
+                    "max_results": 25,
+                    "track_vanished": False,
+                    "max_refetch_per_poll": 12,
+                    "extra_params": {"showHidden": False},
+                }
+            },
+            available,
+        )
+        gt = valid["googletasks"]
+        self.assertTrue(gt["show_completed"])
+        self.assertEqual(gt["due_lookahead_days"], 14)
+        self.assertEqual(gt["tasklist_filter"], ["Work", "Personal"])
+        self.assertEqual(gt["max_results"], 25)
+        self.assertFalse(gt["track_vanished"])
+        self.assertEqual(gt["max_refetch_per_poll"], 12)
+
+        null_due = validate_source_configs({"googletasks": {"due_lookahead_days": None}}, available)
+        self.assertIsNone(null_due["googletasks"]["due_lookahead_days"])
+
+        for bad_cfg in (
+            {"show_completed": "yes"},
+            {"show_assigned": 1},
+            {"due_lookahead_days": 0},
+            {"due_lookahead_days": 366},
+            {"due_lookahead_days": True},
+            {"tasklist_filter": "Work"},
+            {"tasklist_filter": [""]},
+            {"tasklist_filter": [f"list-{i}" for i in range(51)]},
+            {"max_results": 0},
+            {"max_results": 101},
+            {"track_vanished": "true"},
+            {"max_refetch_per_poll": 51},
+        ):
+            with self.assertRaises(ValueError):
+                validate_source_configs({"googletasks": bad_cfg}, available)
+
 
 if __name__ == "__main__":
     unittest.main()
