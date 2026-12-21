@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 
 from compat.harness import (
+    OLLAMA_BACKEND_FAKE,
     CompatConfig,
     EvidenceRecorder,
+    FakeOllamaServer,
     LoopbackOllamaServer,
     OllamaModelInfo,
     PreflightError,
@@ -38,13 +40,17 @@ def _get_or_create_recorder(pytest_config: pytest.Config) -> EvidenceRecorder:
         hermes_python=os.environ.get("WALTZ_COMPAT_HERMES_PYTHON", ""),
         hermes_commit="",
         hermes_tag=os.environ.get("WALTZ_COMPAT_HERMES_TAG", ""),
+        ollama_backend=os.environ.get("WALTZ_COMPAT_OLLAMA_BACKEND", OLLAMA_BACKEND_FAKE),
     )
     pytest_config._waltz_evidence_recorder = recorder  # type: ignore[attr-defined]
     return recorder
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", "ollama: exercises real local loopback Ollama inference")
+    config.addinivalue_line(
+        "markers",
+        "ollama: exercises Light and Full triage against fake (default) or real loopback Ollama",
+    )
     config.addinivalue_line("markers", "webapp: separate Webapp API and sidebar discovery gate")
     _get_or_create_recorder(config)
 
@@ -62,6 +68,7 @@ def compat_config(request: pytest.FixtureRequest) -> CompatConfig:
     recorder.hermes_python = str(cfg.hermes_python)
     recorder.hermes_commit = cfg.hermes_commit
     recorder.hermes_tag = cfg.hermes_tag
+    recorder.ollama_backend = cfg.ollama_backend
     return cfg
 
 
@@ -92,6 +99,7 @@ def evidence_recorder(
     recorder.hermes_python = str(compat_config.hermes_python)
     recorder.hermes_commit = compat_config.hermes_commit
     recorder.hermes_tag = compat_config.hermes_tag
+    recorder.ollama_backend = compat_config.ollama_backend
     yield recorder
 
 
@@ -100,7 +108,33 @@ def ollama_server(
     compat_config: CompatConfig,
     compat_workdir: Path,
     evidence_recorder: EvidenceRecorder,
-) -> Iterator[tuple[LoopbackOllamaServer, OllamaModelInfo]]:
+) -> Iterator[tuple[LoopbackOllamaServer | FakeOllamaServer, OllamaModelInfo]]:
+    if compat_config.ollama_backend == OLLAMA_BACKEND_FAKE:
+        fake_server = FakeOllamaServer(
+            model_name=compat_config.ollama_model,
+            context_length=compat_config.ollama_context_length,
+        )
+        fake_server.start()
+        fake_info = fake_server.model_info()
+        evidence_recorder.ollama_model = {
+            "backend": OLLAMA_BACKEND_FAKE,
+            "real_inference": False,
+            "scenario_coverage": "deterministic_fake_ollama",
+            "name": fake_info.name,
+            "loopback_url": fake_server.openai_base_url,
+            "context_length": compat_config.ollama_context_length,
+            "note": (
+                "Deterministic fake loopback Ollama endpoint (scenario coverage only; "
+                "does not measure real model inference or performance)."
+            ),
+        }
+        try:
+            yield fake_server, fake_info
+        finally:
+            fake_server.stop()
+            fake_server.assert_stopped()
+        return
+
     models_dir = compat_config.ollama_models_dir or (compat_workdir / "ollama-models")
     log_path = compat_workdir / "ollama-serve.log"
     server = LoopbackOllamaServer(
@@ -124,6 +158,8 @@ def ollama_server(
         pytest.fail(f"[PREFLIGHT_ERROR] {exc}", pytrace=False)
 
     evidence_recorder.ollama_model = {
+        "backend": "real",
+        "real_inference": True,
         **model_info.to_dict(),
         "loopback_url": server.openai_base_url,
         "server_start_sec": round(server.start_duration_sec, 3),
