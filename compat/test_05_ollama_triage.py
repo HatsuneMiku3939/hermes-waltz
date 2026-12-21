@@ -1,4 +1,4 @@
-"""Acceptance Test 5: Real local Ollama Light & Full triage plus bounded failure paths."""
+"""Acceptance Test 5: Local Ollama (fake default / real opt-in) Light & Full triage plus failure paths."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from typing import Any
 import pytest
 
 from compat.harness import (
+    OLLAMA_BACKEND_REAL,
     CompatConfig,
     EvidenceRecorder,
+    FakeOllamaServer,
     IsolatedSessionsGateway,
     LoopbackOllamaServer,
     OllamaModelInfo,
@@ -78,12 +80,15 @@ def _synthetic_urgent_item(item_id: str = "evt-gate-change-01") -> InboxItem:
 @pytest.mark.ollama
 def test_05_light_mode_real_ollama_complete_structured(
     compat_config: CompatConfig,
-    ollama_server: tuple[LoopbackOllamaServer, OllamaModelInfo],
+    ollama_server: tuple[LoopbackOllamaServer | FakeOllamaServer, OllamaModelInfo],
     tmp_path: Path,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Light mode calls actual ctx.llm.complete_structured against local Ollama and records SQLite ledger."""
+    """Light mode calls actual ctx.llm.complete_structured against loopback Ollama (fake or real) and records SQLite ledger."""
     server, model_info = ollama_server
+    before_light = (
+        server.diagnostics()["light_turns"] if isinstance(server, FakeOllamaServer) else 0
+    )
     profile = create_isolated_profile(
         tmp_path / "light-ollama",
         config=compat_config,
@@ -153,18 +158,41 @@ def test_05_light_mode_real_ollama_complete_structured(
         assert reason == decision.reason
         assert brief_hint == decision.brief_hint
 
-        evidence_recorder.record(
-            "test_05_light_ollama",
-            {
-                "model": model_info.name,
-                "model_digest": model_info.digest,
-                "duration_sec": round(elapsed, 3),
-                "should_notify": decision.should_notify,
-                "urgency": decision.urgency,
-                "reason": decision.reason[:160],
-                "ledger_token": token,
-            },
-        )
+        if isinstance(server, FakeOllamaServer):
+            diag = server.diagnostics()
+            assert not diag["errors"], f"FakeOllamaServer recorded errors: {diag['errors']}"
+            assert diag["light_turns"] == before_light + 1, (
+                f"Expected 1 Light Triage turn on FakeOllamaServer, got {diag}"
+            )
+            evidence_recorder.record(
+                "test_05_light_ollama",
+                {
+                    "backend": compat_config.ollama_backend,
+                    "real_inference": False,
+                    "scenario_coverage": "deterministic_fake_ollama",
+                    "model": model_info.name,
+                    "should_notify": decision.should_notify,
+                    "urgency": decision.urgency,
+                    "reason": decision.reason[:160],
+                    "ledger_token": token,
+                    "fake_server_light_turns": diag["light_turns"],
+                },
+            )
+        else:
+            evidence_recorder.record(
+                "test_05_light_ollama",
+                {
+                    "backend": OLLAMA_BACKEND_REAL,
+                    "real_inference": True,
+                    "model": model_info.name,
+                    "model_digest": model_info.digest,
+                    "duration_sec": round(elapsed, 3),
+                    "should_notify": decision.should_notify,
+                    "urgency": decision.urgency,
+                    "reason": decision.reason[:160],
+                    "ledger_token": token,
+                },
+            )
     finally:
         manager.unload(None)
 
@@ -172,13 +200,14 @@ def test_05_light_mode_real_ollama_complete_structured(
 @pytest.mark.ollama
 def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
     compat_config: CompatConfig,
-    ollama_server: tuple[LoopbackOllamaServer, OllamaModelInfo],
+    ollama_server: tuple[LoopbackOllamaServer | FakeOllamaServer, OllamaModelInfo],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
     """Full mode runs actual `hermes chat --oneshot`, calls `waltz_record_triage`, and writes shared SQLite ledger."""
     server, model_info = ollama_server
+    before_diag = server.diagnostics() if isinstance(server, FakeOllamaServer) else None
     profile = create_isolated_profile(
         tmp_path / "full-ollama",
         config=compat_config,
@@ -286,19 +315,27 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
                 hermes_src=compat_config.hermes_src,
                 hermes_python=compat_config.hermes_python,
             )
-            evidence_recorder.record(
-                "test_05_full_ollama",
-                {
-                    "model": model_info.name,
-                    "model_digest": model_info.digest,
-                    "duration_sec": round(elapsed, 3),
-                    "error": str(exc),
-                    "child_logs": child_logs,
-                    "owned_gateway_pid": owned_gw_pid,
-                },
+            fail_evidence: dict[str, Any] = {
+                "backend": compat_config.ollama_backend,
+                "real_inference": compat_config.ollama_backend == OLLAMA_BACKEND_REAL,
+                "model": model_info.name,
+                "error": str(exc),
+                "child_logs": child_logs,
+                "owned_gateway_pid": owned_gw_pid,
+            }
+            if isinstance(server, FakeOllamaServer):
+                fail_evidence["fake_server_diagnostics"] = server.diagnostics()
+            else:
+                fail_evidence["model_digest"] = model_info.digest
+                fail_evidence["duration_sec"] = round(elapsed, 3)
+            evidence_recorder.record("test_05_full_ollama", fail_evidence)
+            fake_err_note = (
+                f"\nfake_server_errors={server.errors!r}"
+                if isinstance(server, FakeOllamaServer)
+                else ""
             )
             pytest.fail(
-                f"Full-mode triage failed after {elapsed:.2f}s: {exc}\n"
+                f"Full-mode triage failed after {elapsed:.2f}s: {exc}{fake_err_note}\n"
                 f"child_returncode={child_logs.get('returncode')}\n"
                 f"child_stdout_tail:\n{child_logs.get('stdout_tail', '')}\n"
                 f"child_stderr_tail:\n{child_logs.get('stderr_tail', '')}"
@@ -385,28 +422,76 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
         selected_ids = json.loads(selected_json)
         assert isinstance(selected_ids, list)
 
-        evidence_recorder.record(
-            "test_05_full_ollama",
-            {
-                "model": model_info.name,
-                "model_digest": model_info.digest,
-                "duration_sec": round(elapsed, 3),
-                "should_notify": decision.should_notify,
-                "urgency": decision.urgency,
-                "reason": decision.reason[:160],
-                "selected_item_ids": selected_ids,
-                "ledger_token": token,
-                "db_path": str(parent_db_path),
-                "stdout_fallback_disabled_in_test": True,
-                "owned_gateway_pid": owned_gw_pid,
-                "owned_gateway_start_sec": round(owned_gw_start_sec, 3),
-                "reaped_extra_gateway_pids": reaped_extra,
-                "no_leftover_gateway_verified": True,
-                "ephemeral_session_id": ephemeral_session_id,
-                "session_cleanup_returncode": cleanup_call["returncode"],
-                "orphaned_session_absent": True,
-            },
-        )
+        if isinstance(server, FakeOllamaServer):
+            assert before_diag is not None
+            after_diag = server.diagnostics()
+            assert not after_diag["errors"], (
+                f"FakeOllamaServer recorded errors during Full Triage: {after_diag['errors']}"
+            )
+            bridge_delta = after_diag["full_bridge_turns"] - before_diag["full_bridge_turns"]
+            direct_delta = after_diag["full_direct_turns"] - before_diag["full_direct_turns"]
+            verified_delta = (
+                after_diag["tool_result_verified"] - before_diag["tool_result_verified"]
+            )
+            assert bridge_delta + direct_delta == 1, (
+                f"Expected exactly 1 Full Triage tool-call turn (bridge or direct), "
+                f"got bridge={bridge_delta}, direct={direct_delta}, diag={after_diag}"
+            )
+            assert verified_delta == 1, (
+                f"Expected FakeOllamaServer to verify 1 recorded-tool result turn, "
+                f"got {verified_delta}, diag={after_diag}"
+            )
+            dispatch_mode = "bridge" if bridge_delta == 1 else "direct"
+            evidence_recorder.record(
+                "test_05_full_ollama",
+                {
+                    "backend": compat_config.ollama_backend,
+                    "real_inference": False,
+                    "scenario_coverage": "deterministic_fake_ollama",
+                    "triage_dispatch_mode": dispatch_mode,
+                    "tool_result_verified": True,
+                    "model": model_info.name,
+                    "should_notify": decision.should_notify,
+                    "urgency": decision.urgency,
+                    "reason": decision.reason[:160],
+                    "selected_item_ids": selected_ids,
+                    "ledger_token": token,
+                    "db_path": str(parent_db_path),
+                    "stdout_fallback_disabled_in_test": True,
+                    "owned_gateway_pid": owned_gw_pid,
+                    "owned_gateway_start_sec": round(owned_gw_start_sec, 3),
+                    "reaped_extra_gateway_pids": reaped_extra,
+                    "no_leftover_gateway_verified": True,
+                    "ephemeral_session_id": ephemeral_session_id,
+                    "session_cleanup_returncode": cleanup_call["returncode"],
+                    "orphaned_session_absent": True,
+                },
+            )
+        else:
+            evidence_recorder.record(
+                "test_05_full_ollama",
+                {
+                    "backend": OLLAMA_BACKEND_REAL,
+                    "real_inference": True,
+                    "model": model_info.name,
+                    "model_digest": model_info.digest,
+                    "duration_sec": round(elapsed, 3),
+                    "should_notify": decision.should_notify,
+                    "urgency": decision.urgency,
+                    "reason": decision.reason[:160],
+                    "selected_item_ids": selected_ids,
+                    "ledger_token": token,
+                    "db_path": str(parent_db_path),
+                    "stdout_fallback_disabled_in_test": True,
+                    "owned_gateway_pid": owned_gw_pid,
+                    "owned_gateway_start_sec": round(owned_gw_start_sec, 3),
+                    "reaped_extra_gateway_pids": reaped_extra,
+                    "no_leftover_gateway_verified": True,
+                    "ephemeral_session_id": ephemeral_session_id,
+                    "session_cleanup_returncode": cleanup_call["returncode"],
+                    "orphaned_session_absent": True,
+                },
+            )
     finally:
         reap_profile_gateway(
             profile,

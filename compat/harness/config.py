@@ -14,6 +14,9 @@ WALTZ_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct"
 DEFAULT_OLLAMA_CONTEXT_LENGTH = 65536
+OLLAMA_BACKEND_FAKE = "fake"
+OLLAMA_BACKEND_REAL = "real"
+VALID_OLLAMA_BACKENDS = frozenset({OLLAMA_BACKEND_FAKE, OLLAMA_BACKEND_REAL})
 _SEMVER_RELEASE_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
 
 # Environment variables intentionally scrubbed so live credentials or user profiles
@@ -69,6 +72,7 @@ class CompatConfig:
     hermes_src: Path
     hermes_python: Path
     waltz_repo: Path = WALTZ_REPO_ROOT
+    ollama_backend: str = OLLAMA_BACKEND_FAKE
     ollama_models_dir: Path | None = None
     ollama_model: str = DEFAULT_OLLAMA_MODEL
     ollama_bin: str = "ollama"
@@ -103,6 +107,15 @@ class CompatConfig:
         workdir = Path(raw_workdir).resolve() if raw_workdir else None
         raw_ctx = os.environ.get("WALTZ_COMPAT_OLLAMA_CONTEXT_LENGTH", "").strip()
         ctx_len = int(raw_ctx) if raw_ctx else DEFAULT_OLLAMA_CONTEXT_LENGTH
+        ollama_backend = (
+            os.environ.get("WALTZ_COMPAT_OLLAMA_BACKEND", OLLAMA_BACKEND_FAKE).strip().lower()
+            or OLLAMA_BACKEND_FAKE
+        )
+        if ollama_backend not in VALID_OLLAMA_BACKENDS:
+            raise PreflightError(
+                f"Invalid WALTZ_COMPAT_OLLAMA_BACKEND={ollama_backend!r}: "
+                f"expected one of {sorted(VALID_OLLAMA_BACKENDS)}"
+            )
 
         from compat.harness.preflight import validate_hermes_source_checkout
 
@@ -114,6 +127,7 @@ class CompatConfig:
             hermes_src=hermes_src,
             hermes_python=hermes_python,
             waltz_repo=WALTZ_REPO_ROOT,
+            ollama_backend=ollama_backend,
             ollama_models_dir=ollama_models_dir,
             ollama_model=os.environ.get("WALTZ_COMPAT_OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip()
             or DEFAULT_OLLAMA_MODEL,

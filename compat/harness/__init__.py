@@ -5,6 +5,9 @@ from __future__ import annotations
 from compat.harness.config import (
     DEFAULT_OLLAMA_CONTEXT_LENGTH,
     DEFAULT_OLLAMA_MODEL,
+    OLLAMA_BACKEND_FAKE,
+    OLLAMA_BACKEND_REAL,
+    VALID_OLLAMA_BACKENDS,
     WALTZ_REPO_ROOT,
     CompatConfig,
     PreflightError,
@@ -12,6 +15,7 @@ from compat.harness.config import (
     find_free_loopback_port,
 )
 from compat.harness.evidence import EvidenceRecorder
+from compat.harness.fake_ollama import FakeOllamaServer
 from compat.harness.gateway import (
     IsolatedSessionsGateway,
     assert_no_profile_gateway_running,
@@ -41,11 +45,15 @@ __all__ = [
     "DEFAULT_OLLAMA_CONTEXT_LENGTH",
     "DEFAULT_OLLAMA_MODEL",
     "EvidenceRecorder",
+    "FakeOllamaServer",
     "IsolatedHermesProfile",
     "IsolatedSessionsGateway",
     "LoopbackOllamaServer",
+    "OLLAMA_BACKEND_FAKE",
+    "OLLAMA_BACKEND_REAL",
     "OllamaModelInfo",
     "PreflightError",
+    "VALID_OLLAMA_BACKENDS",
     "WALTZ_REPO_ROOT",
     "assert_no_profile_gateway_running",
     "build_clean_env",
