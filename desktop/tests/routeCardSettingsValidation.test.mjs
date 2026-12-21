@@ -176,3 +176,93 @@ test('built-in googletasks, linear, and notion validators enforce bounds and req
   )
   assert.equal(badLinearMax.ok, false)
 })
+
+test('built-in source validators enforce max_refetch_per_poll bounds and extra_params JSON object rules', () => {
+  const route = makeRoute({
+    sources: ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion'],
+    settings: {
+      source_configs: {
+        notion: {
+          database_ids: ['260beeb0-57b4-80df-acc9-c3620f730dee'],
+        },
+      },
+    },
+  })
+  const baseDraft = initialDraft(route)
+
+  const cases = [
+    {
+      label: 'Gmail',
+      validate: validateGmailSourceConfig,
+      trackVanishedKey: 'gmailTrackVanished',
+      maxRefetchKey: 'gmailMaxRefetchPerPoll',
+      extraParamsKey: 'gmailExtraParams',
+    },
+    {
+      label: 'Google Calendar',
+      validate: validateGoogleCalendarSourceConfig,
+      trackVanishedKey: 'gcalTrackVanished',
+      maxRefetchKey: 'gcalMaxRefetchPerPoll',
+      extraParamsKey: 'gcalExtraParams',
+    },
+    {
+      label: 'Google Tasks',
+      validate: validateGoogleTasksSourceConfig,
+      trackVanishedKey: 'gtTrackVanished',
+      maxRefetchKey: 'gtMaxRefetchPerPoll',
+      extraParamsKey: 'gtExtraParams',
+    },
+    {
+      label: 'Linear',
+      validate: validateLinearSourceConfig,
+      trackVanishedKey: 'linearTrackVanished',
+      maxRefetchKey: 'linearMaxRefetchPerPoll',
+      extraParamsKey: 'linearExtraParams',
+    },
+    {
+      label: 'Notion',
+      validate: validateNotionSourceConfig,
+      trackVanishedKey: 'notionTrackVanished',
+      maxRefetchKey: 'notionMaxRefetchPerPoll',
+      extraParamsKey: 'notionExtraParams',
+    },
+  ]
+
+  for (const entry of cases) {
+    const valid = entry.validate(
+      Object.assign({}, baseDraft, {
+        [entry.trackVanishedKey]: true,
+        [entry.maxRefetchKey]: '12',
+        [entry.extraParamsKey]: '{"limit": 5}',
+      })
+    )
+    assert.equal(valid.ok, true)
+    assert.equal(valid.value.track_vanished, true)
+    assert.equal(valid.value.max_refetch_per_poll, 12)
+    assert.deepEqual(valid.value.extra_params, { limit: 5 })
+
+    for (const invalidRefetch of ['0', '51', '']) {
+      assert.deepEqual(
+        entry.validate(Object.assign({}, baseDraft, { [entry.maxRefetchKey]: invalidRefetch })),
+        {
+          ok: false,
+          error: `${entry.label} max_refetch_per_poll must be an integer between 1 and 50.`,
+        }
+      )
+    }
+
+    const syntaxErr = entry.validate(
+      Object.assign({}, baseDraft, { [entry.extraParamsKey]: '{not-json}' })
+    )
+    assert.equal(syntaxErr.ok, false)
+    assert.match(syntaxErr.error, new RegExp(`^${entry.label} extra_params has invalid JSON:`))
+
+    assert.deepEqual(
+      entry.validate(Object.assign({}, baseDraft, { [entry.extraParamsKey]: '[1, 2]' })),
+      {
+        ok: false,
+        error: `${entry.label} extra_params must be a JSON object (for example {}).`,
+      }
+    )
+  }
+})
