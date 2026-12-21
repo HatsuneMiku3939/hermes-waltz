@@ -236,6 +236,23 @@ class LinearSource:
             },
         )
 
+    def _fetch_issues_page(
+        self, arguments: dict[str, Any], call_id: str
+    ) -> tuple[list[dict[str, Any]] | None, bool, str, str | None]:
+        try:
+            response = self._connector.call_readonly(LINEAR_LIST_ISSUES_TOOL, arguments, call_id)
+        except Exception as exc:
+            return None, False, "", f"{type(exc).__name__}: {exc}"
+
+        error = extract_connector_error(response)
+        if error is not None:
+            return None, False, "", error
+
+        raw_issues, has_next, end_cursor = _extract_issues_page(response)
+        if raw_issues is None:
+            return None, False, "", "INVALID_RESPONSE: issues list is missing"
+        return raw_issues, has_next, end_cursor, None
+
     def poll(self) -> tuple[list[InboxItem], str | None]:
         """Poll Linear issues with bounded cursor pagination into stable-hash InboxItems."""
         self.last_poll_truncated = False
@@ -275,31 +292,12 @@ class LinearSource:
                 if page_index == 0
                 else f"{self.name}-list-issues-{now_ts}-p{page_index + 1}"
             )
-            try:
-                response = self._connector.call_readonly(
-                    LINEAR_LIST_ISSUES_TOOL, arguments, call_id
-                )
-            except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {exc}"
+            raw_issues, has_next, end_cursor, page_err = self._fetch_issues_page(arguments, call_id)
+            if page_err is not None or raw_issues is None:
                 if page_index > 0:
                     self.last_poll_truncated = True
-                    return inbox_items, err_msg
-                return [], err_msg
-
-            error = extract_connector_error(response)
-            if error is not None:
-                if page_index > 0:
-                    self.last_poll_truncated = True
-                    return inbox_items, error
-                return [], error
-
-            raw_issues, has_next, end_cursor = _extract_issues_page(response)
-            if raw_issues is None:
-                err_msg = "INVALID_RESPONSE: issues list is missing"
-                if page_index > 0:
-                    self.last_poll_truncated = True
-                    return inbox_items, err_msg
-                return [], err_msg
+                    return inbox_items, page_err
+                return [], page_err
 
             for raw in raw_issues:
                 _, state_type = _extract_state(raw.get("state"))
