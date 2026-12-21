@@ -14,6 +14,18 @@ from waltz.sources.connector_port import (
 )
 
 
+def extract_data_envelope(response: Any) -> Any:
+    """Unwrap hosted connector response.data or top-level data envelopes."""
+    if not isinstance(response, dict):
+        return None
+    inner = response.get("response")
+    if isinstance(inner, dict) and "data" in inner:
+        return inner.get("data")
+    if "data" in response:
+        return response.get("data")
+    return response
+
+
 def unwrap_single_item_envelope(
     response: Any,
     *,

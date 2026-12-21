@@ -14,6 +14,7 @@ from waltz.kernel.models import (
 )
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.sources.connector_helpers import (
+    extract_data_envelope,
     refetch_connector_items,
     unwrap_single_item_envelope,
 )
@@ -55,20 +56,9 @@ def normalize_notion_database_id(raw: str) -> str:
     raise ValueError(f"Invalid Notion database ID or URL: {raw!r}")
 
 
-def _extract_data_envelope(response: Any) -> Any:
-    if not isinstance(response, dict):
-        return None
-    inner = response.get("response")
-    if isinstance(inner, dict) and "data" in inner:
-        return inner.get("data")
-    if "data" in response:
-        return response.get("data")
-    return response
-
-
 def _extract_query_page(response: Any) -> tuple[list[dict[str, Any]] | None, bool, str]:
     """Extract (results, has_more, next_cursor) from a QUERY_DATABASE_WITH_FILTER response."""
-    data = _extract_data_envelope(response)
+    data = extract_data_envelope(response)
     if isinstance(data, list):
         return [entry for entry in data if isinstance(entry, dict)], False, ""
     if not isinstance(data, dict):
