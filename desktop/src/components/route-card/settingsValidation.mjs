@@ -30,41 +30,72 @@ function validateBoundedInt(rawValue, { allowEmpty, min, max, errorText }) {
   return { ok: true, present: true, value: parsed }
 }
 
-export function validateGmailSourceConfig(draft) {
-  const gmailCfg = {
-    query: draft.gmailQuery.trim() || 'in:inbox is:unread',
+function validateCommonSourceFields(
+  draft,
+  {
+    label,
+    maxResultsKey,
+    trackVanishedKey,
+    maxRefetchKey,
+    extraParamsKey,
+    allowEmptyMaxResults = false,
   }
-  const maxRes = validateBoundedInt(draft.gmailMaxResults, {
-    allowEmpty: true,
+) {
+  const maxRes = validateBoundedInt(draft[maxResultsKey], {
+    allowEmpty: allowEmptyMaxResults,
     min: 1,
     max: 100,
-    errorText: 'Gmail max_results must be an integer between 1 and 100.',
+    errorText: `${label} max_results must be an integer between 1 and 100.`,
   })
   if (!maxRes.ok) {
     return maxRes
   }
-  if (maxRes.present) {
-    gmailCfg.max_results = maxRes.value
-  }
 
-  const maxRefetch = validateBoundedInt(draft.gmailMaxRefetchPerPoll, {
+  const maxRefetch = validateBoundedInt(draft[maxRefetchKey], {
     allowEmpty: false,
     min: 1,
     max: 50,
-    errorText: 'Gmail max_refetch_per_poll must be an integer between 1 and 50.',
+    errorText: `${label} max_refetch_per_poll must be an integer between 1 and 50.`,
   })
   if (!maxRefetch.ok) {
     return maxRefetch
   }
-  gmailCfg.track_vanished = Boolean(draft.gmailTrackVanished)
-  gmailCfg.max_refetch_per_poll = maxRefetch.value
 
-  const parsedExtra = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
+  const parsedExtra = parseJsonObject(draft[extraParamsKey], `${label} extra_params`)
   if (!parsedExtra.ok) {
     return { ok: false, error: parsedExtra.error }
   }
-  gmailCfg.extra_params = parsedExtra.value
-  return { ok: true, value: gmailCfg }
+
+  const common = {
+    track_vanished: Boolean(draft[trackVanishedKey]),
+    max_refetch_per_poll: maxRefetch.value,
+    extra_params: parsedExtra.value,
+  }
+  if (maxRes.present) {
+    common.max_results = maxRes.value
+  }
+  return { ok: true, value: common }
+}
+
+export function validateGmailSourceConfig(draft) {
+  const common = validateCommonSourceFields(draft, {
+    label: 'Gmail',
+    maxResultsKey: 'gmailMaxResults',
+    trackVanishedKey: 'gmailTrackVanished',
+    maxRefetchKey: 'gmailMaxRefetchPerPoll',
+    extraParamsKey: 'gmailExtraParams',
+    allowEmptyMaxResults: true,
+  })
+  if (!common.ok) {
+    return common
+  }
+  return {
+    ok: true,
+    value: {
+      query: draft.gmailQuery.trim() || 'in:inbox is:unread',
+      ...common.value,
+    },
+  }
 }
 
 export function validateGoogleCalendarSourceConfig(draft) {
@@ -79,29 +110,15 @@ export function validateGoogleCalendarSourceConfig(draft) {
     return lookahead
   }
 
-  const maxRes = validateBoundedInt(draft.gcalMaxResults, {
-    allowEmpty: false,
-    min: 1,
-    max: 100,
-    errorText: 'Google Calendar max_results must be an integer between 1 and 100.',
+  const common = validateCommonSourceFields(draft, {
+    label: 'Google Calendar',
+    maxResultsKey: 'gcalMaxResults',
+    trackVanishedKey: 'gcalTrackVanished',
+    maxRefetchKey: 'gcalMaxRefetchPerPoll',
+    extraParamsKey: 'gcalExtraParams',
   })
-  if (!maxRes.ok) {
-    return maxRes
-  }
-
-  const maxRefetch = validateBoundedInt(draft.gcalMaxRefetchPerPoll, {
-    allowEmpty: false,
-    min: 1,
-    max: 50,
-    errorText: 'Google Calendar max_refetch_per_poll must be an integer between 1 and 50.',
-  })
-  if (!maxRefetch.ok) {
-    return maxRefetch
-  }
-
-  const parsedExtra = parseJsonObject(draft.gcalExtraParams, 'Google Calendar extra_params')
-  if (!parsedExtra.ok) {
-    return { ok: false, error: parsedExtra.error }
+  if (!common.ok) {
+    return common
   }
 
   return {
@@ -109,12 +126,9 @@ export function validateGoogleCalendarSourceConfig(draft) {
     value: {
       calendar_id: calId,
       lookahead_hours: lookahead.value,
-      max_results: maxRes.value,
       single_events: Boolean(draft.gcalSingleEvents),
       order_by: draft.gcalOrderBy.trim() || null,
-      track_vanished: Boolean(draft.gcalTrackVanished),
-      max_refetch_per_poll: maxRefetch.value,
-      extra_params: parsedExtra.value,
+      ...common.value,
     },
   }
 }
@@ -178,29 +192,15 @@ export function validateGoogleTasksSourceConfig(draft) {
     return dueDays
   }
 
-  const maxRes = validateBoundedInt(draft.gtMaxResults, {
-    allowEmpty: false,
-    min: 1,
-    max: 100,
-    errorText: 'Google Tasks max_results must be an integer between 1 and 100.',
+  const common = validateCommonSourceFields(draft, {
+    label: 'Google Tasks',
+    maxResultsKey: 'gtMaxResults',
+    trackVanishedKey: 'gtTrackVanished',
+    maxRefetchKey: 'gtMaxRefetchPerPoll',
+    extraParamsKey: 'gtExtraParams',
   })
-  if (!maxRes.ok) {
-    return maxRes
-  }
-
-  const maxRefetch = validateBoundedInt(draft.gtMaxRefetchPerPoll, {
-    allowEmpty: false,
-    min: 1,
-    max: 50,
-    errorText: 'Google Tasks max_refetch_per_poll must be an integer between 1 and 50.',
-  })
-  if (!maxRefetch.ok) {
-    return maxRefetch
-  }
-
-  const parsedExtra = parseJsonObject(draft.gtExtraParams, 'Google Tasks extra_params')
-  if (!parsedExtra.ok) {
-    return { ok: false, error: parsedExtra.error }
+  if (!common.ok) {
+    return common
   }
 
   const tasklistFilter = String(draft.gtTasklistFilter ?? '')
@@ -218,10 +218,7 @@ export function validateGoogleTasksSourceConfig(draft) {
       show_assigned: Boolean(draft.gtShowAssigned),
       due_lookahead_days: dueDays.present ? dueDays.value : null,
       tasklist_filter: tasklistFilter,
-      max_results: maxRes.value,
-      track_vanished: Boolean(draft.gtTrackVanished),
-      max_refetch_per_poll: maxRefetch.value,
-      extra_params: parsedExtra.value,
+      ...common.value,
     },
   }
 }
@@ -236,29 +233,15 @@ export function validateLinearSourceConfig(draft) {
     return { ok: false, error: 'Linear project_id must be at most 128 characters.' }
   }
 
-  const maxRes = validateBoundedInt(draft.linearMaxResults, {
-    allowEmpty: false,
-    min: 1,
-    max: 100,
-    errorText: 'Linear max_results must be an integer between 1 and 100.',
+  const common = validateCommonSourceFields(draft, {
+    label: 'Linear',
+    maxResultsKey: 'linearMaxResults',
+    trackVanishedKey: 'linearTrackVanished',
+    maxRefetchKey: 'linearMaxRefetchPerPoll',
+    extraParamsKey: 'linearExtraParams',
   })
-  if (!maxRes.ok) {
-    return maxRes
-  }
-
-  const maxRefetch = validateBoundedInt(draft.linearMaxRefetchPerPoll, {
-    allowEmpty: false,
-    min: 1,
-    max: 50,
-    errorText: 'Linear max_refetch_per_poll must be an integer between 1 and 50.',
-  })
-  if (!maxRefetch.ok) {
-    return maxRefetch
-  }
-
-  const parsedExtra = parseJsonObject(draft.linearExtraParams, 'Linear extra_params')
-  if (!parsedExtra.ok) {
-    return { ok: false, error: parsedExtra.error }
+  if (!common.ok) {
+    return common
   }
 
   return {
@@ -267,10 +250,7 @@ export function validateLinearSourceConfig(draft) {
       assignee_id: assigneeId,
       project_id: projectId,
       exclude_completed: Boolean(draft.linearExcludeCompleted),
-      max_results: maxRes.value,
-      track_vanished: Boolean(draft.linearTrackVanished),
-      max_refetch_per_poll: maxRefetch.value,
-      extra_params: parsedExtra.value,
+      ...common.value,
     },
   }
 }
@@ -309,29 +289,15 @@ export function validateNotionSourceConfig(draft) {
     filterValue = parsedFilter.value
   }
 
-  const maxRes = validateBoundedInt(draft.notionMaxResults, {
-    allowEmpty: false,
-    min: 1,
-    max: 100,
-    errorText: 'Notion max_results must be an integer between 1 and 100.',
+  const common = validateCommonSourceFields(draft, {
+    label: 'Notion',
+    maxResultsKey: 'notionMaxResults',
+    trackVanishedKey: 'notionTrackVanished',
+    maxRefetchKey: 'notionMaxRefetchPerPoll',
+    extraParamsKey: 'notionExtraParams',
   })
-  if (!maxRes.ok) {
-    return maxRes
-  }
-
-  const maxRefetch = validateBoundedInt(draft.notionMaxRefetchPerPoll, {
-    allowEmpty: false,
-    min: 1,
-    max: 50,
-    errorText: 'Notion max_refetch_per_poll must be an integer between 1 and 50.',
-  })
-  if (!maxRefetch.ok) {
-    return maxRefetch
-  }
-
-  const parsedExtra = parseJsonObject(draft.notionExtraParams, 'Notion extra_params')
-  if (!parsedExtra.ok) {
-    return { ok: false, error: parsedExtra.error }
+  if (!common.ok) {
+    return common
   }
 
   return {
@@ -343,10 +309,7 @@ export function validateNotionSourceConfig(draft) {
       title_property: titleProp,
       status_property: statusProp,
       due_property: dueProp,
-      max_results: maxRes.value,
-      track_vanished: Boolean(draft.notionTrackVanished),
-      max_refetch_per_poll: maxRefetch.value,
-      extra_params: parsedExtra.value,
+      ...common.value,
     },
   }
 }
