@@ -1,8 +1,8 @@
 import { Checkbox, Input, Textarea } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { parseJsonObject } from '../../formatters.mjs'
 import { CollapsibleSection } from '../CollapsibleSection.mjs'
 import { CustomConnectorsSection } from './CustomConnectorsSection.mjs'
+import { JsonObjectField } from './JsonObjectField.mjs'
 
 export function SourceConfigSection({
   routeId,
@@ -10,11 +10,6 @@ export function SourceConfigSection({
   updateDraft,
   allSourceOptions,
   toggleSource,
-  gmailEnabled,
-  gcalEnabled,
-  gtEnabled,
-  linearEnabled,
-  notionEnabled,
   inboxSourcesSummary,
   customConnectorsSummary,
   sectionsOpen,
@@ -27,6 +22,12 @@ export function SourceConfigSection({
   setConnectorFeedback,
   handleAddConnectorSource,
 }) {
+  const gcalEnabled = draft.sources.includes('googlecalendar')
+  const gmailEnabled = draft.sources.includes('gmail')
+  const gtEnabled = draft.sources.includes('googletasks')
+  const linearEnabled = draft.sources.includes('linear')
+  const notionEnabled = draft.sources.includes('notion')
+
   return jsxs(CollapsibleSection, {
     title: 'Inbox Sources',
     summary: inboxSourcesSummary,
@@ -193,35 +194,13 @@ export function SourceConfigSection({
                   }),
                 ],
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', {
-                    className: 'hw-label',
-                    children: 'extra_params (JSON)',
-                  }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{"showDeleted": false}',
-                    value: draft.gcalExtraParams,
-                    onChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
-                    'aria-label': `Google Calendar extra_params JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    const check = parseJsonObject(
-                      draft.gcalExtraParams,
-                      'Google Calendar extra_params'
-                    )
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'extra_params (JSON)',
+                placeholder: '{"showDeleted": false}',
+                value: draft.gcalExtraParams,
+                onChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
+                validationLabel: 'Google Calendar extra_params',
+                ariaLabel: `Google Calendar extra_params JSON for ${routeId}`,
               }),
             ],
           })
@@ -311,32 +290,13 @@ export function SourceConfigSection({
                   }),
                 ],
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', {
-                    className: 'hw-label',
-                    children: 'extra_params (JSON)',
-                  }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{"include_spam_trash": false}',
-                    value: draft.gmailExtraParams,
-                    onChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
-                    'aria-label': `Gmail extra_params JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    const check = parseJsonObject(draft.gmailExtraParams, 'Gmail extra_params')
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'extra_params (JSON)',
+                placeholder: '{"include_spam_trash": false}',
+                value: draft.gmailExtraParams,
+                onChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
+                validationLabel: 'Gmail extra_params',
+                ariaLabel: `Gmail extra_params JSON for ${routeId}`,
               }),
             ],
           })
@@ -481,29 +441,13 @@ export function SourceConfigSection({
                   }),
                 ],
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{}',
-                    value: draft.gtExtraParams,
-                    onChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
-                    'aria-label': `Google Tasks extra_params JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    const check = parseJsonObject(draft.gtExtraParams, 'Google Tasks extra_params')
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'extra_params (JSON)',
+                placeholder: '{}',
+                value: draft.gtExtraParams,
+                onChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
+                validationLabel: 'Google Tasks extra_params',
+                ariaLabel: `Google Tasks extra_params JSON for ${routeId}`,
               }),
             ],
           })
@@ -619,29 +563,13 @@ export function SourceConfigSection({
                   }),
                 ],
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{}',
-                    value: draft.linearExtraParams,
-                    onChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
-                    'aria-label': `Linear extra_params JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    const check = parseJsonObject(draft.linearExtraParams, 'Linear extra_params')
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'extra_params (JSON)',
+                placeholder: '{}',
+                value: draft.linearExtraParams,
+                onChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
+                validationLabel: 'Linear extra_params',
+                ariaLabel: `Linear extra_params JSON for ${routeId}`,
               }),
             ],
           })
@@ -784,56 +712,21 @@ export function SourceConfigSection({
                   }),
                 ],
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', { className: 'hw-label', children: 'filter (optional JSON)' }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{"property": "Status", "status": {"does_not_equal": "Done"}}',
-                    value: draft.notionFilter,
-                    onChange: (e) => updateDraft({ notionFilter: e.target.value }),
-                    'aria-label': `Notion filter JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    if (!String(draft.notionFilter ?? '').trim()) {
-                      return null
-                    }
-                    const check = parseJsonObject(draft.notionFilter, 'Notion filter')
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'filter (optional JSON)',
+                placeholder: '{"property": "Status", "status": {"does_not_equal": "Done"}}',
+                value: draft.notionFilter,
+                onChange: (e) => updateDraft({ notionFilter: e.target.value }),
+                validationLabel: 'Notion filter',
+                ariaLabel: `Notion filter JSON for ${routeId}`,
               }),
-              jsxs('label', {
-                className: 'hw-field',
-                children: [
-                  jsx('span', { className: 'hw-label', children: 'extra_params (JSON)' }),
-                  jsx(Textarea, {
-                    rows: 2,
-                    className: 'hw-json-textarea',
-                    placeholder: '{}',
-                    value: draft.notionExtraParams,
-                    onChange: (e) => updateDraft({ notionExtraParams: e.target.value }),
-                    'aria-label': `Notion extra_params JSON for ${routeId}`,
-                  }),
-                  (() => {
-                    const check = parseJsonObject(draft.notionExtraParams, 'Notion extra_params')
-                    return check.ok
-                      ? null
-                      : jsx('span', {
-                          className: 'hw-status-err',
-                          role: 'alert',
-                          children: check.error,
-                        })
-                  })(),
-                ],
+              jsx(JsonObjectField, {
+                label: 'extra_params (JSON)',
+                placeholder: '{}',
+                value: draft.notionExtraParams,
+                onChange: (e) => updateDraft({ notionExtraParams: e.target.value }),
+                validationLabel: 'Notion extra_params',
+                ariaLabel: `Notion extra_params JSON for ${routeId}`,
               }),
             ],
           })

@@ -31,6 +31,7 @@ export const MODULE_ORDER = [
   'components/route-card/RuleListSection.mjs',
   'components/route-card/ScheduleDeliverySection.mjs',
   'components/route-card/CustomConnectorsSection.mjs',
+  'components/route-card/JsonObjectField.mjs',
   'components/route-card/SourceConfigSection.mjs',
   'components/route-card/RouteStatusSection.mjs',
   'components/RouteCard.mjs',
