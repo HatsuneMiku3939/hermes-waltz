@@ -9,9 +9,9 @@ from waltz.kernel.models import MAX_REFETCH_PER_POLL_CAP
 from waltz.sources.notion import VALID_NOTION_SORT_TIMESTAMPS, normalize_notion_database_id
 from waltz.sources.phone import PHONE_LOOKAHEAD_HOURS_MAX
 from waltz.sources.validation.route_settings import (
-    _CUSTOM_ONLY_SOURCE_TYPES,
-    _validate_extra_params,
-    _validate_int_bounds,
+    CUSTOM_ONLY_SOURCE_TYPES,
+    validate_extra_params,
+    validate_int_bounds,
 )
 
 _MAX_RESULTS_MIN = 1
@@ -38,7 +38,7 @@ def _validate_optional_int(
     maximum: int,
 ) -> None:
     if key in cleaned:
-        cleaned[key] = _validate_int_bounds(
+        cleaned[key] = validate_int_bounds(
             cleaned[key],
             f"source_configs.{source_name}.{key}",
             minimum=minimum,
@@ -53,10 +53,25 @@ def _validate_optional_bool(cleaned: dict[str, Any], source_name: str, key: str)
 
 def _validate_optional_extra_params(cleaned: dict[str, Any], source_name: str) -> None:
     if "extra_params" in cleaned:
-        cleaned["extra_params"] = _validate_extra_params(
+        cleaned["extra_params"] = validate_extra_params(
             cleaned["extra_params"],
             f"source_configs.{source_name}.extra_params",
         )
+
+
+def _validate_common_source_fields(cleaned: dict[str, Any], source_name: str) -> None:
+    _validate_optional_int(
+        cleaned, source_name, "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
+    )
+    _validate_optional_extra_params(cleaned, source_name)
+    _validate_optional_bool(cleaned, source_name, "track_vanished")
+    _validate_optional_int(
+        cleaned,
+        source_name,
+        "max_refetch_per_poll",
+        minimum=1,
+        maximum=MAX_REFETCH_PER_POLL_CAP,
+    )
 
 
 def _validate_gmail_config(cleaned: dict[str, Any]) -> None:
@@ -64,14 +79,7 @@ def _validate_gmail_config(cleaned: dict[str, Any]) -> None:
         raw_query = cleaned["query"]
         if raw_query is not None and not isinstance(raw_query, str):
             raise ValueError("'source_configs.gmail.query' must be a string or null.")
-    _validate_optional_int(
-        cleaned, "gmail", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
-    )
-    _validate_optional_extra_params(cleaned, "gmail")
-    _validate_optional_bool(cleaned, "gmail", "track_vanished")
-    _validate_optional_int(
-        cleaned, "gmail", "max_refetch_per_poll", minimum=1, maximum=MAX_REFETCH_PER_POLL_CAP
-    )
+    _validate_common_source_fields(cleaned, "gmail")
 
 
 def _validate_googlecalendar_config(cleaned: dict[str, Any]) -> None:
@@ -89,13 +97,6 @@ def _validate_googlecalendar_config(cleaned: dict[str, Any]) -> None:
         minimum=_LOOKAHEAD_HOURS_MIN,
         maximum=_LOOKAHEAD_HOURS_MAX,
     )
-    _validate_optional_int(
-        cleaned,
-        "googlecalendar",
-        "max_results",
-        minimum=_MAX_RESULTS_MIN,
-        maximum=_MAX_RESULTS_MAX,
-    )
     _validate_optional_bool(cleaned, "googlecalendar", "single_events")
     if "order_by" in cleaned:
         raw_order = cleaned["order_by"]
@@ -104,15 +105,7 @@ def _validate_googlecalendar_config(cleaned: dict[str, Any]) -> None:
         cleaned["order_by"] = (
             raw_order.strip() if isinstance(raw_order, str) and raw_order.strip() else None
         )
-    _validate_optional_extra_params(cleaned, "googlecalendar")
-    _validate_optional_bool(cleaned, "googlecalendar", "track_vanished")
-    _validate_optional_int(
-        cleaned,
-        "googlecalendar",
-        "max_refetch_per_poll",
-        minimum=1,
-        maximum=MAX_REFETCH_PER_POLL_CAP,
-    )
+    _validate_common_source_fields(cleaned, "googlecalendar")
 
 
 def _validate_googletasks_config(cleaned: dict[str, Any]) -> None:
@@ -121,7 +114,7 @@ def _validate_googletasks_config(cleaned: dict[str, Any]) -> None:
     if "due_lookahead_days" in cleaned:
         raw_days = cleaned["due_lookahead_days"]
         if raw_days is not None:
-            cleaned["due_lookahead_days"] = _validate_int_bounds(
+            cleaned["due_lookahead_days"] = validate_int_bounds(
                 raw_days,
                 "source_configs.googletasks.due_lookahead_days",
                 minimum=_DUE_LOOKAHEAD_DAYS_MIN,
@@ -150,18 +143,7 @@ def _validate_googletasks_config(cleaned: dict[str, Any]) -> None:
                 f"{_TASKLIST_FILTER_MAX_ITEMS} entries."
             )
         cleaned["tasklist_filter"] = normalized
-    _validate_optional_int(
-        cleaned, "googletasks", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
-    )
-    _validate_optional_extra_params(cleaned, "googletasks")
-    _validate_optional_bool(cleaned, "googletasks", "track_vanished")
-    _validate_optional_int(
-        cleaned,
-        "googletasks",
-        "max_refetch_per_poll",
-        minimum=1,
-        maximum=MAX_REFETCH_PER_POLL_CAP,
-    )
+    _validate_common_source_fields(cleaned, "googletasks")
 
 
 def _validate_linear_config(cleaned: dict[str, Any]) -> None:
@@ -177,18 +159,7 @@ def _validate_linear_config(cleaned: dict[str, Any]) -> None:
                 )
             cleaned[field] = trimmed
     _validate_optional_bool(cleaned, "linear", "exclude_completed")
-    _validate_optional_int(
-        cleaned, "linear", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
-    )
-    _validate_optional_extra_params(cleaned, "linear")
-    _validate_optional_bool(cleaned, "linear", "track_vanished")
-    _validate_optional_int(
-        cleaned,
-        "linear",
-        "max_refetch_per_poll",
-        minimum=1,
-        maximum=MAX_REFETCH_PER_POLL_CAP,
-    )
+    _validate_common_source_fields(cleaned, "linear")
 
 
 def _validate_notion_config(cleaned: dict[str, Any]) -> None:
@@ -241,18 +212,7 @@ def _validate_notion_config(cleaned: dict[str, Any]) -> None:
                     f"{_NOTION_PROPERTY_MAX_LEN} characters."
                 )
             cleaned[field] = trimmed
-    _validate_optional_int(
-        cleaned, "notion", "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
-    )
-    _validate_optional_extra_params(cleaned, "notion")
-    _validate_optional_bool(cleaned, "notion", "track_vanished")
-    _validate_optional_int(
-        cleaned,
-        "notion",
-        "max_refetch_per_poll",
-        minimum=1,
-        maximum=MAX_REFETCH_PER_POLL_CAP,
-    )
+    _validate_common_source_fields(cleaned, "notion")
 
 
 def _validate_phone_reminders_config(cleaned: dict[str, Any]) -> None:
@@ -322,7 +282,7 @@ def validate_source_configs(
     """Validate per-source configuration dicts including extra_params and calendar defaults."""
     if not isinstance(raw_configs, dict):
         raise ValueError("'source_configs' must be a JSON object.")
-    allowed_types = tuple(t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES)
+    allowed_types = tuple(t for t in available_types if t not in CUSTOM_ONLY_SOURCE_TYPES)
     allowed = set(allowed_types)
     validated: dict[str, dict[str, Any]] = {}
 

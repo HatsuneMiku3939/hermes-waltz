@@ -343,6 +343,61 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_source_configs({"notion": bad_cfg}, available)
 
+    def test_validate_shared_connector_fields_across_all_five_sources(self) -> None:
+        available = SourceRegistry().available_types()
+        hosted_sources = ("gmail", "googlecalendar", "googletasks", "linear", "notion")
+        for source_name in hosted_sources:
+            with self.subTest(source=source_name, case="valid"):
+                valid = validate_source_configs(
+                    {
+                        source_name: {
+                            "max_results": 1,
+                            "extra_params": None,
+                            "track_vanished": False,
+                            "max_refetch_per_poll": 1,
+                        }
+                    },
+                    available,
+                )
+                cfg = valid[source_name]
+                self.assertEqual(cfg["max_results"], 1)
+                self.assertEqual(cfg["extra_params"], {})
+                self.assertFalse(cfg["track_vanished"])
+                self.assertEqual(cfg["max_refetch_per_poll"], 1)
+
+                upper = validate_source_configs(
+                    {
+                        source_name: {
+                            "max_results": 100,
+                            "extra_params": {"k": "v"},
+                            "track_vanished": True,
+                            "max_refetch_per_poll": 50,
+                        }
+                    },
+                    available,
+                )
+                self.assertEqual(upper[source_name]["max_results"], 100)
+                self.assertEqual(upper[source_name]["extra_params"], {"k": "v"})
+                self.assertTrue(upper[source_name]["track_vanished"])
+                self.assertEqual(upper[source_name]["max_refetch_per_poll"], 50)
+
+            for field, bad_value in (
+                ("max_results", 0),
+                ("max_results", 101),
+                ("max_results", True),
+                ("extra_params", "not-a-dict"),
+                ("extra_params", ["list"]),
+                ("track_vanished", "yes"),
+                ("track_vanished", 1),
+                ("max_refetch_per_poll", 0),
+                ("max_refetch_per_poll", 51),
+                ("max_refetch_per_poll", False),
+            ):
+                with self.subTest(source=source_name, field=field, bad_value=bad_value):
+                    with self.assertRaises(ValueError) as ctx:
+                        validate_source_configs({source_name: {field: bad_value}}, available)
+                    self.assertIn(f"source_configs.{source_name}.{field}", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
