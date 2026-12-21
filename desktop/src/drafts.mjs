@@ -29,6 +29,8 @@ export function normalizeCustomSourceDrafts(rawList) {
     .filter((entry) => entry && typeof entry === 'object')
     .map((entry) => ({
       name: typeof entry.name === 'string' ? entry.name : '',
+      kind: typeof entry.kind === 'string' && entry.kind.trim() ? entry.kind.trim() : undefined,
+      server: typeof entry.server === 'string' && entry.server.trim() ? entry.server.trim() : undefined,
       tool: typeof entry.tool === 'string' ? entry.tool : '',
       paramsText: formatJsonObject(entry.params),
       items_path: typeof entry.items_path === 'string' ? entry.items_path : '',
@@ -39,6 +41,15 @@ export function normalizeCustomSourceDrafts(rawList) {
           : 'title',
       timestamp_field: typeof entry.timestamp_field === 'string' ? entry.timestamp_field : '',
       snippet_field: typeof entry.snippet_field === 'string' ? entry.snippet_field : '',
+      thread_field: typeof entry.thread_field === 'string' ? entry.thread_field : '',
+      participants_field:
+        typeof entry.participants_field === 'string' ? entry.participants_field : '',
+      due_field: typeof entry.due_field === 'string' ? entry.due_field : '',
+      status_field: typeof entry.status_field === 'string' ? entry.status_field : '',
+      lifecycle_map:
+        entry.lifecycle_map && typeof entry.lifecycle_map === 'object' && !Array.isArray(entry.lifecycle_map)
+          ? { ...entry.lifecycle_map }
+          : undefined,
     }))
 }
 
@@ -198,6 +209,7 @@ export function initialDraft(route) {
       typeof notionCfg.status_property === 'string' ? notionCfg.status_property : '',
     notionDueProperty:
       typeof notionCfg.due_property === 'string' ? notionCfg.due_property : '',
+    notionLifecycleMap: formatJsonObject(notionCfg.lifecycle_map),
     notionFilter:
       notionCfg.filter && typeof notionCfg.filter === 'object'
         ? formatJsonObject(notionCfg.filter)

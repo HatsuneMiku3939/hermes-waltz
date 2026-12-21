@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from waltz.kernel.lifecycle import normalize_lifecycle_map
 from waltz.kernel.models import InboxItem, compute_snapshot_hash
 
 MAX_ITEMS_PER_POLL = 200
@@ -39,6 +41,8 @@ class FieldMapping:
     thread_field: str = ""
     participants_field: str = ""
     due_field: str = ""
+    status_field: str = ""
+    lifecycle_map: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_raw(
@@ -52,7 +56,10 @@ class FieldMapping:
         thread_field: str = "",
         participants_field: str = "",
         due_field: str = "",
+        status_field: str = "",
+        lifecycle_map: Mapping[str, str] | None = None,
     ) -> FieldMapping:
+        normalized_lmap = normalize_lifecycle_map(lifecycle_map)
         return cls(
             items_path=items_path.strip() if isinstance(items_path, str) else "",
             id_field=id_field.strip() if isinstance(id_field, str) and id_field.strip() else "id",
@@ -68,6 +75,8 @@ class FieldMapping:
                 participants_field.strip() if isinstance(participants_field, str) else ""
             ),
             due_field=due_field.strip() if isinstance(due_field, str) else "",
+            status_field=status_field.strip() if isinstance(status_field, str) else "",
+            lifecycle_map=tuple(normalized_lmap.items()),
         )
 
 
@@ -187,6 +196,7 @@ def normalize_mapped_items(
 ) -> list[InboxItem]:
     """Convert raw untrusted dicts into bounded, stable-hash InboxItem records."""
     inbox_items: list[InboxItem] = []
+    lifecycle_lookup = dict(mapping.lifecycle_map) if mapping.lifecycle_map else {}
     for raw in raw_items:
         if len(inbox_items) >= max_items:
             break
@@ -222,9 +232,14 @@ def normalize_mapped_items(
         if mapping.snippet_field:
             snippet = extract_field_str(raw, mapping.snippet_field)[:MAX_SNIPPET_LENGTH]
 
-        status = (
-            extract_field_str(raw, "status").strip() or extract_field_str(raw, "state").strip()
-        )[:MAX_METADATA_FIELD_LENGTH]
+        if mapping.status_field:
+            status = extract_field_str(raw, mapping.status_field).strip()[
+                :MAX_METADATA_FIELD_LENGTH
+            ]
+        else:
+            status = (
+                extract_field_str(raw, "status").strip() or extract_field_str(raw, "state").strip()
+            )[:MAX_METADATA_FIELD_LENGTH]
 
         stable_fields = {
             "id": item_id,
@@ -239,6 +254,10 @@ def normalize_mapped_items(
         }
         if status:
             metadata["status"] = status
+            if lifecycle_lookup:
+                mapped_lifecycle = lifecycle_lookup.get(status.strip().lower())
+                if mapped_lifecycle is not None:
+                    metadata["lifecycle"] = mapped_lifecycle
         if snippet:
             metadata["snippet"] = snippet
         if mapping.thread_field:

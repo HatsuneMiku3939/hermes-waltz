@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC
 from typing import Any
 
+from waltz.kernel.lifecycle import normalize_lifecycle_map
 from waltz.kernel.models import (
     DEFAULT_MAX_REFETCH_PER_POLL,
     InboxItem,
@@ -186,6 +188,7 @@ class NotionSource:
         title_property: str = "",
         status_property: str = "",
         due_property: str = "",
+        lifecycle_map: Mapping[str, str] | None = None,
         max_results: int = 25,
         extra_params: dict[str, Any] | None = None,
         *,
@@ -215,6 +218,7 @@ class NotionSource:
         self._title_property = title_property.strip()
         self._status_property = status_property.strip()
         self._due_property = due_property.strip()
+        self._lifecycle_map: dict[str, str] = dict(normalize_lifecycle_map(lifecycle_map))
         self._max_results = max(1, int(max_results))
         self._max_pages_per_db = max(1, int(max_pages_per_db))
         self._max_total_items = max(1, int(max_total_items))
@@ -265,6 +269,12 @@ class NotionSource:
             "url": url,
             "snippet": snippet,
         }
+        if archived:
+            metadata["lifecycle"] = "archived"
+        elif status and self._lifecycle_map:
+            mapped_lifecycle = self._lifecycle_map.get(status.strip().lower())
+            if mapped_lifecycle is not None:
+                metadata["lifecycle"] = mapped_lifecycle
         if parse_date_only_iso(due_at) is not None:
             metadata["all_day"] = True
         return InboxItem(

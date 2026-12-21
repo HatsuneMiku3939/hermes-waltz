@@ -194,6 +194,11 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "Per-source config overrides (deep-merged per source). Supports gmail "
                 "(query, max_results, extra_params), googlecalendar (calendar_id, "
                 "lookahead_hours, max_results, single_events, order_by, extra_params), "
+                "googletasks (show_completed, show_assigned, due_lookahead_days, "
+                "tasklist_filter, max_results, extra_params), linear (assignee_id, "
+                "project_id, exclude_completed, max_results, extra_params), notion "
+                "(database_ids, filter, sort_timestamp, title_property, status_property, "
+                "due_property, lifecycle_map, max_results, extra_params), "
                 "phone_reminders (max_results, include_undated, wait_seconds, status), "
                 "and phone_calendar (lookahead_hours, max_results, wait_seconds)."
             ),
@@ -204,7 +209,8 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "List of generic read-only custom sources: "
                 "[{name, kind ('connector' default | 'mcp' | 'plugin'), server (required for "
                 "'mcp'), tool, params, items_path, id_field, title_field, timestamp_field, "
-                "snippet_field}]. Only read-only tools are allowed."
+                "snippet_field, thread_field, participants_field, due_field, status_field, "
+                "lifecycle_map}]. Only read-only tools are allowed."
             ),
             "items": {"type": "object"},
         },

@@ -7,6 +7,7 @@ from typing import Any
 from waltz.sources.connector_port import enforce_generic_readonly
 from waltz.sources.mcp_port import validate_mcp_tool_policy
 from waltz.sources.plugin_port import validate_plugin_tool_policy
+from waltz.sources.validation.rules import validate_lifecycle_map
 
 _VALID_CUSTOM_SOURCE_KINDS: tuple[str, ...] = ("connector", "mcp", "plugin")
 
@@ -85,6 +86,11 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
         else:
             raise ValueError(f"'custom_sources[{idx}].params' must be a JSON object.")
 
+        lifecycle_map = validate_lifecycle_map(
+            entry.get("lifecycle_map"),
+            f"custom_sources[{idx}].lifecycle_map",
+        )
+
         normalized_entry: dict[str, Any] = {
             "name": name,
             "kind": kind,
@@ -98,6 +104,8 @@ def validate_custom_sources(raw_custom: Any) -> list[dict[str, Any]]:
             "thread_field": _opt_str(entry, idx, "thread_field", ""),
             "participants_field": _opt_str(entry, idx, "participants_field", ""),
             "due_field": _opt_str(entry, idx, "due_field", ""),
+            "status_field": _opt_str(entry, idx, "status_field", ""),
+            "lifecycle_map": lifecycle_map,
         }
         if kind == "mcp":
             normalized_entry["server"] = server

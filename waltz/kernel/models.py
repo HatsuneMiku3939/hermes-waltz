@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from waltz.kernel.lifecycle import normalize_lifecycle_map
+
 MIN_REMIND_BEFORE_MINUTES = 1
 MAX_REMIND_BEFORE_MINUTES = 10_080  # 7 days
 _DURATION_TOKEN_RE = re.compile(
@@ -351,6 +353,7 @@ def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
                 continue
             server = raw_server.strip()
         params = entry.get("params")
+        lifecycle_map = normalize_lifecycle_map(entry.get("lifecycle_map"))
         item: dict[str, Any] = {
             "name": name.strip(),
             "kind": kind,
@@ -364,6 +367,8 @@ def _normalize_custom_sources(raw: Any) -> list[dict[str, Any]]:
             "thread_field": str(entry.get("thread_field", "") or "").strip(),
             "participants_field": str(entry.get("participants_field", "") or "").strip(),
             "due_field": str(entry.get("due_field", "") or "").strip(),
+            "status_field": str(entry.get("status_field", "") or "").strip(),
+            "lifecycle_map": lifecycle_map,
         }
         if kind == "mcp":
             item["server"] = server

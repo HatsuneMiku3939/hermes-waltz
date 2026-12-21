@@ -216,12 +216,22 @@ class LinearSource:
             "archived": archived,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        state_type_lower = state_type.lower()
+        if archived:
+            lifecycle = "archived"
+        elif state_type_lower == "completed":
+            lifecycle = "completed"
+        elif state_type_lower in {"canceled", "cancelled"}:
+            lifecycle = "cancelled"
+        else:
+            lifecycle = "active"
         metadata: dict[str, Any] = {
             "identifier": identifier,
             "title": title,
             "state": state_name,
             "state_type": state_type,
             "status": "archived" if archived else state_type,
+            "lifecycle": lifecycle,
             "priority": priority,
             "assignee": assignee_label,
             "project": project_name,

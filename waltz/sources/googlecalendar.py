@@ -143,9 +143,11 @@ class GoogleCalendarSource:
             "has_location": has_location,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        lifecycle = "cancelled" if status.strip().lower() in {"cancelled", "canceled"} else "active"
         metadata: dict[str, Any] = {
             "summary": summary,
             "status": status,
+            "lifecycle": lifecycle,
             "start": start,
             "end": end,
             "location": location,

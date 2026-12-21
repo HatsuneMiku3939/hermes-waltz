@@ -51,6 +51,19 @@ def normalize_item_lifecycle(value: Any) -> ItemLifecycle | None:
     return _LIFECYCLE_ALIASES.get(cleaned)
 
 
+def normalize_lifecycle_map(raw: Any) -> dict[str, ItemLifecycle]:
+    """Normalize a raw status-to-lifecycle mapping silently, dropping invalid entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    normalized: dict[str, ItemLifecycle] = {}
+    for raw_key, raw_val in raw.items():
+        if isinstance(raw_key, str) and raw_key.strip():
+            lifecycle = normalize_item_lifecycle(raw_val)
+            if lifecycle is not None:
+                normalized[raw_key.strip().lower()] = lifecycle
+    return normalized
+
+
 def extract_item_lifecycle(metadata: Mapping[str, Any] | None) -> ItemLifecycle:
     """Resolve an InboxItem's canonical kernel lifecycle from metadata."""
     if not isinstance(metadata, Mapping):
