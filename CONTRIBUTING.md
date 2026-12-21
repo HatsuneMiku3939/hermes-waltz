@@ -26,7 +26,7 @@ Built a setup or workflow you like? Show it off in [Recipes & Setups](https://gi
 1. Search existing discussions, issues, and PRs first. Your Hermes can help you search.
 2. Send small fixes, tests, and doc improvements straight as a PR.
 3. Open an issue or discussion before implementing new sources, runtime capabilities, or large refactors. Draft PRs are welcome when you want early feedback.
-4. Keep PRs focused, update related tests and docs, and write docs, comments, and commit messages in English (see [AGENTS.md](AGENTS.md)).
+4. Keep PRs focused, update related tests and docs, follow [Coding Conventions](docs/coding-conventions.md), and write docs, comments, and commit messages in English (see [AGENTS.md](AGENTS.md)).
 
 For multi-step features or refactors, follow [.agents/PLANS.md](.agents/PLANS.md) and [docs/exec-plans/README.md](docs/exec-plans/README.md). Keep documentation organized under [docs/README.md](docs/README.md).
 
@@ -52,7 +52,7 @@ python -m pip install -U pip
 python -m pip install --group dev
 ```
 
-Run all local checks with `make check` (or individual targets: `make test`, `make lint`, `make format`, `make js-check`):
+Run all local checks with `make check` (or individual targets: `make test`, `make lint`, `make typecheck`, `make format`, `make js-check`):
 
 ```sh
 make check
@@ -64,7 +64,10 @@ Without `make`, run the commands directly:
 python -m pytest
 ruff check .
 ruff format --check .
+mypy
 node --input-type=module --check < desktop/plugin.js
+node scripts/build_desktop_plugin.mjs --check
+node --test 'desktop/tests/**/*.test.mjs'
 node --check dashboard/dist/index.js
 ```
 

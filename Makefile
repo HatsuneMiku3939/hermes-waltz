@@ -1,9 +1,10 @@
 PYTHON ?= python3
 RUFF ?= ruff
+MYPY ?= mypy
 
-.PHONY: check test lint format js-check
+.PHONY: check test lint typecheck format js-check
 
-check: lint js-check test
+check: lint typecheck js-check test
 
 test:
 	$(PYTHON) -m pytest
@@ -11,6 +12,9 @@ test:
 lint:
 	$(RUFF) check .
 	$(RUFF) format --check .
+
+typecheck:
+	$(MYPY)
 
 format:
 	$(RUFF) check --fix .
