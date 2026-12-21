@@ -9,5 +9,6 @@
 - [006 — Security Model & Trust Boundaries](006-security-model.md): Trust assumptions, attack surfaces (Connector, plain MCP, plugin polling, triage, multi-profile runtime, Dashboard API), control matrix, failure-mode semantics, and hardening backlog.
 - [007 — Built-In Connectors](007-built-in-connectors.md): Adapter contracts, shared helper reuse, read-only allowlist additions, validation, registry, Dashboard API, and desktop UI wiring for built-in connectors (`googletasks`, `linear`, `notion`, etc.).
 - [008 — Time Semantics and All-Day Item Contract](008-time-and-all-day-contract.md): Four-category time metadata model, source normalization rules (including Google Tasks date handling), unified `waltz/kernel/schedule.py` parsing, and consumer policies for Daily Brief, triage context, and `remind_before`.
+- [009 — Item Lifecycle and Status Contract](009-item-lifecycle-and-status-contract.md): Separation between deterministic kernel `lifecycle` (`active`, `completed`, `cancelled`, `archived`, `deleted`) and verbatim display `status`, unified `waltz/kernel/lifecycle.py` resolution, source mappings, opt-in `lifecycle_map` for `notion` and `custom_sources`, and consumer filtering policies.
 
 Design documents in Git describe intended architecture and contracts; they do not by themselves represent completed implementation.
