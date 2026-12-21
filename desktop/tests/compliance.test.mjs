@@ -182,3 +182,21 @@ test('desktop/tests keeps all .test.mjs files at top level so CI glob never skip
     `Nested JS test files would be skipped by CI's desktop/tests/*.test.mjs glob: ${nested.join(', ')}`,
   )
 })
+
+test('desktop/src/components modules stay within 800-LOC ceiling', () => {
+  const MAX_COMPONENT_LOC = 800
+  const componentsRoot = path.join(SRC_ROOT, 'components')
+  const offenders = []
+  for (const relPath of listMjsFiles(componentsRoot)) {
+    const raw = fs.readFileSync(path.join(componentsRoot, relPath), 'utf8')
+    const lineCount = raw === '' ? 0 : raw.replace(/\r?\n$/, '').split(/\r?\n/).length
+    if (lineCount > MAX_COMPONENT_LOC) {
+      offenders.push(`desktop/src/components/${relPath} (${lineCount} LOC)`)
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `Frontend component modules exceed ${MAX_COMPONENT_LOC}-LOC ceiling: ${offenders.join(', ')}`,
+  )
+})
