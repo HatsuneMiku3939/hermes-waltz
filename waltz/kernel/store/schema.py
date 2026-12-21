@@ -128,22 +128,6 @@ def parse_utc_timestamp(value: str) -> datetime:
     return dt.astimezone(UTC)
 
 
-def _parse_aware_utc_timestamp(value: Any) -> datetime | None:
-    """Parse a timezone-aware ISO-8601 timestamp string into UTC, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or ("T" not in text and " " not in text):
-        return None
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return None
-    return dt.astimezone(UTC)
-
-
 def format_utc_timestamp(dt: datetime) -> str:
     """Format a datetime as an ISO-8601 UTC string."""
     utc_dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)

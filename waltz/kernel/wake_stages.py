@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 from waltz.kernel.formatting import _extract_item_title
 from waltz.kernel.ingestion import (
     _REMIND_BEFORE_GRACE_MINUTES,
-    _extract_future_event_time,
     _is_inactive_item_metadata,
     _SourcePollOutcome,
     _synthesize_deleted_item,
@@ -31,6 +30,12 @@ from waltz.kernel.models import (
 )
 from waltz.kernel.payload import _deserialize_triggered_reminders, _summarize_trace_timer
 from waltz.kernel.ports import FilterPort, SourceAdapter
+from waltz.kernel.schedule import (
+    extract_item_schedule,
+    extract_remind_before_target,
+    is_schedule_elapsed,
+    resolve_route_timezone,
+)
 from waltz.kernel.scheduler import _parse_hhmm
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.kernel.triage import _call_filter_triage
@@ -323,6 +328,7 @@ class _WakeStageMixin:
         self,
         route_id: str,
         *,
+        route_timezone: str | None = None,
         started_dt: datetime,
         started_iso: str,
         poll_outcomes: list[_SourcePollOutcome],
@@ -331,6 +337,7 @@ class _WakeStageMixin:
         polled_items: list[InboxItem],
         source_errors: list[SourceError],
     ) -> dict[str, dict[str, Any]]:
+        route_tz = resolve_route_timezone(route_timezone)
         vanished_diagnostics: dict[str, dict[str, Any]] = {}
         for outcome in poll_outcomes:
             if not outcome.ok or outcome.truncated or not outcome.track_vanished:
@@ -342,14 +349,13 @@ class _WakeStageMixin:
                 if stored.item_id in direct_ids:
                     continue
                 if outcome.lookahead_hours is not None:
-                    raw_start = stored.metadata.get("start")
-                    if isinstance(raw_start, str) and raw_start.strip():
-                        try:
-                            start_utc = parse_utc_timestamp(raw_start.strip())
-                        except ValueError:
-                            start_utc = None
-                        if start_utc is not None and start_utc <= started_dt:
-                            continue
+                    schedule = extract_item_schedule(stored.metadata)
+                    if schedule is not None and is_schedule_elapsed(
+                        schedule,
+                        route_tz=route_tz,
+                        now_utc=started_dt,
+                    ):
+                        continue
                 candidates.append(stored)
             if not candidates:
                 continue
@@ -439,7 +445,7 @@ class _WakeStageMixin:
             )
             if not remind_before:
                 continue
-            event_dt = _extract_future_event_time(item)
+            event_dt = extract_remind_before_target(item.metadata)
             if event_dt is None:
                 continue
             minutes_until = (event_dt - started_dt).total_seconds() / 60.0
@@ -517,6 +523,7 @@ class _WakeStageMixin:
             if seed
             else self._resolve_vanished_items(
                 route_id,
+                route_timezone=route.timezone,
                 started_dt=started_dt,
                 started_iso=started_iso,
                 poll_outcomes=poll_outcomes,
@@ -649,19 +656,24 @@ class _WakeStageMixin:
         route_id: str,
         polled_items: list[InboxItem],
         remind_before_map: dict[str, list[int]],
-    ) -> None:
+    ) -> dict[str, list[int]]:
         items_by_id: dict[str, list[InboxItem]] = {}
         for polled in polled_items:
             items_by_id.setdefault(polled.item_id, []).append(polled)
+        persisted: dict[str, list[int]] = {}
         for target_item_id, offsets in remind_before_map.items():
             seen_sources: set[str] = set()
             for matched in items_by_id.get(target_item_id, ()):
                 if matched.source in seen_sources:
                     continue
+                if extract_remind_before_target(matched.metadata) is None:
+                    continue
                 seen_sources.add(matched.source)
                 self._store.set_item_remind_before(
                     route_id, matched.source, matched.item_id, offsets
                 )
+                persisted[target_item_id] = offsets
+        return persisted
 
     def _run_triage_stage(
         self,
@@ -698,7 +710,10 @@ class _WakeStageMixin:
         workspace_dir = str(settings.get("workspace_dir") or "").strip()
 
         ref_ctx = self._store.build_reference_context(
-            route_id, changed_items=changed_items, now_utc=started_dt
+            route_id,
+            changed_items=changed_items,
+            now_utc=started_dt,
+            route_timezone=route.timezone,
         )
         ref_ctx_counts = {
             k: len(ref_ctx.get(src_k, []))
@@ -753,8 +768,11 @@ class _WakeStageMixin:
         remind_before_map = normalize_remind_before_map(
             getattr(triage_decision, "remind_before", None)
         )
+        persisted_remind_before_map: dict[str, list[int]] = {}
         if remind_before_map:
-            self._persist_triage_remind_before(route_id, ingest.polled_items, remind_before_map)
+            persisted_remind_before_map = self._persist_triage_remind_before(
+                route_id, ingest.polled_items, remind_before_map
+            )
 
         selected_item_ids = list(
             getattr(triage_decision, "selected_item_ids", None)
@@ -770,7 +788,7 @@ class _WakeStageMixin:
             selected_item_ids=selected_item_ids,
             ref_ctx_counts=ref_ctx_counts,
             workspace_dir=workspace_dir,
-            remind_before_map=remind_before_map,
+            remind_before_map=persisted_remind_before_map,
         )
         if not triage_decision.should_notify:
             self._store.mark_events_triaged_silent(route_id, changed_items)

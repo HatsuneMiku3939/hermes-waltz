@@ -80,9 +80,10 @@ TRIAGE_JSON_SCHEMA: dict[str, Any] = {
             "type": "object",
             "description": (
                 "Optional map of item_id to lead-time reminders before a future "
-                "event/deadline (e.g. ['1h', '30m'] for in-person appointments, "
-                "['15m'] for online meetings). Omit for items that do not need "
-                "a future reminder."
+                "timed event/deadline (e.g. ['1h', '30m'] for in-person appointments, "
+                "['15m'] for online meetings). Applies only to timezone-aware timed "
+                "timestamps; omit for date-only/all_day items or items that do not "
+                "need a future reminder."
             ),
             "additionalProperties": {
                 "type": "array",
@@ -99,7 +100,8 @@ _TRIAGE_INSTRUCTIONS = (
     "Decide whether newly changed Inbox items require interrupting the user right now "
     "(for example, an imminent schedule change, urgent message, or context switch). "
     "Routine newsletters, marketing mail, or low-priority updates should NOT notify. "
-    "For items with a future event or deadline timestamp, you may optionally set remind_before "
+    "For items with a future timed event or deadline timestamp (not date-only/all_day items), "
+    "you may optionally set remind_before "
     "(e.g. {'evt-1': ['1h', '30m']}) to schedule lead-time reminders before it starts, even "
     "when should_notify is false right now. "
     "Follow any route-level triage_instructions and user profile/memory context provided. "
@@ -153,7 +155,7 @@ _FULL_TRIAGE_PREAMBLE = (
     '`urgency` ("low"|"medium"|"high"), `reason` (concise explanation), '
     "`selected_item_ids` (array of item_id strings), and optional `remind_before` "
     '(object mapping item_id to lead-time arrays like ["1h", "30m"] for future '
-    "events/deadlines, even when notify=false now).\n"
+    "timed events/deadlines only, excluding date-only/all_day items, even when notify=false now).\n"
     "FALLBACK FORMAT: Only if the `waltz_record_triage` tool is unavailable, output a "
     "single raw JSON object matching:\n"
     '{{"notify": true|false, "urgency": "low"|"medium"|"high", '
