@@ -13,6 +13,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.connector_helpers import (
     extract_data_envelope,
     refetch_connector_items,
@@ -254,21 +255,24 @@ class NotionSource:
             "due": due_at,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        metadata: dict[str, Any] = {
+            "database_id": db_id,
+            "title": title,
+            "status": "archived" if archived else status,
+            "due_at": due_at,
+            "timestamp": last_edited_time,
+            "created_time": created_time,
+            "url": url,
+            "snippet": snippet,
+        }
+        if parse_date_only_iso(due_at) is not None:
+            metadata["all_day"] = True
         return InboxItem(
             source=self.name,
             item_id=page_id,
             kind="notion_db_item",
             snapshot_hash=snapshot_hash,
-            metadata={
-                "database_id": db_id,
-                "title": title,
-                "status": "archived" if archived else status,
-                "due_at": due_at,
-                "timestamp": last_edited_time,
-                "created_time": created_time,
-                "url": url,
-                "snippet": snippet,
-            },
+            metadata=metadata,
         )
 
     def _fetch_query_page(

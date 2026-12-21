@@ -12,6 +12,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.connector_helpers import (
     extract_data_envelope,
     refetch_connector_items,
@@ -215,25 +216,28 @@ class LinearSource:
             "archived": archived,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        metadata: dict[str, Any] = {
+            "identifier": identifier,
+            "title": title,
+            "state": state_name,
+            "state_type": state_type,
+            "status": "archived" if archived else state_type,
+            "priority": priority,
+            "assignee": assignee_label,
+            "project": project_name,
+            "due_at": due_date,
+            "timestamp": updated_at,
+            "url": url,
+            "snippet": snippet,
+        }
+        if parse_date_only_iso(due_date) is not None:
+            metadata["all_day"] = True
         return InboxItem(
             source=self.name,
             item_id=issue_id,
             kind="linear_issue",
             snapshot_hash=snapshot_hash,
-            metadata={
-                "identifier": identifier,
-                "title": title,
-                "state": state_name,
-                "state_type": state_type,
-                "status": "archived" if archived else state_type,
-                "priority": priority,
-                "assignee": assignee_label,
-                "project": project_name,
-                "due_at": due_date,
-                "timestamp": updated_at,
-                "url": url,
-                "snippet": snippet,
-            },
+            metadata=metadata,
         )
 
     def _fetch_issues_page(

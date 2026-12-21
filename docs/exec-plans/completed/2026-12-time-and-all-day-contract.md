@@ -14,7 +14,7 @@ After this plan is complete, operators and contributors will have one clear time
 
 - [x] (2026-12-21 06:26Z) M1: Authored `docs/design/008-time-and-all-day-contract.md`, renamed `docs/design/007-built-in-connectors-expansion.md` to `docs/design/007-built-in-connectors.md`, updated `docs/design/README.md`, cross-referenced `008` in `docs/design/007-built-in-connectors.md` and `docs/prd/004-built-in-connectors.md`, and authored this ExecPlan at `docs/exec-plans/active/time-and-all-day-contract.md`.
 - [x] (2026-12-21 07:48Z) M2: Implemented `waltz/kernel/schedule.py` and migrated `waltz/kernel/ingestion.py`, `waltz/kernel/briefing.py`, `waltz/kernel/store/inbox.py`, `waltz/kernel/store/schema.py`, `waltz/kernel/wake_stages.py`, `waltz/hermes_adapter/filter_port.py`, and `waltz/hermes_adapter/tool_schemas.py`, with unit and kernel integration tests in `tests/waltz/kernel/test_schedule.py`.
-- [ ] M3: Normalize source metadata in `waltz/sources/googletasks.py`, `waltz/sources/phone.py`, `waltz/sources/googlecalendar.py`, `waltz/sources/linear.py`, and `waltz/sources/notion.py`, add end-to-end source-to-kernel tests, and archive this ExecPlan under `docs/exec-plans/completed/`.
+- [x] (2026-12-21 07:56Z) M3: Normalized source metadata in `waltz/sources/googletasks.py`, `waltz/sources/phone.py`, `waltz/sources/googlecalendar.py`, `waltz/sources/linear.py`, and `waltz/sources/notion.py`, added end-to-end source-to-kernel tests in `tests/waltz/sources/test_time_normalization.py`, and archived this ExecPlan to `docs/exec-plans/completed/2026-12-time-and-all-day-contract.md`.
 
 ## Surprises & Discoveries
 
@@ -54,7 +54,7 @@ After this plan is complete, operators and contributors will have one clear time
 
 ## Outcomes & Retrospective
 
-Pending execution of M2 and M3. Update this section after each milestone PR is merged and when archiving the completed plan.
+All three milestones (M1 docs PR #178, M2 kernel schedule unification PR #179, and M3 source normalization + end-to-end verification) are complete and verified against offline Python tests, strict mypy, ruff, import-graph guardrails, and desktop checks. Codebase-verified design review before M2 caught two latent production bugs (`upsert_and_diff_events()` historical absorption of date-only items after `00:00Z` and `_resolve_vanished_items()` premature expiry of all-day calendar events) as well as same-day `max_upcoming` starvation. Configurable upcoming caps were split cleanly into follow-up issue #177. This ExecPlan is archived at `docs/exec-plans/completed/2026-12-time-and-all-day-contract.md`.
 
 ## Context and Orientation
 
