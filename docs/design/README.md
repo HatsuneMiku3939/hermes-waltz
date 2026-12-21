@@ -7,6 +7,7 @@
 - [004 — Read-Only Tool Polling](004-readonly-tool-polling.md): Dynamic route-level opt-in, deterministic read-only policy enforcement, plain MCP and plugin tool polling, and shared phone source refactoring.
 - [005 — Unreachable Channel Warnings & Clean Route Re-binding](005-unreachable-channel-and-rebind.md): Per-route delivery health state, daily-brief retry loop guard, lossless `waltz_bind` re-binding, Hermes `inject_message` boundary, and Settings UI warning banners.
 - [006 — Security Model & Trust Boundaries](006-security-model.md): Trust assumptions, attack surfaces (Connector, plain MCP, plugin polling, triage, multi-profile runtime, Dashboard API), control matrix, failure-mode semantics, and hardening backlog.
-- [007 — Built-In Connectors Expansion](007-built-in-connectors-expansion.md): Adapter contracts, shared helper reuse, read-only allowlist additions, validation, registry, Dashboard API, and desktop UI wiring for `googletasks`, `linear`, and `notion`.
+- [007 — Built-In Connectors](007-built-in-connectors.md): Adapter contracts, shared helper reuse, read-only allowlist additions, validation, registry, Dashboard API, and desktop UI wiring for built-in connectors (`googletasks`, `linear`, `notion`, etc.).
+- [008 — Time Semantics and All-Day Item Contract](008-time-and-all-day-contract.md): Four-category time metadata model, source normalization rules (including Google Tasks date handling), unified `waltz/kernel/schedule.py` parsing, and consumer policies for Daily Brief, triage context, and `remind_before`.
 
 Design documents in Git describe intended architecture and contracts; they do not by themselves represent completed implementation.
