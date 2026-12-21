@@ -271,6 +271,89 @@ class NotionSource:
             },
         )
 
+    def _fetch_query_page(
+        self, arguments: dict[str, Any], call_id: str
+    ) -> tuple[list[dict[str, Any]] | None, bool, str, str | None]:
+        try:
+            response = self._connector.call_readonly(NOTION_QUERY_DATABASE_TOOL, arguments, call_id)
+        except Exception as exc:
+            return None, False, "", f"{type(exc).__name__}: {exc}"
+
+        error = extract_connector_error(response)
+        if error is not None:
+            return None, False, "", error
+
+        raw_rows, has_more, next_cursor = _extract_query_page(response)
+        if raw_rows is None:
+            return None, False, "", "INVALID_RESPONSE: results list is missing"
+        return raw_rows, has_more, next_cursor, None
+
+    def _poll_database(
+        self,
+        *,
+        db_index: int,
+        db_id: str,
+        now_ts: int,
+        effective_cap: int,
+        inbox_items: list[InboxItem],
+        seen_ids: set[str],
+    ) -> tuple[bool, str | None]:
+        seen_cursors: set[str] = set()
+        cursor = ""
+        db_collected = 0
+        truncated = False
+
+        for page_index in range(self._max_pages_per_db):
+            remaining_global = effective_cap - len(inbox_items)
+            remaining_db = self._max_results - db_collected
+            if remaining_global <= 0 or remaining_db <= 0:
+                truncated = True
+                break
+
+            arguments: dict[str, Any] = {
+                "database_id": db_id,
+                "page_size": min(remaining_db, remaining_global),
+                "sorts": [{"timestamp": self._sort_timestamp, "direction": "descending"}],
+            }
+            if self._filter_spec is not None:
+                arguments["filter"] = self._filter_spec
+            if cursor:
+                arguments["start_cursor"] = cursor
+            if self._extra_params:
+                arguments.update(self._extra_params)
+
+            call_id = f"{self.name}-query-db-{db_index}-{now_ts}-p{page_index + 1}"
+            raw_rows, has_more, next_cursor, page_err = self._fetch_query_page(arguments, call_id)
+            if page_err is not None or raw_rows is None:
+                return True, f"{db_id}: {page_err}"
+
+            for raw in raw_rows:
+                page_id = str(raw.get("id") or "").strip()
+                if not page_id or page_id in seen_ids:
+                    continue
+                if len(inbox_items) >= effective_cap or db_collected >= self._max_results:
+                    truncated = True
+                    break
+                item = self._normalize_raw_row(raw, fallback_database_id=db_id)
+                if item is not None:
+                    seen_ids.add(page_id)
+                    inbox_items.append(item)
+                    db_collected += 1
+
+            if not has_more or not next_cursor or next_cursor in seen_cursors:
+                break
+            if (
+                len(inbox_items) >= effective_cap
+                or db_collected >= self._max_results
+                or page_index + 1 >= self._max_pages_per_db
+            ):
+                truncated = True
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+
+        return truncated, None
+
     def poll(self) -> tuple[list[InboxItem], str | None]:
         """Poll configured Notion databases with bounded pagination and partial-failure guards."""
         self.last_poll_truncated = False
@@ -293,75 +376,17 @@ class NotionSource:
                 truncated = True
                 break
 
-            seen_cursors: set[str] = set()
-            cursor = ""
-            db_collected = 0
-
-            for page_index in range(self._max_pages_per_db):
-                remaining_global = effective_cap - len(inbox_items)
-                remaining_db = self._max_results - db_collected
-                if remaining_global <= 0 or remaining_db <= 0:
-                    truncated = True
-                    break
-
-                arguments: dict[str, Any] = {
-                    "database_id": db_id,
-                    "page_size": min(remaining_db, remaining_global),
-                    "sorts": [{"timestamp": self._sort_timestamp, "direction": "descending"}],
-                }
-                if self._filter_spec is not None:
-                    arguments["filter"] = self._filter_spec
-                if cursor:
-                    arguments["start_cursor"] = cursor
-                if self._extra_params:
-                    arguments.update(self._extra_params)
-
-                call_id = f"{self.name}-query-db-{db_index}-{now_ts}-p{page_index + 1}"
-                try:
-                    response = self._connector.call_readonly(
-                        NOTION_QUERY_DATABASE_TOOL, arguments, call_id
-                    )
-                except Exception as exc:
-                    errors.append(f"{db_id}: {type(exc).__name__}: {exc}")
-                    truncated = True
-                    break
-
-                error = extract_connector_error(response)
-                if error is not None:
-                    errors.append(f"{db_id}: {error}")
-                    truncated = True
-                    break
-
-                raw_rows, has_more, next_cursor = _extract_query_page(response)
-                if raw_rows is None:
-                    errors.append(f"{db_id}: INVALID_RESPONSE: results list is missing")
-                    truncated = True
-                    break
-
-                for raw in raw_rows:
-                    page_id = str(raw.get("id") or "").strip()
-                    if not page_id or page_id in seen_ids:
-                        continue
-                    if len(inbox_items) >= effective_cap or db_collected >= self._max_results:
-                        truncated = True
-                        break
-                    item = self._normalize_raw_row(raw, fallback_database_id=db_id)
-                    if item is not None:
-                        seen_ids.add(page_id)
-                        inbox_items.append(item)
-                        db_collected += 1
-
-                if not has_more or not next_cursor or next_cursor in seen_cursors:
-                    break
-                if (
-                    len(inbox_items) >= effective_cap
-                    or db_collected >= self._max_results
-                    or page_index + 1 >= self._max_pages_per_db
-                ):
-                    truncated = True
-                    break
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
+            db_truncated, db_error = self._poll_database(
+                db_index=db_index,
+                db_id=db_id,
+                now_ts=now_ts,
+                effective_cap=effective_cap,
+                inbox_items=inbox_items,
+                seen_ids=seen_ids,
+            )
+            truncated = truncated or db_truncated
+            if db_error is not None:
+                errors.append(db_error)
 
         self.last_poll_truncated = truncated
         return inbox_items, ("; ".join(errors) if errors else None)
