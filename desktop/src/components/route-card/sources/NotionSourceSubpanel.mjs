@@ -148,6 +148,14 @@ export function NotionSourceSubpanel({ routeId, draft, updateDraft }) {
         ariaLabel: `Notion filter JSON for ${routeId}`,
       }),
       jsx(JsonObjectField, {
+        label: 'lifecycle_map (optional JSON)',
+        placeholder: '{"Done": "completed", "Won\'t Do": "cancelled"}',
+        value: draft.notionLifecycleMap,
+        onChange: (e) => updateDraft({ notionLifecycleMap: e.target.value }),
+        validationLabel: 'Notion lifecycle_map',
+        ariaLabel: `Notion lifecycle_map JSON for ${routeId}`,
+      }),
+      jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{}',
         value: draft.notionExtraParams,

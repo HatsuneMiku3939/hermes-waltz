@@ -152,9 +152,11 @@ class GoogleTasksSource:
             "parent": parent,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        lifecycle = "completed" if status.strip().lower() == "completed" else "active"
         metadata: dict[str, Any] = {
             "title": title,
             "status": status,
+            "lifecycle": lifecycle,
             "due_at": normalized_due_at,
             "timestamp": updated,
             "tasklist_id": tasklist_id,

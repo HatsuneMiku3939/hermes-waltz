@@ -266,3 +266,63 @@ test('built-in source validators enforce max_refetch_per_poll bounds and extra_p
     )
   }
 })
+
+test('Notion lifecycle_map and custom_sources status_field/lifecycle_map survive Desktop UI round-trip', () => {
+  const route = {
+    route_id: 'work',
+    sources: ['notion', 'gh_issues'],
+    poll_interval_sec: 600,
+    timezone: 'Asia/Tokyo',
+    settings: {
+      source_configs: {
+        notion: {
+          database_ids: ['12345678-1234-1234-1234-1234567890ab'],
+          status_property: 'Status',
+          lifecycle_map: { Done: 'completed', 완료: 'completed', "Won't Do": 'canceled' },
+        },
+      },
+      custom_sources: [
+        {
+          name: 'gh_issues',
+          kind: 'mcp',
+          server: 'github',
+          tool: 'list_issues',
+          params: { state: 'all' },
+          status_field: 'issue_state',
+          lifecycle_map: { closed: 'completed' },
+        },
+      ],
+    },
+  }
+
+  const draft = initialDraft(route)
+  const built = buildRouteSettingsPayload(draft, route)
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.body.source_configs.notion.lifecycle_map, {
+    done: 'completed',
+    완료: 'completed',
+    "won't do": 'cancelled',
+  })
+  assert.equal(built.body.custom_sources[0].kind, 'mcp')
+  assert.equal(built.body.custom_sources[0].server, 'github')
+  assert.equal(built.body.custom_sources[0].status_field, 'issue_state')
+  assert.deepEqual(built.body.custom_sources[0].lifecycle_map, { closed: 'completed' })
+
+  const invalidVal = validateNotionSourceConfig({
+    ...draft,
+    notionLifecycleMap: '{"Done": "bogus"}',
+  })
+  assert.equal(invalidVal.ok, false)
+
+  const protoVal = validateNotionSourceConfig({
+    ...draft,
+    notionLifecycleMap: '{"Done": "toString"}',
+  })
+  assert.equal(protoVal.ok, false)
+
+  const dupKey = validateNotionSourceConfig({
+    ...draft,
+    notionLifecycleMap: '{"Done": "completed", "done": "cancelled"}',
+  })
+  assert.equal(dupKey.ok, false)
+})

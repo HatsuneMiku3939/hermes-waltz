@@ -180,17 +180,23 @@ class PhoneRemindersSource:
             raw_priority = raw.get("priority")
             priority = "" if raw_priority is None else str(raw_priority)
             snippet = (notes or list_name)[:_MAX_SNIPPET_LENGTH]
-            snapshot_hash = compute_snapshot_hash(
-                {
-                    "id": item_id,
-                    "title": title,
-                    "timestamp": timestamp,
-                    "list": list_name,
-                    "list_id": list_id,
-                    "priority": priority,
-                    "all_day": all_day,
-                }
+            is_completed = (
+                bool(raw.get("completed"))
+                or str(raw.get("status") or "").strip().lower() == "completed"
             )
+            lifecycle = "completed" if is_completed else "active"
+            rem_stable: dict[str, Any] = {
+                "id": item_id,
+                "title": title,
+                "timestamp": timestamp,
+                "list": list_name,
+                "list_id": list_id,
+                "priority": priority,
+                "all_day": all_day,
+            }
+            if lifecycle != "active":
+                rem_stable["lifecycle"] = lifecycle
+            snapshot_hash = compute_snapshot_hash(rem_stable)
             inbox_items.append(
                 InboxItem(
                     source=self.name,
@@ -209,6 +215,7 @@ class PhoneRemindersSource:
                         "due": due,
                         "due_date": due_date,
                         "all_day": all_day,
+                        "lifecycle": lifecycle,
                     },
                 )
             )
@@ -285,15 +292,18 @@ class PhoneCalendarSource:
             calendar = str(raw.get("calendar") or raw.get("calendar_title") or "")
             timestamp = start
             snippet = (location or notes or calendar)[:_MAX_SNIPPET_LENGTH]
-            snapshot_hash = compute_snapshot_hash(
-                {
-                    "id": event_id,
-                    "summary": summary,
-                    "start": start,
-                    "end": end,
-                    "location": location,
-                }
-            )
+            raw_cal_status = str(raw.get("status") or "").strip().lower()
+            cal_lifecycle = "cancelled" if raw_cal_status in {"cancelled", "canceled"} else "active"
+            cal_stable: dict[str, Any] = {
+                "id": event_id,
+                "summary": summary,
+                "start": start,
+                "end": end,
+                "location": location,
+            }
+            if cal_lifecycle != "active":
+                cal_stable["lifecycle"] = cal_lifecycle
+            snapshot_hash = compute_snapshot_hash(cal_stable)
             cal_metadata: dict[str, Any] = {
                 "summary": summary,
                 "title": summary,
@@ -304,6 +314,7 @@ class PhoneCalendarSource:
                 "location": location,
                 "notes": notes,
                 "calendar": calendar,
+                "lifecycle": cal_lifecycle,
             }
             if all_day:
                 cal_metadata["all_day"] = True

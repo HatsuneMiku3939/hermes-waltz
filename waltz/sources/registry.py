@@ -149,6 +149,8 @@ def _build_notion(
     filter_spec = dict(raw_filter) if isinstance(raw_filter, dict) else None
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_lifecycle_map = config.get("lifecycle_map")
+    lifecycle_map = dict(raw_lifecycle_map) if isinstance(raw_lifecycle_map, dict) else None
     return NotionSource(
         connector=connector,
         clock=clock,
@@ -158,6 +160,7 @@ def _build_notion(
         title_property=str(config.get("title_property", "")),
         status_property=str(config.get("status_property", "")),
         due_property=str(config.get("due_property", "")),
+        lifecycle_map=lifecycle_map,
         max_results=int(config.get("max_results", 25)),
         extra_params=extra_params,
         track_vanished=bool(config.get("track_vanished", False)),
@@ -179,6 +182,8 @@ def _parse_generic_source_spec(
         raise ValueError(f"Source '{source_kind}' requires a non-empty 'name' string.")
     raw_params = config.get("params")
     params = dict(raw_params) if isinstance(raw_params, dict) else None
+    raw_lifecycle_map = config.get("lifecycle_map")
+    lifecycle_map = dict(raw_lifecycle_map) if isinstance(raw_lifecycle_map, dict) else None
     mapping = FieldMapping.from_raw(
         items_path=str(config.get("items_path", "") or ""),
         id_field=str(config.get("id_field", "id") or "id"),
@@ -188,6 +193,8 @@ def _parse_generic_source_spec(
         thread_field=str(config.get("thread_field", "") or ""),
         participants_field=str(config.get("participants_field", "") or ""),
         due_field=str(config.get("due_field", "") or ""),
+        status_field=str(config.get("status_field", "") or ""),
+        lifecycle_map=lifecycle_map,
     )
     return raw_tool.strip(), raw_name.strip(), params, mapping
 

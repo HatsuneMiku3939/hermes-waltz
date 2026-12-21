@@ -167,7 +167,7 @@ export function validateCustomSources(customSources) {
       return { ok: false, error: parsedParams.error }
     }
 
-    validated.push({
+    const payloadEntry = {
       name,
       tool,
       params: parsedParams.value,
@@ -176,7 +176,22 @@ export function validateCustomSources(customSources) {
       title_field: (entry.title_field || '').trim() || 'title',
       timestamp_field: (entry.timestamp_field || '').trim(),
       snippet_field: (entry.snippet_field || '').trim(),
-    })
+    }
+    if (typeof entry.kind === 'string' && entry.kind.trim()) {
+      payloadEntry.kind = entry.kind.trim()
+    }
+    if (typeof entry.server === 'string' && entry.server.trim()) {
+      payloadEntry.server = entry.server.trim()
+    }
+    for (const passthroughField of ['thread_field', 'participants_field', 'due_field', 'status_field']) {
+      if (typeof entry[passthroughField] === 'string' && entry[passthroughField].trim()) {
+        payloadEntry[passthroughField] = entry[passthroughField].trim()
+      }
+    }
+    if (entry.lifecycle_map && typeof entry.lifecycle_map === 'object' && !Array.isArray(entry.lifecycle_map)) {
+      payloadEntry.lifecycle_map = { ...entry.lifecycle_map }
+    }
+    validated.push(payloadEntry)
   }
   return { ok: true, value: validated }
 }
@@ -255,6 +270,53 @@ export function validateLinearSourceConfig(draft) {
   }
 }
 
+const VALID_LIFECYCLES = new Map([
+  ['active', 'active'],
+  ['completed', 'completed'],
+  ['cancelled', 'cancelled'],
+  ['canceled', 'cancelled'],
+  ['archived', 'archived'],
+  ['deleted', 'deleted'],
+])
+
+function validateLifecycleMap(rawText, label) {
+  const parsed = parseJsonObject(rawText ?? '{}', label)
+  if (!parsed.ok) {
+    return { ok: false, error: parsed.error }
+  }
+  const entries = Object.entries(parsed.value)
+  if (entries.length > 50) {
+    return { ok: false, error: `${label} cannot exceed 50 entries.` }
+  }
+  const normalized = {}
+  for (const [rawKey, rawVal] of entries) {
+    const strippedKey = String(rawKey).trim()
+    if (!strippedKey || strippedKey.length > 64) {
+      return {
+        ok: false,
+        error: `${label} keys must be non-empty strings (at most 64 characters).`,
+      }
+    }
+    const lowerKey = strippedKey.toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(normalized, lowerKey)) {
+      return {
+        ok: false,
+        error: `Duplicate case-insensitive key "${strippedKey}" in ${label}.`,
+      }
+    }
+    const normVal =
+      typeof rawVal === 'string' ? VALID_LIFECYCLES.get(rawVal.trim().toLowerCase()) : undefined
+    if (!normVal) {
+      return {
+        ok: false,
+        error: `Invalid lifecycle "${String(rawVal)}" for "${strippedKey}" in ${label}.`,
+      }
+    }
+    normalized[lowerKey] = normVal
+  }
+  return { ok: true, value: normalized }
+}
+
 export function validateNotionSourceConfig(draft) {
   const databaseIds = String(draft.notionDatabaseIds ?? '')
     .split(/[\n,]/)
@@ -289,6 +351,14 @@ export function validateNotionSourceConfig(draft) {
     filterValue = parsedFilter.value
   }
 
+  const lifecycleMapResult = validateLifecycleMap(
+    draft.notionLifecycleMap,
+    'Notion lifecycle_map'
+  )
+  if (!lifecycleMapResult.ok) {
+    return lifecycleMapResult
+  }
+
   const common = validateCommonSourceFields(draft, {
     label: 'Notion',
     maxResultsKey: 'notionMaxResults',
@@ -309,6 +379,7 @@ export function validateNotionSourceConfig(draft) {
       title_property: titleProp,
       status_property: statusProp,
       due_property: dueProp,
+      lifecycle_map: lifecycleMapResult.value,
       ...common.value,
     },
   }

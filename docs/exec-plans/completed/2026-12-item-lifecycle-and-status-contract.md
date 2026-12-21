@@ -14,7 +14,7 @@ After this plan is complete, Waltz will separate deterministic kernel lifecycle 
 
 - [x] (2026-12-21 08:53Z) M1: Authored `docs/design/009-item-lifecycle-and-status-contract.md`, updated `docs/design/README.md`, and authored this ExecPlan at `docs/exec-plans/active/item-lifecycle-and-status-contract.md` (updated after codebase-verified design review).
 - [x] (2026-12-21 14:43Z) M2: Implemented `waltz/kernel/lifecycle.py`, removed duplicated `_INACTIVE_ITEM_STATUSES` checks from `waltz/kernel/ingestion.py` and `waltz/kernel/store/inbox.py`, updated `briefing.py`, `store/inbox.py`, and `wake_stages.py`, and added unit/integration tests in `tests/waltz/kernel/test_lifecycle.py`.
-- [ ] M3: Emit `metadata["lifecycle"]` across built-in sources (`googlecalendar.py`, `googletasks.py`, `linear.py`, `notion.py`, `phone.py`), wire `lifecycle_map` and `status_field` through `item_mapping.py`, `registry.py`, `waltz/kernel/models.py` (`_normalize_custom_sources`), validation (`rules.py`, `source_configs.py`, `custom_sources.py`), Desktop UI (`desktop/src/`, rebuilt `desktop/plugin.js`), `tool_schemas.py`, and `SKILL.md`, add tests, and archive this ExecPlan under `docs/exec-plans/completed/`.
+- [x] (2026-12-21 14:48Z) M3: Emitted `metadata["lifecycle"]` across built-in sources (`googlecalendar.py`, `googletasks.py`, `linear.py`, `notion.py`, `phone.py`), wired `lifecycle_map` and `status_field` through `item_mapping.py`, `registry.py`, `waltz/kernel/models.py`, validation (`rules.py`, `source_configs.py`, `custom_sources.py`), Desktop UI (`desktop/src/`, rebuilt `desktop/plugin.js`), `tool_schemas.py`, and `SKILL.md`, added Python and Desktop tests, and archived this ExecPlan to `docs/exec-plans/completed/2026-12-item-lifecycle-and-status-contract.md`.
 
 ## Surprises & Discoveries
 
@@ -47,7 +47,7 @@ After this plan is complete, Waltz will separate deterministic kernel lifecycle 
 
 ## Outcomes & Retrospective
 
-Pending execution of M2 and M3. Update this section after each milestone PR is merged and when archiving the completed plan.
+All three milestones (M1 docs PR #181, M2 kernel lifecycle unification PR #182, and M3 source lifecycle emission + `lifecycle_map` + `RouteConfig`/Desktop UI round-trip + end-to-end verification) are complete and verified against offline Python tests, strict mypy, ruff, Desktop UI tests/bundle drift check, import-graph guardrails, and `waltz-smell-audit review`. Codebase-verified design review before M2 caught two critical round-trip gaps (`waltz/kernel/models.py:_normalize_custom_sources()` and Desktop UI `PUT /routes/{route_id}` clobbering) and simplified `ItemLifecycle` to five canonical values (`active`, `completed`, `cancelled`, `archived`, `deleted`) while keeping verbatim display `status` intact. This ExecPlan is archived at `docs/exec-plans/completed/2026-12-item-lifecycle-and-status-contract.md`.
 
 ## Context and Orientation
 

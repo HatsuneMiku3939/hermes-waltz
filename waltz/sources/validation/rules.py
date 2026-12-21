@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from waltz.kernel.lifecycle import normalize_item_lifecycle
 from waltz.kernel.models import (
     MAX_AUTO_ACTION_INSTRUCTION_LEN,
     MAX_AUTO_ACTION_TITLE_LEN,
@@ -134,3 +135,41 @@ def validate_triage_rules(raw: Any) -> list[dict[str, Any]]:
         max_title_len=MAX_TRIAGE_RULE_TITLE_LEN,
         max_instruction_len=MAX_TRIAGE_RULE_INSTRUCTION_LEN,
     )
+
+
+_MAX_LIFECYCLE_MAP_ENTRIES = 50
+_MAX_LIFECYCLE_MAP_KEY_LEN = 64
+
+
+def validate_lifecycle_map(raw: Any, field_name: str = "lifecycle_map") -> dict[str, str]:
+    """Validate an optional status-to-lifecycle mapping dict."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"'{field_name}' must be a JSON object mapping status strings to lifecycles."
+        )
+    if len(raw) > _MAX_LIFECYCLE_MAP_ENTRIES:
+        raise ValueError(f"'{field_name}' cannot exceed {_MAX_LIFECYCLE_MAP_ENTRIES} entries.")
+
+    normalized: dict[str, str] = {}
+    for raw_key, raw_val in raw.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError(f"Each key in '{field_name}' must be a non-empty string.")
+        stripped_key = raw_key.strip()
+        if len(stripped_key) > _MAX_LIFECYCLE_MAP_KEY_LEN:
+            raise ValueError(
+                f"Key {stripped_key!r} in '{field_name}' cannot exceed "
+                f"{_MAX_LIFECYCLE_MAP_KEY_LEN} characters."
+            )
+        lower_key = stripped_key.lower()
+        if lower_key in normalized:
+            raise ValueError(f"Duplicate case-insensitive key {stripped_key!r} in '{field_name}'.")
+        lifecycle = normalize_item_lifecycle(raw_val)
+        if lifecycle is None:
+            raise ValueError(
+                f"Invalid lifecycle value {raw_val!r} for key {stripped_key!r} in "
+                f"'{field_name}'. Must be one of: active, completed, cancelled, archived, deleted."
+            )
+        normalized[lower_key] = lifecycle
+    return normalized

@@ -13,6 +13,7 @@ from waltz.sources.validation.route_settings import (
     validate_extra_params,
     validate_int_bounds,
 )
+from waltz.sources.validation.rules import validate_lifecycle_map
 
 _MAX_RESULTS_MIN = 1
 _MAX_RESULTS_MAX = 100
@@ -212,6 +213,11 @@ def _validate_notion_config(cleaned: dict[str, Any]) -> None:
                     f"{_NOTION_PROPERTY_MAX_LEN} characters."
                 )
             cleaned[field] = trimmed
+    if "lifecycle_map" in cleaned:
+        cleaned["lifecycle_map"] = validate_lifecycle_map(
+            cleaned["lifecycle_map"],
+            "source_configs.notion.lifecycle_map",
+        )
     _validate_common_source_fields(cleaned, "notion")
 
 
