@@ -501,11 +501,6 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
     }
   }
 
-  const gmailEnabled = draft.sources.includes('gmail')
-  const gcalEnabled = draft.sources.includes('googlecalendar')
-  const gtEnabled = draft.sources.includes('googletasks')
-  const linearEnabled = draft.sources.includes('linear')
-  const notionEnabled = draft.sources.includes('notion')
   const isDirty = JSON.stringify(draft) !== JSON.stringify(initialDraft(route))
 
   const pollNum = Number(draft.pollInterval)
@@ -714,11 +709,6 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
                 updateDraft,
                 allSourceOptions,
                 toggleSource,
-                gmailEnabled,
-                gcalEnabled,
-                gtEnabled,
-                linearEnabled,
-                notionEnabled,
                 inboxSourcesSummary,
                 customConnectorsSummary,
                 sectionsOpen,
