@@ -14,10 +14,8 @@ from waltz.kernel.formatting import (
     _extract_linked_item_summary,
     _sanitize_single_line,
 )
-from waltz.kernel.ingestion import (
-    _is_inactive_item_metadata,
-    _SourcePollOutcome,
-)
+from waltz.kernel.ingestion import _SourcePollOutcome
+from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import InboxItem, RouteConfig, SourceError
 from waltz.kernel.ports import SourceAdapter
 from waltz.kernel.schedule import (
@@ -252,7 +250,7 @@ def _collect_polled_upcoming_candidates(
     candidates: list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]] = []
     seen_keys: set[tuple[str, str]] = set()
     for (src, item_id), item in deduped_polled.items():
-        if _is_inactive_item_metadata(item.metadata):
+        if is_item_inactive(item.metadata):
             continue
         schedule = extract_item_schedule(item.metadata)
         if schedule is None:
@@ -291,7 +289,7 @@ def _collect_brief_inbox_items(
     """Build bounded active non-calendar inbox items not already listed in upcoming_events."""
     candidates: list[dict[str, Any]] = []
     for (src, item_id), item in deduped_polled.items():
-        if _is_inactive_item_metadata(item.metadata):
+        if is_item_inactive(item.metadata):
             continue
         if (src, item_id) in upcoming_seen_keys:
             continue
@@ -496,7 +494,7 @@ class _BriefingStageMixin:
                 or (src, item_id) in deduped_polled
             ):
                 continue
-            if _is_inactive_item_metadata(cached_entry):
+            if is_item_inactive(cached_entry):
                 continue
             schedule = extract_item_schedule(cached_entry)
             if schedule is None:

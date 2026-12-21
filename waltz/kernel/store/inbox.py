@@ -9,6 +9,7 @@ import threading
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from waltz.kernel.lifecycle import is_item_inactive, normalize_item_lifecycle
 from waltz.kernel.models import (
     InboxItem,
     parse_remind_before_durations,
@@ -24,15 +25,6 @@ from waltz.kernel.schedule import (
 from waltz.kernel.store.schema import parse_utc_timestamp
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
-_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled", "deleted", "vanished"})
-
-
-def _is_inactive_item_status(metadata: dict[str, Any]) -> bool:
-    """Return True when metadata marks an item as removed or cancelled."""
-    raw_status = metadata.get("status")
-    if not isinstance(raw_status, str):
-        return False
-    return raw_status.strip().lower() in _INACTIVE_ITEM_STATUSES
 
 
 def _normalize_participant_token(raw: Any) -> str:
@@ -90,6 +82,12 @@ def _compact_reference_item(
         val = metadata.get(key)
         if isinstance(val, str) and val.strip():
             compact[key] = val.strip()
+    raw_status = metadata.get("status")
+    if isinstance(raw_status, str) and raw_status.strip():
+        compact["status"] = raw_status.strip()[:80]
+    explicit_lifecycle = normalize_item_lifecycle(metadata.get("lifecycle"))
+    if explicit_lifecycle is not None:
+        compact["lifecycle"] = explicit_lifecycle
     raw_location = metadata.get("location")
     if isinstance(raw_location, str) and raw_location.strip():
         compact["location"] = raw_location.strip()[:120]
@@ -131,7 +129,7 @@ class _InboxStoreMixin:
                 continue
             if not isinstance(metadata, dict):
                 continue
-            if _is_inactive_item_status(metadata):
+            if is_item_inactive(metadata):
                 continue
             items.append(
                 InboxItem(
@@ -215,7 +213,7 @@ class _InboxStoreMixin:
                 continue
             if not isinstance(metadata, dict):
                 continue
-            if _is_inactive_item_status(metadata):
+            if is_item_inactive(metadata):
                 continue
             raw_start = metadata.get("start")
             if not isinstance(raw_start, str) or not raw_start.strip():
@@ -312,7 +310,7 @@ class _InboxStoreMixin:
                 continue
             if not isinstance(metadata, dict):
                 continue
-            if _is_inactive_item_status(metadata):
+            if is_item_inactive(metadata):
                 continue
 
             kind = str(row["kind"])

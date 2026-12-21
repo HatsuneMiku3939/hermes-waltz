@@ -10,11 +10,11 @@ from zoneinfo import ZoneInfo
 from waltz.kernel.formatting import _extract_item_title
 from waltz.kernel.ingestion import (
     _REMIND_BEFORE_GRACE_MINUTES,
-    _is_inactive_item_metadata,
     _SourcePollOutcome,
     _synthesize_deleted_item,
     _synthesize_vanished_item,
 )
+from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
@@ -438,7 +438,7 @@ class _WakeStageMixin:
         for (item_source, item_id), item in deduped_polled.items():
             if item_statuses.get((item_source, item_id)) != "unchanged":
                 continue
-            if _is_inactive_item_metadata(item.metadata):
+            if is_item_inactive(item.metadata):
                 continue
             remind_before, reminded_offsets = self._store.get_item_reminder_state(
                 route_id, item_source, item_id
@@ -665,6 +665,8 @@ class _WakeStageMixin:
             seen_sources: set[str] = set()
             for matched in items_by_id.get(target_item_id, ()):
                 if matched.source in seen_sources:
+                    continue
+                if is_item_inactive(matched.metadata):
                     continue
                 if extract_remind_before_target(matched.metadata) is None:
                     continue

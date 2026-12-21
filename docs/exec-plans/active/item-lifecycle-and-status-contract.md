@@ -13,7 +13,7 @@ After this plan is complete, Waltz will separate deterministic kernel lifecycle 
 ## Progress
 
 - [x] (2026-12-21 08:53Z) M1: Authored `docs/design/009-item-lifecycle-and-status-contract.md`, updated `docs/design/README.md`, and authored this ExecPlan at `docs/exec-plans/active/item-lifecycle-and-status-contract.md` (updated after codebase-verified design review).
-- [ ] M2: Implement `waltz/kernel/lifecycle.py`, remove duplicated `_INACTIVE_ITEM_STATUSES` checks from `waltz/kernel/ingestion.py` and `waltz/kernel/store/inbox.py`, update `briefing.py`, `store/inbox.py` (`_compact_reference_item`, `list_active_future_items`, `list_latest_poll_items`, `build_reference_context`), and `wake_stages.py` (`_evaluate_due_reminders`, `_persist_triage_remind_before`), and add kernel tests in `tests/waltz/kernel/test_lifecycle.py`.
+- [x] (2026-12-21 14:43Z) M2: Implemented `waltz/kernel/lifecycle.py`, removed duplicated `_INACTIVE_ITEM_STATUSES` checks from `waltz/kernel/ingestion.py` and `waltz/kernel/store/inbox.py`, updated `briefing.py`, `store/inbox.py`, and `wake_stages.py`, and added unit/integration tests in `tests/waltz/kernel/test_lifecycle.py`.
 - [ ] M3: Emit `metadata["lifecycle"]` across built-in sources (`googlecalendar.py`, `googletasks.py`, `linear.py`, `notion.py`, `phone.py`), wire `lifecycle_map` and `status_field` through `item_mapping.py`, `registry.py`, `waltz/kernel/models.py` (`_normalize_custom_sources`), validation (`rules.py`, `source_configs.py`, `custom_sources.py`), Desktop UI (`desktop/src/`, rebuilt `desktop/plugin.js`), `tool_schemas.py`, and `SKILL.md`, add tests, and archive this ExecPlan under `docs/exec-plans/completed/`.
 
 ## Surprises & Discoveries

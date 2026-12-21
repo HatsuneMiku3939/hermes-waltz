@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
 from waltz.kernel.models import (
     DEFAULT_MAX_REFETCH_PER_POLL,
@@ -17,8 +16,6 @@ from waltz.kernel.ports import SourceAdapter
 from waltz.kernel.schedule import extract_remind_before_target
 
 _REMIND_BEFORE_GRACE_MINUTES = -5.0
-
-_INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled", "deleted", "vanished"})
 
 
 @dataclass(frozen=True)
@@ -38,6 +35,7 @@ def _synthesize_deleted_item(stored: InboxItem, deleted_at_iso: str) -> InboxIte
     """Synthesize a deleted InboxItem snapshot from a previously stored item."""
     meta = dict(stored.metadata)
     meta["status"] = "deleted"
+    meta["lifecycle"] = "deleted"
     meta["deleted_at"] = deleted_at_iso
     return InboxItem(
         source=stored.source,
@@ -57,6 +55,7 @@ def _synthesize_vanished_item(
     """Synthesize a vanished InboxItem snapshot from a previously stored item."""
     meta = dict(stored.metadata)
     meta["status"] = "vanished"
+    meta["lifecycle"] = "deleted"
     meta["vanished_at"] = vanished_at_iso
     if refetch_error:
         meta["refetch_error"] = refetch_error[:200]
@@ -72,16 +71,6 @@ def _synthesize_vanished_item(
 def _extract_future_event_time(item: InboxItem) -> datetime | None:
     """Return a UTC datetime eligible for remind_before alerts, or None."""
     return extract_remind_before_target(item.metadata)
-
-
-def _is_inactive_item_metadata(metadata: dict[str, Any] | None) -> bool:
-    """Return True when item metadata marks an event as removed or cancelled."""
-    if not isinstance(metadata, dict):
-        return False
-    raw_status = metadata.get("status")
-    if not isinstance(raw_status, str):
-        return False
-    return raw_status.strip().lower() in _INACTIVE_ITEM_STATUSES
 
 
 class _IngestionStageMixin:
