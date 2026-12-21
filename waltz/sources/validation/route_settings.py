@@ -18,7 +18,7 @@ from waltz.kernel.models import (
     VALID_TRIAGE_MODES,
 )
 
-_CUSTOM_ONLY_SOURCE_TYPES: frozenset[str] = frozenset({"connector", "mcp", "plugin"})
+CUSTOM_ONLY_SOURCE_TYPES: frozenset[str] = frozenset({"connector", "mcp", "plugin"})
 
 _HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
 
@@ -27,7 +27,7 @@ def validate_sources(raw_sources: Any, available_types: tuple[str, ...]) -> tupl
     """Validate and deduplicate a list of built-in/registered source names."""
     if not isinstance(raw_sources, list):
         raise ValueError("'sources' must be a list of source type names.")
-    allowed_types = tuple(t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES)
+    allowed_types = tuple(t for t in available_types if t not in CUSTOM_ONLY_SOURCE_TYPES)
     allowed = set(allowed_types)
     normalized: list[str] = []
     seen: set[str] = set()
@@ -91,7 +91,7 @@ def validate_timezone(raw_tz: Any) -> str:
     return tz_name
 
 
-def _validate_int_bounds(raw: Any, field_name: str, *, minimum: int, maximum: int) -> int:
+def validate_int_bounds(raw: Any, field_name: str, *, minimum: int, maximum: int) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         raise ValueError(f"'{field_name}' must be an integer between {minimum} and {maximum}.")
     if raw < minimum or raw > maximum:
@@ -99,7 +99,7 @@ def _validate_int_bounds(raw: Any, field_name: str, *, minimum: int, maximum: in
     return raw
 
 
-def _validate_extra_params(raw: Any, field_name: str) -> dict[str, Any]:
+def validate_extra_params(raw: Any, field_name: str) -> dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -167,7 +167,7 @@ def validate_triage_mode(raw_mode: Any) -> str:
 
 def validate_triage_timeout_sec(raw_timeout: Any) -> int:
     """Validate triage_timeout_sec (integer between MIN_TRIAGE_TIMEOUT_SEC and MAX_TRIAGE_TIMEOUT_SEC)."""
-    return _validate_int_bounds(
+    return validate_int_bounds(
         raw_timeout,
         "triage_timeout_sec",
         minimum=MIN_TRIAGE_TIMEOUT_SEC,

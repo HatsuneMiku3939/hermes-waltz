@@ -7,7 +7,7 @@ from typing import Any
 from waltz.kernel.models import RouteConfig, normalize_route_settings
 from waltz.sources.validation.custom_sources import validate_custom_sources
 from waltz.sources.validation.route_settings import (
-    _CUSTOM_ONLY_SOURCE_TYPES,
+    CUSTOM_ONLY_SOURCE_TYPES,
     validate_brief_instructions,
     validate_daily_brief_enabled,
     validate_daily_brief_time,
@@ -88,7 +88,7 @@ def apply_route_update(
     if "source_configs" in merged_input:
         raw_sc = merged_input["source_configs"]
         if merge_source_configs:
-            allowed_types = {t for t in available_types if t not in _CUSTOM_ONLY_SOURCE_TYPES}
+            allowed_types = {t for t in available_types if t not in CUSTOM_ONLY_SOURCE_TYPES}
             existing_sc = {
                 k: v for k, v in existing_settings["source_configs"].items() if k in allowed_types
             }
