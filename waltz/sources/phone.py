@@ -7,6 +7,7 @@ from typing import Any
 
 from waltz.kernel.models import InboxItem, compute_snapshot_hash
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.plugin_port import PluginToolPort, validate_plugin_tool_policy
 
 PHONE_REMINDERS_TOOL = "mobile_reminders_list"
@@ -171,6 +172,7 @@ class PhoneRemindersSource:
             due = str(raw.get("due") or "")
             due_date = str(raw.get("due_date") or "")
             all_day = bool(raw.get("all_day", False))
+            due_at = (due_date or due) if all_day else (due or due_date)
             timestamp = due or due_date
             notes = str(raw.get("notes") or "")
             list_name = str(raw.get("list") or "")
@@ -197,6 +199,7 @@ class PhoneRemindersSource:
                     snapshot_hash=snapshot_hash,
                     metadata={
                         "title": title,
+                        "due_at": due_at,
                         "timestamp": timestamp,
                         "snippet": snippet,
                         "list": list_name,
@@ -276,6 +279,7 @@ class PhoneCalendarSource:
             summary = str(raw.get("summary") or raw.get("title") or "")
             start = _extract_event_time(raw.get("start"))
             end = _extract_event_time(raw.get("end"))
+            all_day = bool(raw.get("all_day")) or parse_date_only_iso(start) is not None
             location = str(raw.get("location") or "")
             notes = str(raw.get("notes") or raw.get("description") or "")
             calendar = str(raw.get("calendar") or raw.get("calendar_title") or "")
@@ -290,23 +294,26 @@ class PhoneCalendarSource:
                     "location": location,
                 }
             )
+            cal_metadata: dict[str, Any] = {
+                "summary": summary,
+                "title": summary,
+                "start": start,
+                "end": end,
+                "timestamp": timestamp,
+                "snippet": snippet,
+                "location": location,
+                "notes": notes,
+                "calendar": calendar,
+            }
+            if all_day:
+                cal_metadata["all_day"] = True
             inbox_items.append(
                 InboxItem(
                     source=self.name,
                     item_id=event_id,
                     kind="calendar_event",
                     snapshot_hash=snapshot_hash,
-                    metadata={
-                        "summary": summary,
-                        "title": summary,
-                        "start": start,
-                        "end": end,
-                        "timestamp": timestamp,
-                        "snippet": snippet,
-                        "location": location,
-                        "notes": notes,
-                        "calendar": calendar,
-                    },
+                    metadata=cal_metadata,
                 )
             )
         return inbox_items, None

@@ -12,6 +12,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.connector_helpers import (
     poll_paginated_connector,
     refetch_connector_items,
@@ -142,22 +143,25 @@ class GoogleCalendarSource:
             "has_location": has_location,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        metadata: dict[str, Any] = {
+            "summary": summary,
+            "status": status,
+            "start": start,
+            "end": end,
+            "location": location,
+            "has_location": has_location,
+            "organizer": organizer,
+            "attendees": attendees,
+            "participants": participants,
+        }
+        if parse_date_only_iso(start) is not None:
+            metadata["all_day"] = True
         return InboxItem(
             source=self.name,
             item_id=event_id,
             kind="calendar_event",
             snapshot_hash=snapshot_hash,
-            metadata={
-                "summary": summary,
-                "status": status,
-                "start": start,
-                "end": end,
-                "location": location,
-                "has_location": has_location,
-                "organizer": organizer,
-                "attendees": attendees,
-                "participants": participants,
-            },
+            metadata=metadata,
         )
 
     @property

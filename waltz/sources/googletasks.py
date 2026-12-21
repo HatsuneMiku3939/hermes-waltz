@@ -12,6 +12,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_all_day_date
 from waltz.sources.connector_helpers import (
     refetch_connector_items,
     unwrap_single_item_envelope,
@@ -135,6 +136,8 @@ class GoogleTasksSource:
         status = str(raw.get("status") or "")
         updated = str(raw.get("updated") or "")
         due = str(raw.get("due") or "")
+        parsed_due_date = parse_all_day_date(due)
+        normalized_due_at = parsed_due_date.isoformat() if parsed_due_date is not None else due
         parent = str(raw.get("parent") or "")
         notes = str(raw.get("notes") or "")
         snippet = notes[:MAX_SNIPPET_LENGTH]
@@ -149,21 +152,24 @@ class GoogleTasksSource:
             "parent": parent,
         }
         snapshot_hash = compute_snapshot_hash(stable_fields)
+        metadata: dict[str, Any] = {
+            "title": title,
+            "status": status,
+            "due_at": normalized_due_at,
+            "timestamp": updated,
+            "tasklist_id": tasklist_id,
+            "tasklist_title": tasklist_title,
+            "parent": parent,
+            "snippet": snippet,
+        }
+        if parsed_due_date is not None:
+            metadata["all_day"] = True
         return InboxItem(
             source=self.name,
             item_id=f"{tasklist_id}/{task_id}",
             kind="google_task",
             snapshot_hash=snapshot_hash,
-            metadata={
-                "title": title,
-                "status": status,
-                "due_at": due,
-                "timestamp": updated,
-                "tasklist_id": tasklist_id,
-                "tasklist_title": tasklist_title,
-                "parent": parent,
-                "snippet": snippet,
-            },
+            metadata=metadata,
         )
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
