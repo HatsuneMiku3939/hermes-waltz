@@ -1,10 +1,10 @@
-# 007 — Built-In Connectors Expansion (`googletasks`, `linear`, `notion`)
+# 007 — Built-In Connectors
 
 ## Purpose
 
 This document specifies the adapter contracts, shared helper reuse, allowlist additions, configuration validation, registry wiring, Dashboard API updates, and desktop UI module changes needed to add three first-class built-in hosted connectors (`googletasks`, `linear`, and `notion`) alongside `googlecalendar` and `gmail`.
 
-Product requirements and defaults live in [PRD 004 — Built-In Inbox Connectors](../prd/004-built-in-connectors.md). Vanished-item detection and `RefetchResult` semantics live in [Design 002 — Vanished Item Detection & Bounded Refetch](002-vanished-item-refetch.md). Threat model and read-only trust boundaries live in [Design 006 — Security Model & Trust Boundaries](006-security-model.md).
+Product requirements and defaults live in [PRD 004 — Built-In Inbox Connectors](../prd/004-built-in-connectors.md). Vanished-item detection and `RefetchResult` semantics live in [Design 002 — Vanished Item Detection & Bounded Refetch](002-vanished-item-refetch.md). Threat model and read-only trust boundaries live in [Design 006 — Security Model & Trust Boundaries](006-security-model.md). Unified time metadata and `all_day` normalization rules (including Google Tasks date-only normalization and timed-only `remind_before` semantics) live in [Design 008 — Time Semantics and All-Day Item Contract](008-time-and-all-day-contract.md).
 
 ---
 
@@ -93,7 +93,7 @@ class GoogleTasksSource:
 - Builds composite `item_id = f"{tasklist_id}/{task_id}"`. Skips malformed rows missing either ID.
 - Normalizes (`kind="google_task"`):
   - `stable_fields`: `{"id": task_id, "tasklist_id": tasklist_id, "updated": updated, "status": status, "title": title, "due": due, "parent": parent}`
-  - `metadata`: `{"title": title, "status": status, "due_at": due, "timestamp": updated, "tasklist_id": tasklist_id, "tasklist_title": tasklist_title, "parent": parent, "snippet": notes[:200]}`
+  - `metadata`: `{"title": title, "status": status, "due_at": due, "timestamp": updated, "tasklist_id": tasklist_id, "tasklist_title": tasklist_title, "parent": parent, "snippet": notes[:200]}` *(see [Design 008](008-time-and-all-day-contract.md) for date-only `YYYY-MM-DD` + `all_day: true` normalization of `due_at`)*
 
 #### Vanished Refetch (`refetch_items(item_ids)`)
 

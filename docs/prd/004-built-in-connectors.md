@@ -30,7 +30,7 @@ Every built-in hosted connector MUST uphold seven invariants:
 4. **Compact Excerpts and Lazy Fetch**: Free-text excerpts (`snippet`) cap at `MAX_SNIPPET_LENGTH = 200` characters to bound token spend and prompt-injection exposure. Hermes fetches full email bodies, issue comments, or page blocks on demand using `item_id` only when triage or the user asks for them.
 5. **Normalized Timestamps and `remind_before` Compatibility**:
    - `metadata["timestamp"]` stores an ISO-8601 UTC timestamp for item creation or last update so Waltz's `seeded_at` historical absorption guard works deterministically.
-   - Deadline-bearing sources populate `metadata["due_at"]` (or `metadata["start"]` for calendar events) so triage can schedule `remind_before` lead-time reminders without source-specific kernel code.
+   - Deadline-bearing sources populate `metadata["due_at"]` (or `metadata["start"]` for calendar events) using timezone-aware ISO-8601 for timed deadlines (`remind_before` eligible) or `YYYY-MM-DD` with `all_day: true` for date-only items (surfaced in Daily Brief `upcoming` and triage reference context; see [Design 008](../design/008-time-and-all-day-contract.md)).
 6. **First-Class Vanished-Item Detection**:
    - Each built-in connector exposes `track_vanished: bool` and `max_refetch_per_poll: int` (`1` to `50`, default `10`) alongside `refetch_items(item_ids: list[str]) -> RefetchResult`.
    - Confirmed `404`, `410`, or `NOT_FOUND` responses emit `status: "deleted"`. Burst overflows (`len(vanished) > max_refetch_per_poll`) and transient `429` or `5xx` errors fall back once to `status: "vanished"` with `in_latest_poll = 0` (see [Design 002](../design/002-vanished-item-refetch.md)).
@@ -131,7 +131,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `sort_timestamp` (`"last_edited_time" | "created_time"`, default `"last_edited_time"`, sorted `descending`)
   - `title_property` (`str`, default `""`; optional property name; when empty, the adapter auto-detects the row's `type == "title"` property per database)
   - `status_property` (`str`, default `""`; optional property name such as `"Status"`)
-  - `due_property` (`str`, default `""`; optional date property name such as `"Due Date"`, mapped to `metadata["due_at"]` for `remind_before`)
+  - `due_property` (`str`, default `""`; optional date property name such as `"Due Date"`, mapped to `metadata["due_at"]` for Daily Brief/reference context and, when timed, `remind_before`)
   - `max_results` (`int`, `1` to `100`, default `25`; per-database query cap with bounded pagination)
   - `track_vanished` (`bool`, default `false`; avoids noise when older rows slide out of an unfiltered top-N `last_edited_time` window; operators with status-filtered task databases can opt in)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
