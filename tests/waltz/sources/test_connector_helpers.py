@@ -5,6 +5,7 @@ from __future__ import annotations
 from tests.waltz.sources._fakes import StubConnector
 from waltz.kernel.models import InboxItem
 from waltz.sources.connector_helpers import (
+    extract_data_envelope,
     poll_paginated_connector,
     refetch_connector_items,
     unwrap_single_item_envelope,
@@ -17,6 +18,20 @@ def _make_item(raw: dict[str, object]) -> InboxItem | None:
     if not item_id:
         return None
     return InboxItem(source="test", item_id=item_id, kind="item", snapshot_hash=item_id)
+
+
+def test_extract_data_envelope_unwraps_precedence_falsy_and_fallback() -> None:
+    assert extract_data_envelope(None) is None
+    assert extract_data_envelope("not-a-dict") is None
+    assert extract_data_envelope(["list"]) is None
+    assert extract_data_envelope({"response": {"data": {"inner": 1}}, "data": {"outer": 2}}) == {
+        "inner": 1
+    }
+    assert extract_data_envelope({"data": None}) is None
+    assert extract_data_envelope({"response": {"data": []}, "data": {"outer": 2}}) == []
+    assert extract_data_envelope({"response": {"data": None}, "data": {"outer": 2}}) is None
+    assert extract_data_envelope({"response": {"other": 1}, "data": {"outer": 2}}) == {"outer": 2}
+    assert extract_data_envelope({"results": [1, 2]}) == {"results": [1, 2]}
 
 
 def test_unwrap_single_item_envelope_handles_nested_and_missing_ids() -> None:
