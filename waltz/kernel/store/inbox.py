@@ -6,14 +6,22 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from waltz.kernel.models import (
     InboxItem,
     parse_remind_before_durations,
 )
-from waltz.kernel.store.schema import _parse_aware_utc_timestamp, parse_utc_timestamp
+from waltz.kernel.schedule import (
+    AllDaySchedule,
+    extract_item_schedule,
+    parse_aware_utc_iso,
+    resolve_route_timezone,
+    resolve_upcoming_sort_time,
+    upcoming_sort_key,
+)
+from waltz.kernel.store.schema import parse_utc_timestamp
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
 _INACTIVE_ITEM_STATUSES = frozenset({"removed", "cancelled", "canceled", "deleted", "vanished"})
@@ -78,10 +86,15 @@ def _compact_reference_item(
         "kind": kind,
         "title": title,
     }
-    for key in ("start", "due_at", "timestamp", "thread_id"):
+    for key in ("start", "end", "due_at", "timestamp", "thread_id"):
         val = metadata.get(key)
         if isinstance(val, str) and val.strip():
             compact[key] = val.strip()
+    raw_location = metadata.get("location")
+    if isinstance(raw_location, str) and raw_location.strip():
+        compact["location"] = raw_location.strip()[:120]
+    if isinstance(extract_item_schedule(metadata), AllDaySchedule):
+        compact["all_day"] = True
     raw_participants = metadata.get("participants")
     if isinstance(raw_participants, list):
         participants = [str(p).strip() for p in raw_participants[:15] if str(p).strip()]
@@ -235,9 +248,11 @@ class _InboxStoreMixin:
         max_related: int = 5,
         max_timers: int = 5,
         sources: set[str] | None = None,
+        route_timezone: str | None = None,
     ) -> dict[str, Any]:
         """Query local SQLite for read-only cross-source context related to changed_items."""
         now_dt = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+        route_tz = resolve_route_timezone(route_timezone)
         window_start = now_dt - timedelta(minutes=30)
         window_end = now_dt + timedelta(hours=max(1, int(lookahead_hours)))
         upcoming_cap = max(0, int(max_upcoming))
@@ -280,7 +295,9 @@ class _InboxStoreMixin:
             )
 
         parsed_rows: list[tuple[str, str, str, dict[str, Any]]] = []
-        upcoming_candidates: list[tuple[datetime, str, str, dict[str, Any]]] = []
+        upcoming_candidates: list[
+            tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]
+        ] = []
 
         for row in event_rows:
             source = str(row["source"])
@@ -301,20 +318,32 @@ class _InboxStoreMixin:
             kind = str(row["kind"])
             parsed_rows.append((source, item_id, kind, metadata))
 
-            event_dt = _parse_aware_utc_timestamp(metadata.get("start"))
-            if event_dt is None:
-                event_dt = _parse_aware_utc_timestamp(metadata.get("due_at"))
-            if event_dt is not None and window_start <= event_dt <= window_end:
-                upcoming_candidates.append(
-                    (
-                        event_dt,
-                        source,
-                        item_id,
-                        _compact_reference_item(source, item_id, kind, metadata),
-                    )
+            schedule = extract_item_schedule(metadata)
+            if schedule is not None:
+                sort_dt = resolve_upcoming_sort_time(
+                    schedule,
+                    route_tz=route_tz,
+                    now_utc=now_dt,
+                    window_start=window_start,
+                    window_end=window_end,
                 )
+                if sort_dt is not None:
+                    upcoming_candidates.append(
+                        (
+                            upcoming_sort_key(
+                                schedule,
+                                sort_dt,
+                                route_tz=route_tz,
+                                source=source,
+                                item_id=item_id,
+                            ),
+                            source,
+                            item_id,
+                            _compact_reference_item(source, item_id, kind, metadata),
+                        )
+                    )
 
-        upcoming_candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        upcoming_candidates.sort(key=lambda entry: entry[0])
         upcoming_selected = upcoming_candidates[:upcoming_cap]
         upcoming_items = [entry[3] for entry in upcoming_selected]
         upcoming_keys = {(entry[1], entry[2]) for entry in upcoming_selected}
@@ -411,15 +440,11 @@ class _InboxStoreMixin:
                         else seeded_at_utc
                     )
                     is_historical = False
-                    if effective_seeded_at is not None:
+                    if effective_seeded_at is not None and item.metadata.get("all_day") is not True:
                         raw_ts = item.metadata.get("timestamp")
-                        if isinstance(raw_ts, str) and raw_ts.strip():
-                            try:
-                                item_ts = parse_utc_timestamp(raw_ts.strip())
-                            except ValueError:
-                                item_ts = None
-                            if item_ts is not None and item_ts < effective_seeded_at:
-                                is_historical = True
+                        item_ts = parse_aware_utc_iso(raw_ts)
+                        if item_ts is not None and item_ts < effective_seeded_at:
+                            is_historical = True
 
                     reported_hash = item.snapshot_hash if is_historical else None
                     processed_rev = 1 if is_historical else 0

@@ -377,9 +377,10 @@ _WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
             "type": "object",
             "description": (
                 "Optional map of item_id to lead-time reminders before a future "
-                "event/deadline (e.g. ['1h', '30m'] for in-person appointments, "
-                "['15m'] for online meetings). Omit for items that do not need "
-                "a future reminder."
+                "timed event/deadline (e.g. ['1h', '30m'] for in-person appointments, "
+                "['15m'] for online meetings). Applies only to timezone-aware timed "
+                "timestamps; omit for date-only/all_day items or items that do not "
+                "need a future reminder."
             ),
             "additionalProperties": {
                 "type": "array",

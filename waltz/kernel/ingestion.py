@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timezone
+from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from waltz.kernel.models import (
     DEFAULT_MAX_REFETCH_PER_POLL,
@@ -15,6 +14,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.ports import SourceAdapter
+from waltz.kernel.schedule import extract_remind_before_target
 
 _REMIND_BEFORE_GRACE_MINUTES = -5.0
 
@@ -69,62 +69,9 @@ def _synthesize_vanished_item(
     )
 
 
-def _parse_aware_utc_iso(value: Any) -> datetime | None:
-    """Parse a timezone-aware ISO-8601 datetime string into UTC, or return None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text or ("T" not in text and " " not in text):
-        return None
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return None
-    return dt.astimezone(UTC)
-
-
 def _extract_future_event_time(item: InboxItem) -> datetime | None:
-    """Return a UTC datetime for an item's start/due_at/timestamp if timezone-aware."""
-    meta = item.metadata or {}
-    for key in ("start", "due_at", "timestamp"):
-        dt = _parse_aware_utc_iso(meta.get(key))
-        if dt is not None:
-            return dt
-    return None
-
-
-def _parse_date_only_iso(value: Any) -> date | None:
-    """Parse a strict YYYY-MM-DD ISO date string, or return None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if len(text) != 10 or text[4] != "-" or text[7] != "-":
-        return None
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
-
-
-def _resolve_route_timezone(timezone_name: str | None) -> ZoneInfo | timezone:
-    """Resolve a route's IANA timezone name, falling back to UTC."""
-    raw = (timezone_name or "").strip() or "UTC"
-    try:
-        return ZoneInfo(raw)
-    except Exception:
-        return UTC
-
-
-def _extract_scheduled_time(item: InboxItem) -> datetime | None:
-    """Return a UTC datetime for an item's start or due_at if timezone-aware."""
-    meta = item.metadata or {}
-    for key in ("start", "due_at"):
-        dt = _parse_aware_utc_iso(meta.get(key))
-        if dt is not None:
-            return dt
-    return None
+    """Return a UTC datetime eligible for remind_before alerts, or None."""
+    return extract_remind_before_target(item.metadata)
 
 
 def _is_inactive_item_metadata(metadata: dict[str, Any] | None) -> bool:

@@ -13,7 +13,7 @@ After this plan is complete, operators and contributors will have one clear time
 ## Progress
 
 - [x] (2026-12-21 06:26Z) M1: Authored `docs/design/008-time-and-all-day-contract.md`, renamed `docs/design/007-built-in-connectors-expansion.md` to `docs/design/007-built-in-connectors.md`, updated `docs/design/README.md`, cross-referenced `008` in `docs/design/007-built-in-connectors.md` and `docs/prd/004-built-in-connectors.md`, and authored this ExecPlan at `docs/exec-plans/active/time-and-all-day-contract.md`.
-- [ ] M2: Implement `waltz/kernel/schedule.py` and migrate `waltz/kernel/ingestion.py`, `waltz/kernel/briefing.py`, `waltz/kernel/store/inbox.py`, `waltz/kernel/store/schema.py`, `waltz/kernel/wake_stages.py`, `waltz/hermes_adapter/filter_port.py`, and `waltz/hermes_adapter/tool_schemas.py` to use it, with unit and kernel integration tests.
+- [x] (2026-12-21 07:48Z) M2: Implemented `waltz/kernel/schedule.py` and migrated `waltz/kernel/ingestion.py`, `waltz/kernel/briefing.py`, `waltz/kernel/store/inbox.py`, `waltz/kernel/store/schema.py`, `waltz/kernel/wake_stages.py`, `waltz/hermes_adapter/filter_port.py`, and `waltz/hermes_adapter/tool_schemas.py`, with unit and kernel integration tests in `tests/waltz/kernel/test_schedule.py`.
 - [ ] M3: Normalize source metadata in `waltz/sources/googletasks.py`, `waltz/sources/phone.py`, `waltz/sources/googlecalendar.py`, `waltz/sources/linear.py`, and `waltz/sources/notion.py`, add end-to-end source-to-kernel tests, and archive this ExecPlan under `docs/exec-plans/completed/`.
 
 ## Surprises & Discoveries

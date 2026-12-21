@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -15,15 +15,18 @@ from waltz.kernel.formatting import (
     _sanitize_single_line,
 )
 from waltz.kernel.ingestion import (
-    _extract_scheduled_time,
     _is_inactive_item_metadata,
-    _parse_aware_utc_iso,
-    _parse_date_only_iso,
-    _resolve_route_timezone,
     _SourcePollOutcome,
 )
 from waltz.kernel.models import InboxItem, RouteConfig, SourceError
 from waltz.kernel.ports import SourceAdapter
+from waltz.kernel.schedule import (
+    AllDaySchedule,
+    extract_item_schedule,
+    resolve_route_timezone,
+    resolve_upcoming_sort_time,
+    upcoming_sort_key,
+)
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 
 _DAILY_BRIEF_UPCOMING_HOURS = 48
@@ -35,46 +38,6 @@ _DAILY_BRIEF_MAX_SOURCES = 30
 _DAILY_BRIEF_MAX_COVERAGE_NOTES = 20
 
 _VALID_BRIEF_SOURCE_STATUSES = frozenset({"ok", "error", "not_polled", "unknown"})
-
-
-def _extract_brief_upcoming_sort_time(
-    item: InboxItem,
-    *,
-    route_tz: ZoneInfo | timezone,
-    started_utc: datetime,
-    window_start: datetime,
-    window_end: datetime,
-) -> datetime | None:
-    """Return a UTC sort timestamp when an item belongs in the Daily Brief upcoming window.
-
-    Handles timezone-aware start/due_at values and date-only (YYYY-MM-DD) all-day
-    calendar events in route_tz, including today's all-day item after local midnight.
-    """
-    sched_dt = _extract_scheduled_time(item)
-    if sched_dt is not None:
-        return sched_dt if window_start <= sched_dt <= window_end else None
-
-    if item.kind != "calendar_event":
-        return None
-
-    meta = item.metadata or {}
-    start_date = _parse_date_only_iso(meta.get("start"))
-    if start_date is None:
-        return None
-
-    start_local = datetime(start_date.year, start_date.month, start_date.day, tzinfo=route_tz)
-    end_date = _parse_date_only_iso(meta.get("end"))
-    if end_date is not None and end_date > start_date:
-        end_local = datetime(end_date.year, end_date.month, end_date.day, tzinfo=route_tz)
-    else:
-        next_day = start_date + timedelta(days=1)
-        end_local = datetime(next_day.year, next_day.month, next_day.day, tzinfo=route_tz)
-
-    start_utc = start_local.astimezone(UTC)
-    end_utc = end_local.astimezone(UTC)
-    if start_utc <= window_end and end_utc > started_utc:
-        return start_utc
-    return None
 
 
 def _normalize_lookahead_hours(value: Any) -> int | float | None:
@@ -104,6 +67,8 @@ def _sanitize_brief_upcoming_entry(
     location = _sanitize_single_line(raw.get("location"), max_chars=120)
     if location:
         entry["location"] = location
+    if raw.get("all_day") is True:
+        entry["all_day"] = True
     is_stale = bool(raw.get("stale")) if stale is None else bool(stale)
     if is_stale:
         entry["stale"] = True
@@ -125,6 +90,7 @@ def _compact_brief_upcoming_item(
 ) -> dict[str, Any]:
     """Build a bounded upcoming event summary for Daily Brief context."""
     meta = item.metadata or {}
+    is_all_day = isinstance(extract_item_schedule(meta), AllDaySchedule)
     return _sanitize_brief_upcoming_entry(
         {
             "source": item.source,
@@ -136,6 +102,7 @@ def _compact_brief_upcoming_item(
             "due_at": meta.get("due_at"),
             "status": meta.get("status"),
             "location": meta.get("location"),
+            **({"all_day": True} if is_all_day else {}),
         },
         stale=stale,
         last_ok_at=last_ok_at,
@@ -277,24 +244,43 @@ def _collect_polled_upcoming_candidates(
     started_utc: datetime,
     window_start: datetime,
     window_end: datetime,
-) -> tuple[list[tuple[datetime, str, str, dict[str, Any]]], set[tuple[str, str]]]:
+) -> tuple[
+    list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]],
+    set[tuple[str, str]],
+]:
     """Filter active polled items falling into the Daily Brief upcoming window."""
-    candidates: list[tuple[datetime, str, str, dict[str, Any]]] = []
+    candidates: list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]] = []
     seen_keys: set[tuple[str, str]] = set()
     for (src, item_id), item in deduped_polled.items():
         if _is_inactive_item_metadata(item.metadata):
             continue
-        sched_dt = _extract_brief_upcoming_sort_time(
-            item,
+        schedule = extract_item_schedule(item.metadata)
+        if schedule is None:
+            continue
+        sched_dt = resolve_upcoming_sort_time(
+            schedule,
             route_tz=route_tz,
-            started_utc=started_utc,
+            now_utc=started_utc,
             window_start=window_start,
             window_end=window_end,
         )
         if sched_dt is None:
             continue
         seen_keys.add((src, item_id))
-        candidates.append((sched_dt, src, item_id, _compact_brief_upcoming_item(item, stale=False)))
+        candidates.append(
+            (
+                upcoming_sort_key(
+                    schedule,
+                    sched_dt,
+                    route_tz=route_tz,
+                    source=src,
+                    item_id=item_id,
+                ),
+                src,
+                item_id,
+                _compact_brief_upcoming_item(item, stale=False),
+            )
+        )
     return candidates, seen_keys
 
 
@@ -473,6 +459,8 @@ class _BriefingStageMixin:
         self,
         route_id: str,
         *,
+        route_timezone: str | None,
+        route_tz: ZoneInfo | timezone,
         failed_sources: set[str],
         source_states: dict[str, dict[str, Any]],
         deduped_polled: dict[tuple[str, str], InboxItem],
@@ -480,7 +468,7 @@ class _BriefingStageMixin:
         started_utc: datetime,
         window_start: datetime,
         window_end: datetime,
-    ) -> list[tuple[datetime, str, str, dict[str, Any]]]:
+    ) -> list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]]:
         """Collect stale cached upcoming items for sources whose poll failed."""
         if not failed_sources:
             return []
@@ -493,8 +481,9 @@ class _BriefingStageMixin:
             max_related=0,
             max_timers=0,
             sources=failed_sources,
+            route_timezone=route_timezone,
         )
-        fallback: list[tuple[datetime, str, str, dict[str, Any]]] = []
+        fallback: list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]] = []
         for cached_entry in cached_ref.get("upcoming_items", []):
             if not isinstance(cached_entry, dict):
                 continue
@@ -509,19 +498,44 @@ class _BriefingStageMixin:
                 continue
             if _is_inactive_item_metadata(cached_entry):
                 continue
-            sched_dt = _parse_aware_utc_iso(cached_entry.get("start"))
+            schedule = extract_item_schedule(cached_entry)
+            if schedule is None:
+                continue
+            sched_dt = resolve_upcoming_sort_time(
+                schedule,
+                route_tz=route_tz,
+                now_utc=started_utc,
+                window_start=window_start,
+                window_end=window_end,
+            )
             if sched_dt is None:
-                sched_dt = _parse_aware_utc_iso(cached_entry.get("due_at"))
-            if sched_dt is None or not (window_start <= sched_dt <= window_end):
                 continue
             src_last_ok = (source_states.get(src) or {}).get("last_ok_at")
+            entry_payload = (
+                {**cached_entry, "all_day": True}
+                if isinstance(schedule, AllDaySchedule)
+                else cached_entry
+            )
             stale_entry = _sanitize_brief_upcoming_entry(
-                cached_entry,
+                entry_payload,
                 stale=True,
                 last_ok_at=src_last_ok if isinstance(src_last_ok, str) else None,
             )
             upcoming_seen_keys.add((src, item_id))
-            fallback.append((sched_dt, src, item_id, stale_entry))
+            fallback.append(
+                (
+                    upcoming_sort_key(
+                        schedule,
+                        sched_dt,
+                        route_tz=route_tz,
+                        source=src,
+                        item_id=item_id,
+                    ),
+                    src,
+                    item_id,
+                    stale_entry,
+                )
+            )
         return fallback
 
     def _collect_brief_pending_timers(
@@ -563,7 +577,7 @@ class _BriefingStageMixin:
             else started_dt.astimezone(UTC)
         )
         started_iso = format_utc_timestamp(started_utc)
-        route_tz = _resolve_route_timezone(route.timezone)
+        route_tz = resolve_route_timezone(route.timezone)
         window_start = started_utc - timedelta(minutes=_DAILY_BRIEF_PAST_GRACE_MINUTES)
         window_end = started_utc + timedelta(hours=_DAILY_BRIEF_UPCOMING_HOURS)
 
@@ -579,7 +593,7 @@ class _BriefingStageMixin:
         deduped_polled = {(item.source, item.item_id): item for item in polled_items}
         polled_sources_with_items = {src for (src, _item_id) in deduped_polled}
 
-        upcoming_candidates, upcoming_seen_keys = _collect_polled_upcoming_candidates(
+        upcoming_candidates, candidate_seen_keys = _collect_polled_upcoming_candidates(
             deduped_polled,
             route_tz=route_tz,
             started_utc=started_utc,
@@ -589,19 +603,23 @@ class _BriefingStageMixin:
         upcoming_candidates.extend(
             self._collect_cached_fallback_upcoming(
                 route.route_id,
+                route_timezone=route.timezone,
+                route_tz=route_tz,
                 failed_sources=failed_sources,
                 source_states=source_states,
                 deduped_polled=deduped_polled,
-                upcoming_seen_keys=upcoming_seen_keys,
+                upcoming_seen_keys=candidate_seen_keys,
                 started_utc=started_utc,
                 window_start=window_start,
                 window_end=window_end,
             )
         )
-        upcoming_candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        upcoming_candidates.sort(key=lambda entry: entry[0])
         upcoming_total = len(upcoming_candidates)
         upcoming_truncated = upcoming_total > _DAILY_BRIEF_MAX_UPCOMING
-        upcoming_events = [entry[3] for entry in upcoming_candidates[:_DAILY_BRIEF_MAX_UPCOMING]]
+        selected_upcoming = upcoming_candidates[:_DAILY_BRIEF_MAX_UPCOMING]
+        upcoming_events = [entry[3] for entry in selected_upcoming]
+        upcoming_seen_keys = {(entry[1], entry[2]) for entry in selected_upcoming}
 
         active_inbox_items, active_inbox_total, active_inbox_truncated = _collect_brief_inbox_items(
             deduped_polled, upcoming_seen_keys
