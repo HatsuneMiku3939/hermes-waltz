@@ -14,7 +14,7 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
 - [x] (2026-12-22 08:33Z) Incorporated Carbon ExecPlan review findings (Rule 9 scan boundary, single in-process gateway for `full` triage, `FakeOllamaServer` bridge/title-gen/multi-turn routing, `get_session_env` boundary, and CI `actions/cache` runtime+venv key fix).
 - [x] (2026-12-22 08:45Z) Milestone 1: Close L1/L2 audit gaps (`TMR-AC-001`, `SEC-AC-005`, `WAKE-AC-005`) and remove `--ollama-backend real` and `LoopbackOllamaServer`.
 - [x] (2026-12-22 08:48Z) Milestone 2: Extend `compat/harness/fake_ollama.py` with request-driven wake-turn matching (direct and `tool_call` bridge), human baseline turn handling, fault-injection queue, and optional minimal SSE streaming support.
-- [ ] Milestone 3: Implement `FakeConnectorTransport`, real-agent `GatewayRunner` harness, and all 7 L3 scenarios inside `compat/test_07_e2e_fake_llm.py`, register the suite in `compat/run.py`, and update `docs/testing/acceptance-criteria.md`.
+- [x] (2026-12-22 09:01Z) Milestone 3: Implement `FakeConnectorTransport`, real-agent `GatewayRunner` harness, and all 7 L3 scenarios inside `compat/test_07_e2e_fake_llm.py`, register the suite in `compat/run.py`, and update `docs/testing/acceptance-criteria.md`.
 - [ ] Milestone 4: Add pinned-tag cached `compat-e2e` job to `.github/workflows/ci.yml` and verify green CI execution.
 
 ## Surprises & Discoveries
@@ -35,6 +35,8 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
   Evidence: `hermes plugins validate` output against Hermes `v1.0.8` in `compat/test_01_plugin_lifecycle.py`.
 - Observation: Upstream Hermes `tool_call` bridge wraps plugin tool invocations in `{"calls": [{"name": "...", "arguments": {...}}]}` rather than a flat single-call object, and existing `test_fake_ollama.py` unit tests explicitly assert that `stream=true` fails with HTTP 400 by default and unauthenticated non-triage turns fail with HTTP 400.
   Evidence: `compat/harness/fake_ollama.py` lines 604 to 613 and `tests/compat/harness/test_fake_ollama.py` lines 324 to 380. Resolved by gating SSE behind `allow_streaming: bool = False`, using `[e2e-human-baseline]` for human baseline turns, and emitting `{"calls": [...]}` for bridge wake turns.
+- Observation: For `test_e2e_03` (`full` triage with single in-process `GatewayRunner`), `hermes chat --oneshot -Q` requires `SessionAuthorities` registered under `str(profile.hermes_home.resolve())`, matching `instance_id` between `SessionAuthority` and `TicketStore`, `start_gateway_runtime_api`, `publish_gateway_runtime_ready`, and pinning `gateway.run._hermes_home` to the isolated profile (because `gateway.run` caches `_hermes_home` at initial module import). With that wiring, `compat/run.py --suite all` passes all 25 tests in one process with zero epoch fencing or leaked child processes.
+  Evidence: `compat/run.py --hermes-tag v1.0.8 --suite all` passed 25/25 in 112.61s on Hermes `v1.0.8`.
 
 ## Decision Log
 

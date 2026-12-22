@@ -43,6 +43,7 @@ SUITE_FILES: dict[str, list[str]] = {
         "compat/test_04_wake_silence_timers.py",
         "compat/test_05_ollama_triage.py",
         "compat/test_06_webapp_gate.py",
+        "compat/test_07_e2e_fake_llm.py",
     ],
     "vertical": [
         "compat/test_01_plugin_lifecycle.py",
@@ -54,6 +55,10 @@ SUITE_FILES: dict[str, list[str]] = {
         "compat/test_03_gateway_injection.py",
         "compat/test_04_wake_silence_timers.py",
         "compat/test_05_ollama_triage.py",
+        "compat/test_07_e2e_fake_llm.py",
+    ],
+    "e2e": [
+        "compat/test_07_e2e_fake_llm.py",
     ],
     "webapp": [
         "compat/test_06_webapp_gate.py",
