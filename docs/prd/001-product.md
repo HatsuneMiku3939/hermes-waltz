@@ -12,13 +12,13 @@ Hermes Waltz brings the always-on proactive personal assistant experience (compa
 
 ## Interaction & Channel Model
 
-- **[BIND-001] Customizable Routes (`Inbox -> Outbox`)**: Users configure one or more routes mapping a combination of Inbox sources to a designated Outbox channel (for example, `gmail + googlecalendar -> Channel A` for personal life, and `webhooks + linear -> Channel B` for work). Simple setups use a single route.
+- **[BIND-001] Customizable Routes (`Inbox -> Outbox`)**: Users configure one or more routes via chat-initiated `waltz_bind` (under `SessionAuthority`) mapping a combination of Inbox sources to a designated Outbox channel (for example, `gmail + googlecalendar -> Channel A` for personal life, and `webhooks + linear -> Channel B` for work). Simple setups use a single route.
 - **No Mandatory Inbox**: No specific Inbox source (such as weather or a specific mail provider) is required. Sources are enabled only when configured and available in the user's environment.
 - **Single Continuous Stream per Route**: Within each route's target channel, summaries, context-switch alerts, and follow-up conversations continue in one stream without per-item thread branching.
 - **Delegated Channel UX**: The plugin delegates channel-specific presentation and delivery to Hermes's native gateway behavior rather than re-implementing per-platform UIs.
 - **Conversational State Lookup**: Users check in-flight or awaiting-approval work naturally in chat (for example, asking *"What were we working on earlier?"*), answered from the deterministic SQLite state store rather than a mandatory dashboard.
-- **[WAKE-002] Delegated Approval & Quiet Waiting**: Execution permissions and approval gates are delegated directly to the bound channel/session's Hermes approval policy rather than a duplicate Waltz approval state machine. When an action requires confirmation under Hermes's policy, the session waits silently without nagging the user.
 - **[WAKE-001] Quiet-by-Default**: When no meaningful change or due timer exists, wake cycles stay silent.
+- **[WAKE-002] Delegated Approval & Quiet Waiting**: Execution permissions and approval gates are delegated directly to the bound channel/session's Hermes approval policy rather than a duplicate Waltz approval state machine. When an action requires confirmation under Hermes's policy, the session waits silently without nagging the user.
 
 ## Execution & Approval Model
 
@@ -28,7 +28,7 @@ Hermes Waltz enforces a clean three-role boundary instead of maintaining a separ
 2. **Background Triage (`light` vs `full`)**:
    - **`light`**: Classification-only with no tool access (`ctx.llm` structured output enriched with a compact excerpt of Hermes memory context).
    - **`full`**: Runs inside the bound workspace (`hermes chat --oneshot -Q --in <workspace_dir>`) under the bound session's Hermes approval policy. It MAY perform permitted background housekeeping (for example, marking FYI emails as read, archiving, or moving noise to trash per `triage_instructions` / workspace skills) and return `notify: false` so noise never hits the channel.
-   - **[SEC-001] Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `triage_instructions` and workspace rules.
+   - **Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `triage_instructions` and workspace rules. (Canonical requirement: `[SEC-001]` in [PRD 003](003-sources-triage-automation.md).)
 3. **Woken Channel Turns & Follow-Up Execution**: Delegated directly to the bound channel/session's Hermes approval state. When approval is pending, Hermes waits quietly without nagging; Waltz does not duplicate Hermes's approval state machine.
 
 ## Release Scope

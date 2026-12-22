@@ -57,7 +57,7 @@ Keep the map concise without enforcing an arbitrary numeric cap. Add an AC whene
 ### ID Scheme and Document Layout
 
 - **PRD Requirements (`docs/prd/001` to `004`):** Use stable domain prefixes instead of document numbers so IDs survive document reorganization.
-  - Format: `<DOMAIN>-NNN` (examples: `BIND-001`, `SRC-001`, `TRG-001`, `WAKE-001`, `TMR-001`, `BRIEF-001`, `REBIND-001`, `UI-001`, `SEC-001`).
+  - Format: `<DOMAIN>-NNN` (examples: `BIND-001`, `SRC-001`, `TRG-001`, `WAKE-001`, `TMR-001`, `BRIEF-001`, `UI-001`, `SEC-001`).
 - **Acceptance Criteria (`docs/testing/acceptance-criteria.md`):** Keep one concise table mapping each AC to its lowest-cost test layer.
   - Format: `<DOMAIN>-AC-NNN` (examples: `WAKE-AC-001`, `TRG-AC-002`).
   - Columns: `AC ID | Req ID | Acceptance Criterion | Layer (L1/L2/L3) | Verification`.

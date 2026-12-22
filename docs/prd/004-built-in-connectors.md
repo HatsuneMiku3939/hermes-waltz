@@ -20,17 +20,18 @@ Hermes Waltz supports three categories of read-only Inbox sources:
 
 ---
 
-## 2. Shared Product Invariants
+## 2. [SRC-004] Shared Product Invariants
 
 Every built-in hosted connector MUST uphold seven invariants:
 
-1. **[SRC-004] Strict Read-Only Allowlist, Bounded Pagination & Stable Hashing**: Each polling and refetch tool name appears in `READONLY_CONNECTOR_ALLOWLIST` (`waltz/sources/connector_port.py`) and passes `enforce_readonly_allowlist()` before every `connector.call_readonly(...)` dispatch. Built-in source polling never writes, mutates, or sends external data.
+1. **Strict Read-Only Allowlist**: Each polling and refetch tool name appears in `READONLY_CONNECTOR_ALLOWLIST` (`waltz/sources/connector_port.py`) and passes `enforce_readonly_allowlist()` before every `connector.call_readonly(...)` dispatch. Built-in source polling never writes, mutates, or sends external data.
 2. **Bounded Pagination and Truncation Signaling**: Multi-page polling caps both page count (`max_pages`, default `5`, or `max_pages_per_db = 3` for multi-database Notion polling) and total items (`max_total_items`, default `50` or `100`). When polling hits a cap, detects a duplicate page cursor, or fails on a later page or sub-query, the adapter sets `last_poll_truncated = True`. `WaltzKernel` then skips vanished-item detection for that cycle instead of raising false vanished alerts.
 3. **Stable-Field Snapshot Hashing**: `snapshot_hash` hashes only semantically meaningful, stable fields so unchanged items stay `SILENT` across polls (zero LLM tokens). Volatile API metadata (request IDs, ephemeral relevance scores, fetch timestamps) stays out of the hash.
 4. **Compact Excerpts and Lazy Fetch**: Free-text excerpts (`snippet`) cap at `MAX_SNIPPET_LENGTH = 200` characters to bound token spend and prompt-injection exposure. Hermes fetches full email bodies, issue comments, or page blocks on demand using `item_id` only when triage or the user asks for them.
-5. **[SRC-005] Normalized Timestamps and `remind_before` Compatibility**:
+5. **[SRC-005] Normalized Timestamps, Lifecycle, and `remind_before` Compatibility**:
    - `metadata["timestamp"]` stores an ISO-8601 UTC timestamp for item creation or last update so Waltz's `seeded_at` historical absorption guard works deterministically.
    - Deadline-bearing sources populate `metadata["due_at"]` (or `metadata["start"]` for calendar events) using timezone-aware ISO-8601 for timed deadlines (`remind_before` eligible) or `YYYY-MM-DD` with `all_day: true` for date-only items (surfaced in Daily Brief `upcoming` and triage reference context; see [Design 008](../design/008-time-and-all-day-contract.md)).
+   - Sources normalize kernel-facing `metadata["lifecycle"]` into the closed enum (`active`, `completed`, `cancelled`, `archived`, `deleted`, including optional `lifecycle_map` on `notion` and `custom_sources`) so inactive items drop out of upcoming/reminder filters while preserving raw upstream `metadata["status"]` for display and triage (see [Design 009](../design/009-item-lifecycle-and-status-contract.md)).
 6. **First-Class Vanished-Item Detection**:
    - Each built-in connector exposes `track_vanished: bool` and `max_refetch_per_poll: int` (`1` to `50`, default `10`) alongside `refetch_items(item_ids: list[str]) -> RefetchResult`.
    - Confirmed `404`, `410`, or `NOT_FOUND` responses emit `status: "deleted"`. Burst overflows (`len(vanished) > max_refetch_per_poll`) and transient `429` or `5xx` errors fall back once to `status: "vanished"` with `in_latest_poll = 0` (see [Design 002](../design/002-vanished-item-refetch.md)).
