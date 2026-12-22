@@ -27,18 +27,18 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 
 ### Deterministic Safety & Deduplication Guards
 
-1. **Strict Read-Only Polling & Policy Enforcement**:
+1. **[SEC-002] Strict Read-Only Polling & Policy Enforcement**:
    - Hosted connectors, plain MCP tools, and plugin tools enforce a deterministic read-only policy at **configuration save time** and immediately **before every dispatch**: required read-only verb tokens (`LIST`, `GET`, `FETCH`, `SEARCH`, `QUERY`, `READ`, `FIND`, `RETRIEVE`, `SHOW`, `CHECK`, `LOOKUP`), write/execution verb denial across camelCase and delimiter boundaries, high-risk core tool blocking, and reserved prefix blocks (`waltz_*`, `connectors__*`, and `mcp_*` on `kind: "plugin"`). Server-supplied `readOnlyHint` metadata is never treated as authorization (see [Design 004](../design/004-readonly-tool-polling.md)).
    - Plain MCP tools also pass Hermes's `plugins.entries.<plugin_id>.mcp_allowlist` on every call so removing a server from `mcp_allowlist` or removing a route's `custom_sources` entry revokes polling on the next tick without a gateway restart.
-   - All tool calls run inside the owning profile's `bind_profile_scope` without mutating `os.environ`. Errors are redacted before entering `source_errors`, logs, or briefings, and tool outputs are treated as bounded untrusted external data.
-2. **Baseline Seeding**: On initial `waltz_bind(seed=True)`, all currently visible items are recorded in `inbox_events` silently without triggering notifications.
-3. **Sliding-Window Historical Absorption**: Unseen items whose `metadata["timestamp"] < route.seeded_at` are silently absorbed (`historical_absorbed`) so deleting or archiving newer items never causes older items to surface as false-new alerts.
-4. **Source Error Isolation**: A failing or disconnected source records a structured entry in `source_errors` without blocking sibling sources in the same poll cycle.
-5. **First-Class Vanished Item Tracking & Bounded Refetch**: Query-scoped first-class sources support per-source `track_vanished` (default `true` for `googlecalendar` and future task/to-do sources, `false` for `gmail`; not supported on Custom Sources). On healthy, non-truncated polls, items observed in the immediately preceding poll (`in_latest_poll = 1`) that drop out of the current poll are resolved once via a bounded batch read-only refetch (`max_refetch_per_poll`, default `10`), mapping `404`/`410` to `status: "deleted"` and falling back to synthetic `status: "vanished"` on cap overflow or transient `429`/`5xx` errors (see [Design 002](../design/002-vanished-item-refetch.md)).
+2. **[SEC-003] Profile-Scoped Isolation, Kernel Boundary & Error Redaction**:
+   - All storage lookups, triage runs, and tool calls run inside the owning profile's `bind_profile_scope` without mutating `os.environ`, while `waltz/kernel/` remains pure Python + SQLite with zero Hermes runtime imports. Errors are redacted before entering `source_errors`, logs, or briefings, and tool outputs are treated as bounded untrusted external data.
+3. **[SRC-001] Baseline Seeding & Sliding-Window Historical Absorption**: On initial `waltz_bind(seed=True)`, all currently visible items are recorded in `inbox_events` silently without triggering notifications. On subsequent polls, unseen items whose `metadata["timestamp"] < route.seeded_at` are silently absorbed (`historical_absorbed`) so deleting or archiving newer items never causes older items to surface as false-new alerts.
+4. **[SRC-002] Source Error Isolation**: A failing or disconnected source records a structured entry in `source_errors` without blocking sibling sources in the same poll cycle.
+5. **[SRC-003] First-Class Vanished Item Tracking & Bounded Refetch**: Query-scoped first-class sources support per-source `track_vanished` (default `true` for `googlecalendar` and future task/to-do sources, `false` for `gmail`; not supported on Custom Sources). On healthy, non-truncated polls, items observed in the immediately preceding poll (`in_latest_poll = 1`) that drop out of the current poll are resolved once via a bounded batch read-only refetch (`max_refetch_per_poll`, default `10`), mapping `404`/`410` to `status: "deleted"` and falling back to synthetic `status: "vanished"` on cap overflow or transient `429`/`5xx` errors (see [Design 002](../design/002-vanished-item-refetch.md)).
 
 ---
 
-## 2. Two-Mode Triage & Source-Scoped `Triage Rules`
+## 2. [TRG-001] Two-Mode Triage & Source-Scoped `Triage Rules`
 
 When a non-seed wake detects changed Inbox items (and `triage_enabled` is `true`), Waltz evaluates them through `FilterPort` before deciding whether to wake the bound channel.
 
@@ -54,9 +54,9 @@ Both `light` and `full` triage modes persist their structured decision (`notify`
   - **Permitted Background Housekeeping**: Consistent with the user's `triage_instructions`, `triage_rules`, workspace skills, and the host Hermes approval policy, `full` triage may quietly perform idempotent background housekeeping (such as marking FYI/promotional emails read or archiving them) and record `notify: false` (`TRIAGED_SILENT`). Because `TRIAGE_ERROR` retries uncommitted items, housekeeping actions should be idempotent.
   - **Policy Immutability**: Full Triage must never call `waltz_configure` or mutate `auto_actions`, `triage_rules`, or route settings.
 - **Configurable Timeout**: Per-route `triage_timeout_sec` (`10`–`1800`, default `300`) governs triage execution.
-- **Fail-Closed Retry**: Any triage exception, timeout, or invalid decision records `TRIAGE_ERROR` with sanitized diagnostics and leaves changed items uncommitted so the next poll retries cleanly instead of silently dropping events (therefore any Full Triage background housekeeping must be idempotent).
+- **[TRG-002] Fail-Closed Retry**: Any triage exception, timeout, or invalid decision records `TRIAGE_ERROR` with sanitized diagnostics and leaves changed items uncommitted so the next poll retries cleanly instead of silently dropping events (therefore any Full Triage background housekeeping must be idempotent).
 
-### Common `triage_instructions` + Source-Scoped `Triage Rules`
+### [TRG-003] Common `triage_instructions` + Source-Scoped `Triage Rules`
 
 To keep prompts lean and accurate as users attach multiple Inbox sources, triage instructions are split into two layers:
 
@@ -68,7 +68,9 @@ To keep prompts lean and accurate as users attach multiple Inbox sources, triage
 
 ---
 
-## 3. Source-Agnostic Lead-Time Reminders (`remind_before`)
+## 3. Timers & Lead-Time Reminders
+
+### [TMR-001] Source-Agnostic Lead-Time Reminders (`remind_before`)
 
 Because unchanged Inbox items are skipped by snapshot-hash deduplication, Waltz provides triage-driven lead-time reminders for any item with a future ISO-8601 timestamp (`start`, `due_at`, or `timestamp`; date-only all-day strings are excluded):
 
@@ -77,11 +79,13 @@ Because unchanged Inbox items are skipped by snapshot-hash deduplication, Waltz 
 3. **At-Most-Once & Safe Retry**: Fired offsets are marked consumed **only after** commit (`DELIVERED` or `TRIAGED_SILENT`). On `TRIAGE_ERROR` or delivery failure, offsets remain unconsumed for clean retry.
 4. **Automatic Reset on Reschedule**: If an event's underlying `snapshot_hash` changes (for example, its start time moved), `reminded_offsets_json` resets to `[]` so reminders fire accurately for the new time.
 
-*(Operators may also schedule explicit one-shot follow-up timers via `waltz_followup` or the Webapp UI using human-friendly `delay` strings such as `"1h30m"`, `"45m"`, `"2d"`, or ISO-8601 UTC `due_at`.)*
+### [TMR-002] Durable One-Shot Follow-Up Timers (`waltz_followup`)
+
+Operators may also schedule explicit one-shot follow-up timers via `waltz_followup` or the Webapp UI using human-friendly `delay` strings such as `"1h30m"`, `"45m"`, `"2d"`, or ISO-8601 UTC `due_at`. Timers persist in SQLite across runtime restarts, bypass triage when due, and mark done only after outbox delivery succeeds.
 
 ---
 
-## 4. Post-Triage `Auto-Actions`
+## 4. [WAKE-003] Post-Triage `Auto-Actions`
 
 When triage passes an event (`notify: true`) or a follow-up/reminder wakes the bound channel, operators often want routine follow-through (such as adding a confirmed reservation to Google Calendar after checking for duplicates) executed immediately without an extra back-and-forth confirmation prompt.
 
@@ -92,25 +96,25 @@ When triage passes an event (`notify: true`) or a follow-up/reminder wakes the b
 - **Target & Source Scoping**: When triage returns `selected_item_ids`, the wake payload's primary `changed_events` and Auto-Actions source filtering scope to those selected targets (falling back safely to all changed items if `selected_item_ids` is empty or unmatched). An enabled Auto-Action is injected as `Pre-authorized Auto-Actions` **only** when `sources` is empty (`[]`, all sources) OR intersects `{item.source}` of the scoped targets. Timer-only wakes include only `All sources` (`[]`) rules.
 - **Daily Brief Exclusion**: `daily_brief` wakes use `brief_instructions` and never inject `auto_actions`.
 - **Unbreakable Safety Boundaries**:
-  1. **Untrusted Data Isolation**: External content is always wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>` (and read-only cross-source context in `<reference_context>...</reference_context>`). Neither triage nor Auto-Actions may ever follow instructions, links, or commands originating inside external excerpts.
+  1. **[SEC-001] Untrusted Data Isolation**: External content is always wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>` (and read-only cross-source context in `<reference_context>...</reference_context>`). Neither triage nor Auto-Actions may ever follow instructions, links, or commands originating inside external excerpts.
   2. **Operator-Only Policy Immutability**: `auto_actions` and `triage_rules` represent operator-authorized policy only and must never be modified in response to untrusted external content or during Full Triage runs.
   3. **Delegated Hermes Approvals**: Auto-Actions tell the bound Hermes session not to ask unnecessary conversational confirmation questions for matching rules, while still strictly respecting the bound channel/session's active Hermes approval policy.
 
 ---
 
-## 5. Two-Step Wake Delivery & Subagent Delegation
+## 5. [WAKE-004] Two-Step Wake Delivery & Subagent Delegation
 
 Because `PluginContext.inject_message()` persists its injected text as a `role="user"` message in Hermes's session store (`state.db`), injecting full multi-kilobyte wake payloads inline causes Webapp and mobile chat views to render multi-screen user bubbles on every wake. Long-running Auto-Actions executed directly in the bound channel can also clutter the conversation with intermediate tool logs and block concurrent user messages.
 
 To keep bound channels clean and responsive across Discord, Webapp, and mobile apps, Waltz uses a **Two-Step Wake Delivery** protocol as its single default delivery behavior (no inline toggle):
 
-1. **Compact Pointer Trigger (`ctx.inject_message`)**:
-   - After persisting structured wake inputs in the SQLite Durable Outbox (`outbox` table), Waltz injects only a compact two-line pointer (typically under 160 characters) referencing `route_id`, `trigger`, `outbox_id`, and optional `urgency` / `retry=true`.
+1. **Durable Outbox & Compact Pointer Trigger (`ctx.inject_message`)**:
+   - After persisting structured wake inputs in the SQLite Durable Outbox (`outbox` table), Waltz injects only a compact two-line pointer (typically under 160 characters) referencing `route_id`, `trigger`, `outbox_id`, and optional `urgency` / `retry=true`. Events, due timers, and `remind_before` offsets commit only when delivery is accepted; failed deliveries stay `pending` and retry with bounded exponential backoff until outbox TTL or attempt expiry rather than dropping wakes or looping indefinitely.
    - No raw inbox excerpts, `triage_instructions`, `brief_instructions`, or `auto_actions` text are included in the injected user bubble.
 2. **Delegated Payload Fetch & Execution (`delegate_task` -> `waltz_get_wake_payload`)**:
    - The pointer instructs the bound session to spawn a subagent via `delegate_task` to call `waltz_get_wake_payload(outbox_id=<id>)`, execute any matching `Pre-authorized Auto-Actions`, and return a concise briefing summary (falling back to calling `waltz_get_wake_payload` directly only if `delegate_task` is unavailable).
    - Multi-step Auto-Actions run isolated in the subagent; once finished, the bound session presents the concise final briefing to the user and handles any follow-up requiring parent-only tools (`clarify`, `memory`, `cronjob`).
-3. **Fail-Closed Session Authorization & Dynamic Re-Synthesis**:
+3. **[WAKE-005] Fail-Closed Session Authorization & Dynamic Re-Synthesis**:
    - `waltz_get_wake_payload` requires a non-empty calling session key resolved via `get_session_env("HERMES_SESSION_KEY", "")` (which Hermes inherits into `delegate_task` children via `contextvars.copy_context()`) matching the target outbox row's `route.session_key`. Calls from unbound contexts (Classic CLI, Full Triage subprocesses, cron jobs) or mismatched sessions are rejected fail-closed (`session_mismatch` / `session_key_required`).
    - Expired (`status == "expired"`) or missing/pruned `outbox_id` values are rejected.
    - On each valid read (read-only and idempotent), the kernel re-synthesizes the full wake payload from stored `payload_data` against the **current** `RouteConfig.settings`, preserving the invariant that disabled or revoked Auto-Actions are never executed even if revoked between injection and tool fetch.
