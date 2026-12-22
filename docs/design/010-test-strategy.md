@@ -41,7 +41,7 @@ Full Requirements Traceability Matrices (RTMs) that assign IDs to every paragrap
 
 ### What Belongs in the AC Map
 
-Target roughly **30 to 50 core ACs** across the product. Add an AC only when a regression would violate a core invariant:
+Keep the map concise without enforcing an arbitrary numeric cap. Add an AC whenever a regression would violate a core invariant, and leave out everything else:
 
 1. **Data integrity:** item loss, duplicate notifications, uncommitted triage state, or broken vanished/deleted handling.
 2. **Attention safety:** silent-by-default baseline violations, infinite retry/notification loops, or missed urgent wakes.
