@@ -9,6 +9,8 @@ real ``SessionAuthority``, and real ``PluginManager``/``PluginContext`` loading
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -389,4 +391,114 @@ async def test_03_gateway_injection_rejected_when_permission_disabled(
         if runner is not None:
             runner._clear_plugin_message_injector()
             runner._running = False
+        manager.unload(None)
+
+
+def test_03_get_wake_payload_session_context_fail_closed_and_child_inheritance(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """[WAKE-AC-005] Real gateway.session_context enforces fail-closed auth and delegate_task inheritance."""
+    profile = create_isolated_profile(
+        tmp_path / "wake-payload-auth",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+        allow_gateway_injection=True,
+    )
+    monkeypatch.chdir(profile.home_dir)
+    reset_hermes_inprocess_state(profile.hermes_home, profile.home_dir)
+
+    import gateway.session_context as session_context
+    import hermes_cli.plugins as plugins_mod
+    from tools.registry import registry
+
+    plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile.hermes_home))
+    plugins_mod.discover_plugins(force=True)
+    manager = plugins_mod.get_plugin_manager()
+
+    try:
+        bind_entry = registry.get_entry("waltz_bind")
+        assert bind_entry is not None
+        runtime = getattr(bind_entry.handler, "__self__", None)
+        assert runtime is not None
+
+        bound_key = "agent:main:discord:dm:42"
+        other_key = "agent:main:discord:dm:99"
+
+        tokens = session_context.set_session_vars(
+            session_key=bound_key, cwd=str(profile.workspace_dir)
+        )
+        try:
+            bind_res = json.loads(
+                str(registry.dispatch("waltz_bind", {"route_id": "personal", "sources": []}))
+            )
+            assert bind_res["ok"] is True
+
+            outbox_rec = runtime.store.enqueue_outbox(
+                "personal",
+                digest_hash="compat-wake-payload-auth-digest",
+                summary="[hermes-waltz] route=personal trigger=poll",
+                payload_data={"trigger": "poll", "changed_items": [], "due_timers": []},
+                now_iso="2026-12-22T00:00:00+00:00",
+                expires_at="2026-12-22T06:00:00+00:00",
+                items=[],
+                timer_ids=[],
+            )
+            assert outbox_rec is not None
+            outbox_id = outbox_rec.id
+
+            # 1. Matching active session succeeds.
+            ok_res = json.loads(
+                str(registry.dispatch("waltz_get_wake_payload", {"outbox_id": outbox_id}))
+            )
+            assert ok_res["ok"] is True, ok_res
+
+            # 2. contextvars.copy_context() child (delegate_task inheritance) succeeds.
+            child_ctx = contextvars.copy_context()
+            child_res = json.loads(
+                str(
+                    child_ctx.run(
+                        registry.dispatch, "waltz_get_wake_payload", {"outbox_id": outbox_id}
+                    )
+                )
+            )
+            assert child_res["ok"] is True, child_res
+        finally:
+            session_context.clear_session_vars(tokens)
+
+        # 3. After clear_session_vars() (post-turn cleared context), even if HERMES_SESSION_KEY
+        # is present in os.environ, waltz_get_wake_payload must fail closed with session_key_required.
+        monkeypatch.setenv("HERMES_SESSION_KEY", bound_key)
+        cleared_res = json.loads(
+            str(registry.dispatch("waltz_get_wake_payload", {"outbox_id": outbox_id}))
+        )
+        assert cleared_res["ok"] is False
+        assert cleared_res["error"] == "session_key_required", cleared_res
+
+        # 4. Mismatched session fails closed with session_mismatch.
+        other_tokens = session_context.set_session_vars(
+            session_key=other_key, cwd=str(profile.workspace_dir)
+        )
+        try:
+            mismatch_res = json.loads(
+                str(registry.dispatch("waltz_get_wake_payload", {"outbox_id": outbox_id}))
+            )
+            assert mismatch_res["ok"] is False
+            assert mismatch_res["error"] == "session_mismatch", mismatch_res
+        finally:
+            session_context.clear_session_vars(other_tokens)
+
+        evidence_recorder.record(
+            "test_03_wake_payload_session_context",
+            {
+                "matching_session_ok": True,
+                "copy_context_child_ok": True,
+                "cleared_context_ignored_os_environ": True,
+                "mismatched_session_rejected": True,
+            },
+        )
+    finally:
         manager.unload(None)

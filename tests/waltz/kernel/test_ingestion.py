@@ -316,6 +316,70 @@ class TestKernelIngestion(KernelTestCase):
                 ([30], [30]),
             )
 
+    def test_remind_before_triage_error_does_not_consume_offset(self) -> None:
+        """[TMR-AC-001] TRIAGE_ERROR leaves remind_before offset unconsumed for next-poll retry."""
+        event_start = "2026-12-15T12:00:00+00:00"
+        event_item = InboxItem(
+            source="googlecalendar",
+            item_id="evt-triage-err",
+            kind="calendar_event",
+            snapshot_hash=compute_snapshot_hash({"id": "evt-triage-err", "start": event_start}),
+            metadata={"summary": "Dentist", "start": event_start},
+        )
+        clock = FakeClock(datetime(2026, 12, 15, 10, 0, tzinfo=UTC))
+        src = FakeSource("googlecalendar", [event_item])
+        delivery = FakeDelivery(accept=True)
+
+        filter_port = FakeFilter(
+            TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="remind later",
+                remind_before={"evt-triage-err": [30]},
+            )
+        )
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [src]},
+                filter_port=filter_port,
+                delivery_adapter=delivery,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                ),
+                seed=False,
+            )
+            self.assertEqual(kernel.wake_route("personal").decision, "TRIAGED_SILENT")
+
+            # At T-20m: triage fails -> TRIAGE_ERROR, offset 30 stays unconsumed.
+            clock.current = datetime(2026, 12, 15, 11, 40, tzinfo=UTC)
+            filter_port.exc = RuntimeError("simulated triage backend 500")
+            res_err = kernel.wake_route("personal")
+            self.assertEqual(res_err.decision, "TRIAGE_ERROR")
+            self.assertEqual(len(delivery.deliveries), 0)
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-triage-err"),
+                ([30], []),
+            )
+
+            # At T-18m: triage recovers -> promotes again, delivers, and consumes offset 30.
+            clock.current = datetime(2026, 12, 15, 11, 42, tzinfo=UTC)
+            filter_port.exc = None
+            filter_port.decision = TriageDecision(should_notify=True, urgency="high", reason="due")
+            res_ok = kernel.wake_route("personal")
+            self.assertEqual(res_ok.decision, "DELIVERED")
+            self.assertEqual(len(delivery.deliveries), 1)
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "evt-triage-err"),
+                ([30], [30]),
+            )
+
     def test_remind_before_resets_when_event_start_moves(self) -> None:
         start_v1 = "2026-12-15T12:00:00+00:00"
         item_v1 = InboxItem(

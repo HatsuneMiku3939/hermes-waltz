@@ -16,7 +16,6 @@ class EvidenceRecorder:
     hermes_python: str
     hermes_commit: str
     hermes_tag: str
-    ollama_backend: str = ""
     ollama_model: dict[str, Any] = field(default_factory=dict)
     preflight_error: str = ""
     tests: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -92,7 +91,6 @@ class EvidenceRecorder:
             "hermes_python": self.hermes_python,
             "hermes_commit": self.hermes_commit,
             "hermes_tag": self.hermes_tag,
-            "ollama_backend": self.ollama_backend,
             "ollama_model": self.ollama_model,
             "preflight_error": self.preflight_error,
             "summary": self.summary(),

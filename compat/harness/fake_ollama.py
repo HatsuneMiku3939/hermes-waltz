@@ -13,11 +13,38 @@ import re
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 from compat.harness.config import DEFAULT_OLLAMA_CONTEXT_LENGTH, DEFAULT_OLLAMA_MODEL
-from compat.harness.ollama import OllamaModelInfo
+
+
+@dataclass
+class OllamaModelInfo:
+    """Identity and metadata reported by the loopback Fake LLM server."""
+
+    name: str
+    digest: str = ""
+    size_bytes: int = 0
+    parameter_size: str = ""
+    quantization_level: str = ""
+    family: str = ""
+    pulled: bool = False
+    pull_duration_sec: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "digest": self.digest,
+            "size_bytes": self.size_bytes,
+            "parameter_size": self.parameter_size,
+            "quantization_level": self.quantization_level,
+            "family": self.family,
+            "pulled": self.pulled,
+            "pull_duration_sec": round(self.pull_duration_sec, 3),
+        }
+
 
 _TRIAGE_TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r'triage_token="([A-Za-z0-9_.-]+:[0-9a-f]{16})"'),

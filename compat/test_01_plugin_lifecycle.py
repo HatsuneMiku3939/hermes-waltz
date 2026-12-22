@@ -1,8 +1,9 @@
-"""Acceptance Test 1: Release CLI validation, plugin load, 6 tools + skill, scheduler unload, and session bind."""
+"""Acceptance Test 1: Release CLI validation, plugin load, 7 tools + skill, scheduler unload, and session bind."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -21,8 +22,19 @@ EXPECTED_TOOLS = frozenset(
         "waltz_wake_now",
         "waltz_configure",
         "waltz_record_triage",
+        "waltz_get_wake_payload",
     }
 )
+
+# Known upstream seam gaps already tracked in docs/upstream-issue-candidates.md.
+# No other file (especially waltz/kernel/ or compat/harness/) may introduce Rule 9 warnings.
+KNOWN_RULE_9_SEAM_FILES = frozenset(
+    {
+        "waltz/hermes_adapter/connector_port.py",
+        "waltz/hermes_adapter/profile_scope.py",
+    }
+)
+_RULE_9_FILE_RE = re.compile(r"([A-Za-z0-9_./-]+\.py):\d+")
 
 
 def test_01_cli_validates_plugin_and_rejects_broken_manifest(
@@ -52,6 +64,19 @@ def test_01_cli_validates_plugin_and_rejects_broken_manifest(
     )
     assert "Validation passed." in valid_proc.stdout
     assert "declared tools" in valid_proc.stdout
+    combined = f"{valid_proc.stdout}\n{valid_proc.stderr}"
+    combined_lower = combined.lower()
+    has_rule_9_warning = (
+        "catalog rule 9" in combined_lower
+        or "private core imports" in combined_lower
+        or "private core attribute access" in combined_lower
+    )
+    rule_9_files = set(_RULE_9_FILE_RE.findall(combined))
+    unexpected_rule_9_files = sorted(rule_9_files - KNOWN_RULE_9_SEAM_FILES)
+    assert not unexpected_rule_9_files, (
+        f"hermes plugins validate emitted unexpected Catalog Rule 9 warning(s) in "
+        f"{unexpected_rule_9_files}:\nSTDOUT:\n{valid_proc.stdout}\nSTDERR:\n{valid_proc.stderr}"
+    )
 
     # Negative control: an invalid plugin manifest must be rejected by the release CLI.
     broken_dir = tmp_path / "broken-plugin"
@@ -74,7 +99,7 @@ def test_01_cli_validates_plugin_and_rejects_broken_manifest(
         {
             "valid_exit": valid_proc.returncode,
             "broken_exit": broken_proc.returncode,
-            "has_private_import_warning": "private core imports" in valid_proc.stdout,
+            "has_private_import_warning": has_rule_9_warning,
         },
     )
 
@@ -84,7 +109,7 @@ def test_01_plugin_load_registrations_session_bind_and_clean_unload(
     tmp_path: Path,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Real PluginManager discovery, 6 tools + operator skill, session context bind, and clean unload."""
+    """Real PluginManager discovery, 7 tools + operator skill, session context bind, and clean unload."""
     profile = create_isolated_profile(
         tmp_path / "lifecycle",
         config=compat_config,
@@ -106,7 +131,7 @@ def test_01_plugin_load_registrations_session_bind_and_clean_unload(
             f"hermes-waltz not loaded; loaded plugins: {sorted(manager._plugins)}"
         )
 
-        # Verify all 6 Waltz tools are registered in the real upstream tool registry.
+        # Verify all 7 Waltz tools are registered in the real upstream tool registry.
         registered_tools = {name for name in EXPECTED_TOOLS if registry.get_entry(name) is not None}
         assert registered_tools == EXPECTED_TOOLS, (
             f"Missing registered Waltz tools: {EXPECTED_TOOLS - registered_tools}"
