@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Reproducible CLI entry point for the Hermes Waltz upstream compatibility suite.
 
-Usage example against an explicitly provisioned Hermes v1.0.4 checkout and PM venv:
+Usage example against an explicitly provisioned Hermes release checkout and PM venv:
 
-    /path/to/test-venv104/bin/python compat/run.py \
-      --hermes-src /path/to/hermes104 \
-      --hermes-python /path/to/test-venv104/bin/python \
-      --ollama-models /path/to/ollama-models \
-      --ollama-model qwen3:4b-instruct
+    /path/to/test-venv/bin/python compat/run.py \
+      --hermes-src /path/to/hermes \
+      --hermes-python /path/to/test-venv/bin/python \
+      --hermes-tag v1.0.8
 """
 
 from __future__ import annotations
@@ -29,12 +28,9 @@ if str(REPO_ROOT) not in sys.path:
 from compat.harness import (  # noqa: E402
     DEFAULT_OLLAMA_CONTEXT_LENGTH,
     DEFAULT_OLLAMA_MODEL,
-    OLLAMA_BACKEND_FAKE,
-    OLLAMA_BACKEND_REAL,
     PreflightError,
     build_clean_env,
     create_run_root,
-    resolve_ollama_bin,
     validate_hermes_source_checkout,
     verify_hermes_python_preflight,
 )
@@ -65,35 +61,11 @@ SUITE_FILES: dict[str, list[str]] = {
 }
 
 
-def _validate_backend_args(args: argparse.Namespace) -> None:
-    """Reject real-only Ollama runtime flags when running with --ollama-backend fake."""
-    if args.ollama_backend != OLLAMA_BACKEND_FAKE:
-        return
-    conflicts: list[str] = []
-    if args.skip_pull:
-        conflicts.append("--skip-pull")
-    if args.ollama_models:
-        conflicts.append("--ollama-models")
-    if args.ollama_kv_cache_type:
-        conflicts.append("--ollama-kv-cache-type")
-    if args.ollama_bin is not None:
-        conflicts.append("--ollama-bin")
-    if conflicts:
-        flags = ", ".join(conflicts)
-        raise PreflightError(
-            f"Real-only Ollama option(s) {flags} cannot be used with --ollama-backend fake; "
-            "pass --ollama-backend real to exercise actual local Ollama inference."
-        )
-
-
 def _preflight_check(
     *,
     hermes_src: Path,
     hermes_python: Path,
     hermes_tag: str,
-    ollama_backend: str,
-    ollama_bin: str,
-    check_ollama: bool,
 ) -> dict[str, Any]:
     commit, tag = validate_hermes_source_checkout(hermes_src, expected_tag=hermes_tag)
     resolved_src = hermes_src.resolve()
@@ -103,10 +75,6 @@ def _preflight_check(
         waltz_repo=REPO_ROOT,
     )
 
-    resolved_ollama = ""
-    if check_ollama and ollama_backend == OLLAMA_BACKEND_REAL:
-        resolved_ollama = resolve_ollama_bin(ollama_bin)
-
     return {
         "hermes_src": str(resolved_src),
         "hermes_commit": commit,
@@ -114,8 +82,6 @@ def _preflight_check(
         "hermes_python": str(hermes_python),
         "python_and_pytest": py_preflight["python_and_pytest"],
         "hermes_cli_origin": py_preflight["hermes_cli_origin"],
-        "ollama_backend": ollama_backend,
-        "ollama_bin": resolved_ollama,
     }
 
 
@@ -148,44 +114,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Suite slice to execute (default: all).",
     )
     parser.add_argument(
-        "--ollama-backend",
-        choices=(OLLAMA_BACKEND_FAKE, OLLAMA_BACKEND_REAL),
-        default=OLLAMA_BACKEND_FAKE,
-        help=(
-            "Triage Ollama backend: 'fake' (default, deterministic loopback HTTP fixture, "
-            "no Ollama binary or model cache required) or 'real' (opt-in local Ollama server)."
-        ),
-    )
-    parser.add_argument(
-        "--ollama-models",
-        default="",
-        help="Scratch cache directory for real Ollama models (OLLAMA_MODELS; real backend only).",
-    )
-    parser.add_argument(
         "--ollama-model",
         default=DEFAULT_OLLAMA_MODEL,
-        help=f"Ollama model tag advertised/used (default: {DEFAULT_OLLAMA_MODEL}).",
-    )
-    parser.add_argument(
-        "--ollama-bin",
-        default=None,
-        help="Ollama CLI binary name or absolute path (default: ollama; real backend only).",
+        help=f"Synthetic model tag advertised by the loopback Fake LLM server (default: {DEFAULT_OLLAMA_MODEL}).",
     )
     parser.add_argument(
         "--ollama-context-length",
         type=int,
         default=DEFAULT_OLLAMA_CONTEXT_LENGTH,
-        help=f"Context length for loopback server (default: {DEFAULT_OLLAMA_CONTEXT_LENGTH}).",
-    )
-    parser.add_argument(
-        "--ollama-kv-cache-type",
-        default="",
-        help="Optional OLLAMA_KV_CACHE_TYPE (e.g. q8_0; real backend only).",
-    )
-    parser.add_argument(
-        "--skip-pull",
-        action="store_true",
-        help="Fail preflight if --ollama-model is not already cached locally (real backend only).",
+        help=f"Context length advertised by the loopback Fake LLM server (default: {DEFAULT_OLLAMA_CONTEXT_LENGTH}).",
     )
     parser.add_argument(
         "--workdir",
@@ -216,18 +153,12 @@ def main(argv: list[str] | None = None) -> int:
     raw_hermes_src = Path(os.path.abspath(args.hermes_src))
     # Preserve symlink path for venv interpreters so Python locates pyvenv.cfg.
     hermes_python = Path(os.path.abspath(args.hermes_python))
-    needs_ollama = args.suite in {"all", "vertical", "core"}
-    effective_ollama_bin = args.ollama_bin if args.ollama_bin is not None else "ollama"
 
     try:
-        _validate_backend_args(args)
         preflight = _preflight_check(
             hermes_src=raw_hermes_src,
             hermes_python=hermes_python,
             hermes_tag=args.hermes_tag,
-            ollama_backend=args.ollama_backend,
-            ollama_bin=effective_ollama_bin,
-            check_ollama=needs_ollama,
         )
     except PreflightError as exc:
         print(f"[PREFLIGHT_ERROR] {exc}", file=sys.stderr)
@@ -268,26 +199,11 @@ def main(argv: list[str] | None = None) -> int:
             "WALTZ_COMPAT_HERMES_SRC": str(hermes_src),
             "WALTZ_COMPAT_HERMES_PYTHON": str(hermes_python),
             "WALTZ_COMPAT_HERMES_TAG": preflight["hermes_tag"],
-            "WALTZ_COMPAT_OLLAMA_BACKEND": args.ollama_backend,
             "WALTZ_COMPAT_OLLAMA_MODEL": args.ollama_model,
             "WALTZ_COMPAT_OLLAMA_CONTEXT_LENGTH": str(args.ollama_context_length),
             "WALTZ_COMPAT_WORKDIR": str(run_root),
             "WALTZ_COMPAT_REPORT_JSON": str(report_json),
         }
-        if args.ollama_backend == OLLAMA_BACKEND_REAL:
-            ollama_models = (
-                Path(args.ollama_models).resolve()
-                if args.ollama_models
-                else workdir / "ollama-models"
-            )
-            extra_env.update(
-                {
-                    "WALTZ_COMPAT_OLLAMA_MODELS": str(ollama_models),
-                    "WALTZ_COMPAT_OLLAMA_BIN": preflight["ollama_bin"] or effective_ollama_bin,
-                    "WALTZ_COMPAT_OLLAMA_KV_CACHE_TYPE": args.ollama_kv_cache_type,
-                    "WALTZ_COMPAT_OLLAMA_SKIP_PULL": "1" if args.skip_pull else "0",
-                }
-            )
 
         clean_env = build_clean_env(
             home_dir=run_root / "pytest-home",

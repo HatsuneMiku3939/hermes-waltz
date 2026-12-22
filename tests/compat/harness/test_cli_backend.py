@@ -1,4 +1,4 @@
-"""Offline unit tests for --ollama-backend {fake,real} CLI policy and config validation."""
+"""Offline unit tests for compat/run.py single Fake LLM CLI policy and config loading."""
 
 from __future__ import annotations
 
@@ -24,12 +24,12 @@ def _stub_py_preflight(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     )
 
 
-def test_run_cli_defaults_to_fake_backend_without_ollama_binary(
+def test_run_cli_passes_preflight_without_ollama_binary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Default fake backend passes preflight even when no ollama binary exists on PATH or HOME."""
+    """Compat preflight succeeds with no ollama binary on PATH or HOME."""
     repo = tmp_path / "hermes-clean"
     _init_synthetic_hermes_repo(repo, tag="v9.9.9")
     _stub_py_preflight(monkeypatch, repo)
@@ -58,140 +58,61 @@ def test_run_cli_defaults_to_fake_backend_without_ollama_binary(
     out = capsys.readouterr().out
     json_start = out.index("{")
     preflight = json.loads(out[json_start:])
-    assert preflight["ollama_backend"] == "fake"
-    assert preflight["ollama_bin"] == ""
+    assert preflight["hermes_tag"] == "v9.9.9"
+    assert "ollama_bin" not in preflight
 
 
 @pytest.mark.parametrize(
-    "bad_args",
+    "removed_args",
     [
+        ["--ollama-backend", "real"],
         ["--skip-pull"],
         ["--ollama-models", "/tmp/models"],
         ["--ollama-kv-cache-type", "q8_0"],
         ["--ollama-bin", "/nonexistent/ollama"],
     ],
 )
-def test_run_cli_fake_backend_rejects_real_only_flags(
+def test_run_cli_rejects_removed_real_ollama_flags(
     tmp_path: Path,
-    bad_args: list[str],
+    removed_args: list[str],
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Real-only runtime flags fail preflight clearly when --ollama-backend is fake."""
+    """Removed real-Ollama CLI flags are rejected by argparse."""
     repo = tmp_path / "hermes-clean"
     _init_synthetic_hermes_repo(repo, tag="v9.9.9")
     _stub_py_preflight(monkeypatch, repo)
 
-    rc = compat_run_mod.main(
-        [
-            "--hermes-src",
-            str(repo),
-            "--hermes-python",
-            sys.executable,
-            "--hermes-tag",
-            "v9.9.9",
-            "--suite",
-            "all",
-            "--preflight-only",
-            *bad_args,
-        ]
-    )
-    assert rc == 2
-    err = capsys.readouterr().err
-    assert "[PREFLIGHT_ERROR]" in err
-    assert "--ollama-backend real" in err
+    with pytest.raises(SystemExit) as exc_info:
+        compat_run_mod.main(
+            [
+                "--hermes-src",
+                str(repo),
+                "--hermes-python",
+                sys.executable,
+                "--hermes-tag",
+                "v9.9.9",
+                "--suite",
+                "all",
+                "--preflight-only",
+                *removed_args,
+            ]
+        )
+    assert exc_info.value.code == 2
 
 
-def test_run_cli_real_backend_requires_ollama_binary_for_triage_suites(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Real opt-in preserves Ollama binary preflight for triage suites, skipped for webapp."""
-    repo = tmp_path / "hermes-clean"
-    _init_synthetic_hermes_repo(repo, tag="v9.9.9")
-    _stub_py_preflight(monkeypatch, repo)
-
-    empty_bin = tmp_path / "empty-bin"
-    empty_bin.mkdir()
-    empty_home = tmp_path / "empty-home"
-    empty_home.mkdir()
-    monkeypatch.setenv("PATH", str(empty_bin))
-    monkeypatch.setenv("HOME", str(empty_home))
-
-    rc_all = compat_run_mod.main(
-        [
-            "--hermes-src",
-            str(repo),
-            "--hermes-python",
-            sys.executable,
-            "--hermes-tag",
-            "v9.9.9",
-            "--suite",
-            "all",
-            "--ollama-backend",
-            "real",
-            "--preflight-only",
-        ]
-    )
-    assert rc_all == 2
-    assert "Ollama CLI binary not found" in capsys.readouterr().err
-
-    rc_webapp = compat_run_mod.main(
-        [
-            "--hermes-src",
-            str(repo),
-            "--hermes-python",
-            sys.executable,
-            "--hermes-tag",
-            "v9.9.9",
-            "--suite",
-            "webapp",
-            "--ollama-backend",
-            "real",
-            "--preflight-only",
-        ]
-    )
-    assert rc_webapp == 0
-
-
-def test_compat_config_from_env_ollama_backend_validation(
+def test_compat_config_from_env_loads_pinned_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CompatConfig.from_env defaults ollama_backend to fake and rejects invalid values."""
+    """CompatConfig.from_env loads pinned Hermes paths and synthetic Fake LLM settings."""
     repo = tmp_path / "hermes-clean"
     _init_synthetic_hermes_repo(repo, tag="v9.9.9")
 
     monkeypatch.setenv("WALTZ_COMPAT_HERMES_SRC", str(repo))
     monkeypatch.setenv("WALTZ_COMPAT_HERMES_PYTHON", sys.executable)
     monkeypatch.setenv("WALTZ_COMPAT_HERMES_TAG", "v9.9.9")
-    monkeypatch.delenv("WALTZ_COMPAT_OLLAMA_BACKEND", raising=False)
 
-    cfg_default = harness_mod.CompatConfig.from_env()
-    assert cfg_default.ollama_backend == "fake"
-
-    monkeypatch.setenv("WALTZ_COMPAT_OLLAMA_BACKEND", "real")
-    cfg_real = harness_mod.CompatConfig.from_env()
-    assert cfg_real.ollama_backend == "real"
-
-    monkeypatch.setenv("WALTZ_COMPAT_OLLAMA_BACKEND", "bogus")
-    with pytest.raises(
-        harness_mod.PreflightError, match="ollama_backend|WALTZ_COMPAT_OLLAMA_BACKEND"
-    ):
-        harness_mod.CompatConfig.from_env()
-
-
-def test_evidence_recorder_writes_ollama_backend_field(tmp_path: Path) -> None:
-    """EvidenceRecorder includes top-level ollama_backend in compat-report.json."""
-    recorder = harness_mod.EvidenceRecorder(
-        hermes_src="/tmp/hermes",
-        hermes_python="/tmp/python",
-        hermes_commit="abc123",
-        hermes_tag="v9.9.9",
-        ollama_backend="fake",
-    )
-    out = tmp_path / "report.json"
-    recorder.write(out)
-    payload = json.loads(out.read_text(encoding="utf-8"))
-    assert payload["ollama_backend"] == "fake"
+    cfg = harness_mod.CompatConfig.from_env()
+    assert cfg.hermes_tag == "v9.9.9"
+    assert cfg.ollama_model == harness_mod.DEFAULT_OLLAMA_MODEL
+    assert cfg.ollama_context_length == harness_mod.DEFAULT_OLLAMA_CONTEXT_LENGTH
