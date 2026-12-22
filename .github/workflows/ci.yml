@@ -4,6 +4,13 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      hermes_tag:
+        description: "Upstream NousResearch/hermes-agent release tag to test against"
+        required: false
+        default: "v1.0.8"
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -171,3 +178,67 @@ jobs:
           node scripts/build_desktop_plugin.mjs --check
           node --test desktop/tests/*.test.mjs
           echo "desktop/plugin.js ESM syntax, drift check, unit tests, and theme compliance OK."
+
+  compat-e2e:
+    name: Hermes Compat & Fake-LLM E2E (${{ inputs.hermes_tag || 'v1.0.8' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HERMES_COMPAT_TAG: ${{ inputs.hermes_tag || 'v1.0.8' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shallow-clone pinned Hermes release and hash lockfiles
+        id: hermes_lock
+        run: |
+          umask 077
+          lab="${RUNNER_TEMP}/waltz-compat"
+          rm -rf "${lab}/hermes"
+          mkdir -p "${lab}/home" "${lab}/hermes-home" "${lab}/runtime" "${lab}/tmp"
+          git clone --depth 1 --branch "${HERMES_COMPAT_TAG}" \
+            https://github.com/NousResearch/hermes-agent.git "${lab}/hermes"
+          lock_hash=$(sha256sum "${lab}/hermes/uv.lock" "${lab}/hermes/pm/lock.json" | sha256sum | awk '{print $1}')
+          echo "hash=${lock_hash}" >> "${GITHUB_OUTPUT}"
+          echo "Cloned Hermes ${HERMES_COMPAT_TAG} (lock hash ${lock_hash})."
+
+      - name: Cache upstream Hermes runtime and test venv
+        id: hermes_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/waltz-compat/runtime
+            ${{ runner.temp }}/waltz-compat/test-venv
+          key: hermes-compat-venv-${{ runner.os }}-${{ env.HERMES_COMPAT_TAG }}-${{ steps.hermes_lock.outputs.hash }}
+
+      - name: Build upstream Hermes test venv on cache miss
+        if: steps.hermes_cache.outputs.cache-hit != 'true'
+        run: |
+          umask 077
+          lab="${RUNNER_TEMP}/waltz-compat"
+          rm -rf "${lab}/test-venv"
+          mkdir -p "${lab}/home" "${lab}/hermes-home" "${lab}/runtime" "${lab}/tmp"
+          (
+            cd "${lab}/hermes"
+            env -i HOME="${lab}/home" HERMES_HOME="${lab}/hermes-home" \
+              HERMES_RUNTIME_DIR="${lab}/runtime" TMPDIR="${lab}/tmp" \
+              PATH=/usr/local/bin:/usr/bin:/bin \
+              bash -c 'source ./activate && python -m pm.build_env --source . --out "$1" --group dev --group test' _ "${lab}/test-venv"
+          )
+
+      - name: Run L2 + L3 Compat & Fake-LLM E2E suite
+        run: |
+          lab="${RUNNER_TEMP}/waltz-compat"
+          "${lab}/test-venv/bin/python" compat/run.py \
+            --hermes-src "${lab}/hermes" \
+            --hermes-python "${lab}/test-venv/bin/python" \
+            --hermes-tag "${HERMES_COMPAT_TAG}" \
+            --json-out "${lab}/compat-report.json" \
+            --suite all
+
+      - name: Upload sanitized compat evidence report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-e2e-report-${{ env.HERMES_COMPAT_TAG }}
+          path: ${{ runner.temp }}/waltz-compat/compat-report.json
+          if-no-files-found: ignore

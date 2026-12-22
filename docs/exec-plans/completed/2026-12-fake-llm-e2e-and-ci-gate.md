@@ -15,7 +15,7 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
 - [x] (2026-12-22 08:45Z) Milestone 1: Close L1/L2 audit gaps (`TMR-AC-001`, `SEC-AC-005`, `WAKE-AC-005`) and remove `--ollama-backend real` and `LoopbackOllamaServer`.
 - [x] (2026-12-22 08:48Z) Milestone 2: Extend `compat/harness/fake_ollama.py` with request-driven wake-turn matching (direct and `tool_call` bridge), human baseline turn handling, fault-injection queue, and optional minimal SSE streaming support.
 - [x] (2026-12-22 09:01Z) Milestone 3: Implement `FakeConnectorTransport`, real-agent `GatewayRunner` harness, and all 7 L3 scenarios inside `compat/test_07_e2e_fake_llm.py`, register the suite in `compat/run.py`, and update `docs/testing/acceptance-criteria.md`.
-- [ ] Milestone 4: Add pinned-tag cached `compat-e2e` job to `.github/workflows/ci.yml` and verify green CI execution.
+- [x] (2026-12-22 09:17Z) Milestone 4: Add pinned-tag cached `compat-e2e` job to `.github/workflows/ci.yml`, archive this ExecPlan, and verify green CI execution.
 
 ## Surprises & Discoveries
 
@@ -58,7 +58,15 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
 
 ## Outcomes & Retrospective
 
-Not yet started. Update this section after each milestone merges and when the full plan is archived to `docs/exec-plans/completed/`.
+All four milestones completed and verified:
+
+- **PR #185:** Defined `docs/design/010-test-strategy.md`, assigned 25 PRD requirement IDs across `docs/prd/001` to `004`, and built the 33-AC `docs/testing/acceptance-criteria.md` map deriving 7 L3 E2E scenarios.
+- **PR #186 (M1):** Closed all three L1/L2 audit gaps (`TMR-AC-001`, `SEC-AC-005`, `WAKE-AC-005`) and removed `--ollama-backend real` and `compat/harness/ollama.py`.
+- **PR #187 (M2):** Extended `compat/harness/fake_ollama.py` with `reset()`, request-driven Two-Step Wake matching (direct & `tool_call` bridge), `[e2e-human-baseline]`, one-shot fault injection (`http_500`, `malformed_json`, `timeout`), and optional minimal SSE (`allow_streaming=True`).
+- **PR #188 (M3):** Implemented all 7 L3 Fake-LLM E2E scenarios in `compat/test_07_e2e_fake_llm.py`, registered `--suite e2e`, and verified 25/25 passing against pinned Hermes `v1.0.8`.
+- **M4:** Added the cached `compat-e2e` GitHub Actions job (plus `workflow_dispatch` `hermes_tag` input) in `.github/workflows/ci.yml` and archived this ExecPlan.
+
+Key takeaway: Running real Hermes `GatewayRunner` + `AIAgent` against a loopback `FakeOllamaServer` caught real cross-boundary subtleties (such as `gateway.run._hermes_home` import-time caching and single-gateway `SessionAuthorities` wiring for `hermes chat --oneshot`) in under two minutes with zero flakiness and zero external credentials.
 
 ## Context and Orientation
 
