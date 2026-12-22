@@ -63,6 +63,7 @@ class TestWaltzScheduler(unittest.TestCase):
             )
 
     def test_daily_brief_respects_timezone_and_fires_once_per_local_day(self) -> None:
+        """[BRIEF-AC-001] Daily brief fires once per local calendar day in the route timezone."""
         # 2026-12-14 22:30 UTC == 2026-12-15 07:30 Asia/Tokyo (+09:00).
         clock = FakeClock(datetime(2026, 12, 14, 22, 30, 0, tzinfo=UTC))
         with WaltzStore(":memory:") as store:
@@ -180,6 +181,7 @@ class TestWaltzScheduler(unittest.TestCase):
             )
 
     def test_quiet_hours_overnight_and_daytime_suppress_only_polls(self) -> None:
+        """[WAKE-AC-007] Quiet Hours suppress periodic polls while allowing briefs and timers."""
         # 2026-12-14 17:00 UTC == 2026-12-15 02:00 Asia/Tokyo (+09:00).
         clock = FakeClock(datetime(2026, 12, 14, 17, 0, 0, tzinfo=UTC))
         with WaltzStore(":memory:") as store:

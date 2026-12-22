@@ -799,6 +799,7 @@ class ProfileScopeTestCase(unittest.TestCase):
             self.assertFalse(any(ev.startswith("set_multiplex:") for ev in rt_mux.events))
 
     def test_overlapping_threads_barrier_isolation_and_no_environ_mutation(self) -> None:
+        """[SEC-AC-004] Profile scope isolates overlapping threads without mutating os.environ."""
         with (
             self._patched_hermes() as rt,
             mock.patch.dict(

@@ -42,7 +42,7 @@ def test_01_cli_validates_plugin_and_rejects_broken_manifest(
     tmp_path: Path,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Actual pinned release CLI validates hermes-waltz and rejects an invalid manifest."""
+    """[SEC-AC-005] Actual pinned release CLI validates hermes-waltz and rejects an invalid manifest."""
     profile = create_isolated_profile(
         tmp_path / "cli-validate",
         config=compat_config,

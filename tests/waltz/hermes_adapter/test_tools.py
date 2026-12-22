@@ -233,6 +233,7 @@ class TestAdapterTools(unittest.TestCase):
                 runtime.close()
 
     def test_waltz_bind_captures_session_cwd_and_preserves_on_rebind(self) -> None:
+        """[BIND-AC-001] Bind stores route state and session cwd in SQLite and preserves it on rebind."""
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace_path = Path(tmpdir) / "bound-project"
             workspace_path.mkdir()
@@ -621,6 +622,7 @@ class TestAdapterTools(unittest.TestCase):
     def test_waltz_configure_schema_reflects_full_mode_and_policy_immutability_boundary(
         self,
     ) -> None:
+        """[WAKE-AC-006] Tool schemas delegate execution approval to the bound Hermes session policy."""
         with tempfile.TemporaryDirectory() as tmpdir:
             ctx = StubPluginContext(Path(tmpdir))
             runtime = WaltzPluginRuntime(ctx)

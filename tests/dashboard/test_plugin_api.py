@@ -219,6 +219,7 @@ class TestWaltzDashboardService(unittest.TestCase):
         self.assertFalse(route_entry["route"]["pending_manual_wake"])
 
     def test_update_route_happy_path_preserves_session_and_seed_metadata(self) -> None:
+        """[UI-AC-001] Webapp route update validates and persists settings while preserving bind metadata."""
         _seed_sample_db(self.db_path)
 
         updated = self.service.update_route(
@@ -789,6 +790,7 @@ class TestWaltzDashboardRouter(unittest.TestCase):
         self.assertEqual(sc["gmail"]["max_refetch_per_poll"], 15)
 
     def test_fastapi_get_run_detail_200_and_404(self) -> None:
+        """[UI-AC-002] Run Trace Inspector endpoint returns full run details and 404 for unknown runs."""
         overview = self.client.get("/api/plugins/hermes-waltz/overview").json()
         run_summary = overview["routes"][0]["recent_runs"][0]
         run_id = run_summary["id"]

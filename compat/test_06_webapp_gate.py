@@ -301,7 +301,7 @@ def test_06_webapp_sidebar_desktop_plugin_discovery_and_read(
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Verify upstream /api/desktop-plugins/* discovers and serves hermes-waltz desktop/plugin.js."""
+    """[UI-AC-003] Verify upstream /api/desktop-plugins/* discovers and serves hermes-waltz desktop/plugin.js."""
     profile = create_isolated_profile(
         tmp_path / "webapp-sidebar",
         config=compat_config,

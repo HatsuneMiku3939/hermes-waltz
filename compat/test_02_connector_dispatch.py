@@ -230,7 +230,7 @@ def test_02_connector_dispatch_background_thread_owner_home_and_structured_error
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Background thread dispatches through real dispatch_connector_call with owner_home and structured errors."""
+    """[SRC-AC-006] Background thread dispatches through real dispatch_connector_call with owner_home and structured errors."""
     owner_profile = create_isolated_profile(
         tmp_path / "owner-profile",
         config=compat_config,
@@ -451,7 +451,7 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Real ``PluginContext.call_mcp`` enforces per-profile ``mcp_allowlist`` and maps denial to ``POLICY_DENIED``."""
+    """[SEC-AC-003] Real ``PluginContext.call_mcp`` enforces per-profile ``mcp_allowlist`` and maps denial to ``POLICY_DENIED``."""
     import json
 
     import hermes_cli.plugins as plugins_mod

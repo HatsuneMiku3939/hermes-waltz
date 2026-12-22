@@ -82,7 +82,7 @@ def test_05_light_mode_real_ollama_complete_structured(
     tmp_path: Path,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Light mode calls actual ctx.llm.complete_structured against loopback FakeOllamaServer and records SQLite ledger."""
+    """[TRG-AC-001] Light mode calls actual ctx.llm.complete_structured against loopback FakeOllamaServer and records SQLite ledger."""
     server, model_info = ollama_server
     before_light = server.diagnostics()["light_turns"]
     profile = create_isolated_profile(
@@ -185,7 +185,7 @@ def test_05_full_mode_real_ollama_tool_call_without_stdout_fallback(
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Full mode runs actual `hermes chat --oneshot`, calls `waltz_record_triage`, and writes shared SQLite ledger."""
+    """[TRG-AC-001] Full mode runs actual `hermes chat --oneshot`, calls `waltz_record_triage`, and writes shared SQLite ledger."""
     server, model_info = ollama_server
     before_diag = server.diagnostics()
     profile = create_isolated_profile(
