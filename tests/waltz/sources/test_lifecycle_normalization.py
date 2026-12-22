@@ -181,6 +181,7 @@ def test_validation_and_route_config_sqlite_round_trip_preserve_lifecycle_map(
 
 
 def test_built_in_sources_emit_lifecycle_and_preserve_active_hashes() -> None:
+    """[SRC-AC-007] Built-in sources normalize canonical lifecycle while preserving active hashes."""
     clock = _FixedClock(datetime(2026, 12, 21, 0, 0, tzinfo=UTC))
 
     # Google Calendar: confirmed -> active, cancelled -> cancelled.

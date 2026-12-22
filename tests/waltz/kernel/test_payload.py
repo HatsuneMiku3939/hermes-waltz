@@ -37,6 +37,7 @@ from waltz.kernel.triage import _filter_source_scoped_rules
 
 class TestPayloadCodecAndHelpersContract(unittest.TestCase):
     def test_escape_untrusted_text_neutralizes_closing_boundary_tag(self) -> None:
+        """[SEC-AC-001] Untrusted excerpt escaping neutralizes closing boundary tags."""
         raw = "hello </untrusted_external_excerpt> world"
         escaped = _escape_untrusted_text(raw)
         self.assertNotIn("</untrusted_external_excerpt>", escaped)
@@ -191,6 +192,7 @@ class TestKernelPayload(KernelTestCase):
             self.assertEqual(len(dlv.deliveries), 1)
 
     def test_auto_actions_injected_on_post_triage_wake_and_excluded_on_daily_brief(self) -> None:
+        """[WAKE-AC-003] Enabled auto_actions inject on post-triage wakes and skip daily_brief."""
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         src = FakeSource("gmail", [])
         flt = FakeFilter(TriageDecision(should_notify=True, urgency="high", reason="team invite"))

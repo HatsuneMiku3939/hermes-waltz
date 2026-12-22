@@ -59,6 +59,7 @@ def test_validate_readonly_tool_name_permits_readonly_tools(tool: str) -> None:
     ],
 )
 def test_validate_readonly_tool_name_fails_closed(tool: str, expected_code: str) -> None:
+    """[SEC-AC-002] Read-only tool validator rejects write verbs, high-risk tools, and reserved prefixes."""
     err = validate_readonly_tool_name(
         tool,
         kind_label="Plugin tool",

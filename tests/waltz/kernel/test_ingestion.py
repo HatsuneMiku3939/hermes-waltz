@@ -27,6 +27,7 @@ from waltz.kernel.store import WaltzStore, format_utc_timestamp
 
 class TestKernelIngestion(KernelTestCase):
     def test_broken_source_is_isolated_from_healthy_sibling(self) -> None:
+        """[SRC-AC-002] Failing source records redacted source_errors without blocking siblings."""
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         healthy = FakeSource("googlecalendar", [])
         throwing = FakeSource("gmail", exc=RuntimeError("boom"))
@@ -67,6 +68,7 @@ class TestKernelIngestion(KernelTestCase):
             self.assertEqual(status["recent_runs"][0]["decision"], "DELIVERED")
 
     def test_historical_unseen_item_is_silently_absorbed_while_new_item_triggers(self) -> None:
+        """[SRC-AC-001] Unseen items older than route.seeded_at are silently absorbed."""
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         src = FakeSource("gmail", [])
         flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="new email"))
@@ -681,6 +683,7 @@ class TestKernelIngestion(KernelTestCase):
             self.assertEqual(states_after_rec["googlecalendar"]["last_error"], "")
 
     def test_vanished_gmail_zero_loop_three_poll_lifecycle(self) -> None:
+        """[SRC-AC-003] Vanished items trigger bounded refetch and settle without poll loops."""
         clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))
         unread_email = InboxItem(
             source="gmail",

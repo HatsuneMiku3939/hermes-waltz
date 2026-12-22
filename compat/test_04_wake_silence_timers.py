@@ -88,7 +88,7 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Seed silently, wake once on change, stay SILENT with zero extra triage, and survive reopen."""
+    """[TMR-AC-002] Seed silently, wake once on change, stay SILENT with zero extra triage, and survive reopen."""
     profile = create_isolated_profile(
         tmp_path / "wake-silence-timers",
         config=compat_config,

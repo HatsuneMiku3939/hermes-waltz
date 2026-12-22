@@ -41,6 +41,7 @@ class TestConnectorPortHelpers(unittest.TestCase):
             normalize_connector_tool_name("gmail", "GMAIL_")
 
     def test_enforce_readonly_allowlist_allows_readonly_and_blocks_writes(self) -> None:
+        """[SRC-AC-005] Built-in connectors enforce the read-only allowlist before dispatch."""
         for tool in READONLY_CONNECTOR_ALLOWLIST:
             self.assertIsNone(enforce_readonly_allowlist(tool))
 

@@ -324,6 +324,7 @@ class TestKernelTriage(KernelTestCase):
             self.assertEqual(recorded_timeouts, [300, 600])
 
     def test_triage_rules_source_scoped_filtering(self) -> None:
+        """[TRG-AC-004] Triage context injects only enabled rules matching changed sources."""
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
         gmail_src = FakeSource("gmail", [])
         gcal_src = FakeSource("googlecalendar", [])

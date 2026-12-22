@@ -197,6 +197,7 @@ class TestLosslessRebind(unittest.TestCase):
                 runtime.close()
 
     def test_rebind_drains_pending_outbox_and_clears_unreachable_warning(self) -> None:
+        """[BIND-AC-003] Lossless re-bind drains pending outbox and clears delivery health warning."""
         with tempfile.TemporaryDirectory() as tmpdir:
             clock = FakeClock(datetime(2026, 12, 20, 9, 0, 0, tzinfo=UTC))
             # Old session fails; new session succeeds.

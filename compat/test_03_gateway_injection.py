@@ -128,7 +128,7 @@ async def test_03_gateway_injection_fifo_admission_egress_and_negative_controls(
     monkeypatch: pytest.MonkeyPatch,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Real ctx.inject_message accepts human-established sessions and rejects unestablished ones."""
+    """[BIND-AC-002] Real ctx.inject_message accepts human-established sessions and rejects unestablished ones."""
     profile = create_isolated_profile(
         tmp_path / "gw-allowed",
         config=compat_config,
