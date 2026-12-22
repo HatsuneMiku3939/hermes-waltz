@@ -13,7 +13,7 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
 - [x] (2026-12-22 08:15Z) Defined test pyramid (`docs/design/010-test-strategy.md`), assigned 25 PRD requirement IDs across `docs/prd/001` to `004`, and derived 33 ACs including 7 L3 E2E scenarios in `docs/testing/acceptance-criteria.md`.
 - [x] (2026-12-22 08:33Z) Incorporated Carbon ExecPlan review findings (Rule 9 scan boundary, single in-process gateway for `full` triage, `FakeOllamaServer` bridge/title-gen/multi-turn routing, `get_session_env` boundary, and CI `actions/cache` runtime+venv key fix).
 - [x] (2026-12-22 08:45Z) Milestone 1: Close L1/L2 audit gaps (`TMR-AC-001`, `SEC-AC-005`, `WAKE-AC-005`) and remove `--ollama-backend real` and `LoopbackOllamaServer`.
-- [ ] Milestone 2: Extend `compat/harness/fake_ollama.py` with request-driven wake-turn matching (direct and `tool_call` bridge), human baseline turn handling, fault-injection queue, and minimal SSE streaming support if required by real `GatewayRunner._handle_message_with_agent`.
+- [x] (2026-12-22 08:48Z) Milestone 2: Extend `compat/harness/fake_ollama.py` with request-driven wake-turn matching (direct and `tool_call` bridge), human baseline turn handling, fault-injection queue, and optional minimal SSE streaming support.
 - [ ] Milestone 3: Implement `FakeConnectorTransport`, real-agent `GatewayRunner` harness, and all 7 L3 scenarios inside `compat/test_07_e2e_fake_llm.py`, register the suite in `compat/run.py`, and update `docs/testing/acceptance-criteria.md`.
 - [ ] Milestone 4: Add pinned-tag cached `compat-e2e` job to `.github/workflows/ci.yml` and verify green CI execution.
 
@@ -33,6 +33,8 @@ Along the way, this plan closes the three known L1/L2 audit gaps documented in `
   Evidence: Upstream `gateway/session_context.py` and `waltz/hermes_adapter/context_guard.py:23`.
 - Observation: On Hermes `v1.0.8`, `hermes plugins validate` already reports three tracked upstream seam warnings under Catalog Rule 9 (`waltz/hermes_adapter/connector_port.py` and `waltz/hermes_adapter/profile_scope.py`). Asserting zero unexpected Rule 9 files outside `KNOWN_RULE_9_SEAM_FILES` prevents any new Rule 9 regression in `waltz/kernel/` or `compat/harness/` while staying accurate to the current upstream seam contract.
   Evidence: `hermes plugins validate` output against Hermes `v1.0.8` in `compat/test_01_plugin_lifecycle.py`.
+- Observation: Upstream Hermes `tool_call` bridge wraps plugin tool invocations in `{"calls": [{"name": "...", "arguments": {...}}]}` rather than a flat single-call object, and existing `test_fake_ollama.py` unit tests explicitly assert that `stream=true` fails with HTTP 400 by default and unauthenticated non-triage turns fail with HTTP 400.
+  Evidence: `compat/harness/fake_ollama.py` lines 604 to 613 and `tests/compat/harness/test_fake_ollama.py` lines 324 to 380. Resolved by gating SSE behind `allow_streaming: bool = False`, using `[e2e-human-baseline]` for human baseline turns, and emitting `{"calls": [...]}` for bridge wake turns.
 
 ## Decision Log
 

@@ -13,8 +13,9 @@ import re
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from compat.harness.config import DEFAULT_OLLAMA_CONTEXT_LENGTH, DEFAULT_OLLAMA_MODEL
@@ -53,7 +54,18 @@ _TRIAGE_TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 _ITEM_ID_RE = re.compile(r'"item_id"\s*:\s*"([^"]+)"')
 _SELECTED_ITEM_ID_RE = re.compile(r"selected_item_ids=\['([^']+)'\]")
+_WAKE_POINTER_RE = re.compile(
+    r"\[hermes-waltz\]\s+route=(?P<route>\S+)\s+trigger=(?P<trigger>\S+)\s+outbox_id=(?P<outbox_id>\d+)"
+)
+_HUMAN_BASELINE_MARKER = "[e2e-human-baseline]"
 _BENIGN_NOT_FOUND_PATHS = frozenset({"/api/v1/models"})
+
+
+@dataclass(frozen=True)
+class _QueuedFault:
+    kind: Literal["http_500", "malformed_json", "timeout"]
+    delay_sec: float = 0.0
+    path_filter: str = "/v1/chat/completions"
 
 
 def _message_text(content: Any) -> str:
@@ -152,6 +164,63 @@ def _contains_recorded_triage_success(obj: Any, expected_token: str, *, depth: i
     return False
 
 
+def _extract_wake_payload_result(
+    obj: Any, expected_outbox_id: int, *, depth: int = 0
+) -> dict[str, Any] | None:
+    """Extract a verified ``waltz_get_wake_payload`` tool result dict from direct or bridge JSON."""
+    if depth > 8:
+        return None
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if not stripped or not (stripped.startswith("{") or stripped.startswith("[")):
+            return None
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            return None
+        return _extract_wake_payload_result(parsed, expected_outbox_id, depth=depth + 1)
+    if isinstance(obj, dict):
+        if (
+            obj.get("ok") is True
+            and obj.get("outbox_id") == expected_outbox_id
+            and isinstance(obj.get("payload"), str)
+        ):
+            return obj
+        for val in obj.values():
+            found = _extract_wake_payload_result(val, expected_outbox_id, depth=depth + 1)
+            if found is not None:
+                return found
+        return None
+    if isinstance(obj, list):
+        for item in obj:
+            found = _extract_wake_payload_result(item, expected_outbox_id, depth=depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _last_user_message(messages: list[dict[str, Any]]) -> tuple[int, str]:
+    """Return ``(index, flattened_text)`` for the latest ``role == 'user'`` message."""
+    for idx in range(len(messages) - 1, -1, -1):
+        if messages[idx].get("role") == "user":
+            return idx, _message_text(messages[idx].get("content"))
+    return -1, ""
+
+
+def _is_non_triage_json_schema(response_format: Any) -> bool:
+    """Return True when a ``json_schema`` request clearly targets an auxiliary non-triage schema."""
+    if not isinstance(response_format, dict) or response_format.get("type") != "json_schema":
+        return False
+    json_schema = response_format.get("json_schema")
+    if not isinstance(json_schema, dict):
+        return False
+    schema = json_schema.get("schema")
+    if not isinstance(schema, dict):
+        return False
+    props = schema.get("properties")
+    return bool(isinstance(props, dict) and props and "should_notify" not in props)
+
+
 class FakeOllamaServer:
     """Loopback-only deterministic fake Ollama/OpenAI HTTP server for compat tests.
 
@@ -165,9 +234,11 @@ class FakeOllamaServer:
         *,
         model_name: str = DEFAULT_OLLAMA_MODEL,
         context_length: int = DEFAULT_OLLAMA_CONTEXT_LENGTH,
+        allow_streaming: bool = False,
     ) -> None:
         self.model_name = model_name
         self.context_length = max(int(context_length), 1)
+        self.allow_streaming = allow_streaming
         self.port: int = 0
         self.host: str = ""
         self.base_url: str = ""
@@ -181,9 +252,57 @@ class FakeOllamaServer:
         self._light_turns: int = 0
         self._full_bridge_turns: int = 0
         self._full_direct_turns: int = 0
+        self._wake_bridge_turns: int = 0
+        self._wake_direct_turns: int = 0
+        self._wake_final_turns: int = 0
+        self._human_baseline_turns: int = 0
         self._tool_result_verified: int = 0
         self._completion_seq: int = 0
         self._errors: list[str] = []
+        self._fault_queue: deque[_QueuedFault] = deque()
+        self._recorded_wake_payloads: list[str] = []
+
+    def reset(self) -> None:
+        """Clear per-test counters, errors, recorded wake payloads, and queued faults."""
+        with self._lock:
+            self._request_counts.clear()
+            self._light_turns = 0
+            self._full_bridge_turns = 0
+            self._full_direct_turns = 0
+            self._wake_bridge_turns = 0
+            self._wake_direct_turns = 0
+            self._wake_final_turns = 0
+            self._human_baseline_turns = 0
+            self._tool_result_verified = 0
+            self._errors.clear()
+            self._fault_queue.clear()
+            self._recorded_wake_payloads.clear()
+
+    def queue_fault(
+        self,
+        kind: Literal["http_500", "malformed_json", "timeout"],
+        *,
+        delay_sec: float = 0.0,
+        path_filter: str = "/v1/chat/completions",
+    ) -> None:
+        """Queue a one-shot fault for the next matching request."""
+        normalized_path = path_filter.rstrip("/") or "/"
+        with self._lock:
+            self._fault_queue.append(
+                _QueuedFault(
+                    kind=kind,
+                    delay_sec=max(float(delay_sec), 0.0),
+                    path_filter=normalized_path,
+                )
+            )
+
+    def _pop_fault(self, path: str) -> _QueuedFault | None:
+        with self._lock:
+            for idx, fault in enumerate(self._fault_queue):
+                if fault.path_filter == path:
+                    del self._fault_queue[idx]
+                    return fault
+        return None
 
     @property
     def errors(self) -> list[str]:
@@ -213,7 +332,12 @@ class FakeOllamaServer:
                 "light_turns": self._light_turns,
                 "full_bridge_turns": self._full_bridge_turns,
                 "full_direct_turns": self._full_direct_turns,
+                "wake_bridge_turns": self._wake_bridge_turns,
+                "wake_direct_turns": self._wake_direct_turns,
+                "wake_final_turns": self._wake_final_turns,
+                "human_baseline_turns": self._human_baseline_turns,
                 "tool_result_verified": self._tool_result_verified,
+                "recorded_wake_payloads": list(self._recorded_wake_payloads),
                 "errors": list(self._errors),
             }
 
@@ -337,6 +461,104 @@ class FakeOllamaServer:
             {"error": {"message": message, "type": "invalid_request_error"}},
         )
 
+    def _send_completion(
+        self,
+        handler: http.server.BaseHTTPRequestHandler,
+        *,
+        completion_id: str,
+        req_model: str,
+        message: dict[str, Any],
+        finish_reason: str,
+        stream: bool,
+        usage: dict[str, int] | None = None,
+    ) -> None:
+        if not stream:
+            self._send_json(
+                handler,
+                200,
+                {
+                    "id": completion_id,
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": req_model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": message,
+                            "finish_reason": finish_reason,
+                        }
+                    ],
+                    "usage": usage
+                    or {"prompt_tokens": 64, "completion_tokens": 32, "total_tokens": 96},
+                },
+            )
+            return
+
+        delta: dict[str, Any] = {"role": "assistant"}
+        if message.get("content") is not None:
+            delta["content"] = message["content"]
+        if message.get("tool_calls"):
+            delta["tool_calls"] = [
+                {"index": idx, **tc} for idx, tc in enumerate(message["tool_calls"])
+            ]
+
+        chunk1 = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": req_model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+        }
+        chunk2 = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": req_model,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+        }
+        sse_body = (
+            f"data: {json.dumps(chunk1)}\n\ndata: {json.dumps(chunk2)}\n\ndata: [DONE]\n\n"
+        ).encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Content-Length", str(len(sse_body)))
+        handler.end_headers()
+        handler.wfile.write(sse_body)
+
+    def _apply_fault(
+        self,
+        handler: http.server.BaseHTTPRequestHandler,
+        fault: _QueuedFault,
+    ) -> None:
+        if fault.kind == "http_500":
+            self._send_error(
+                handler,
+                500,
+                "Injected synthetic HTTP 500 fault",
+                record=False,
+            )
+            return
+        if fault.kind == "malformed_json":
+            raw = b"{not-valid-json"
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+            return
+        if fault.kind == "timeout":
+            if fault.delay_sec > 0:
+                time.sleep(fault.delay_sec)
+            try:
+                self._send_error(
+                    handler,
+                    504,
+                    "Injected synthetic timeout fault",
+                    record=False,
+                )
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
     def _handle_request(
         self,
         handler: http.server.BaseHTTPRequestHandler,
@@ -346,6 +568,11 @@ class FakeOllamaServer:
     ) -> None:
         path = urlsplit(handler.path).path.rstrip("/") or "/"
         self._record_request(method, path)
+
+        fault = self._pop_fault(path)
+        if fault is not None:
+            self._apply_fault(handler, fault)
+            return
 
         if method == "GET" and path == "/api/tags":
             self._send_json(
@@ -433,7 +660,8 @@ class FakeOllamaServer:
             self._send_error(handler, 400, "/v1/chat/completions body must be a JSON object")
             return
 
-        if payload.get("stream") is True:
+        stream = payload.get("stream") is True
+        if stream and not self.allow_streaming:
             self._send_error(
                 handler,
                 400,
@@ -457,9 +685,24 @@ class FakeOllamaServer:
         req_model = str(payload.get("model") or self.model_name)
         tools = payload.get("tools")
         response_format = payload.get("response_format")
+        last_user_idx, last_user_text = _last_user_message(messages)
 
         # Light Triage path: structured JSON completion with response_format and no tools.
         if not tools:
+            if _HUMAN_BASELINE_MARKER in last_user_text:
+                seq = self._next_seq()
+                with self._lock:
+                    self._human_baseline_turns += 1
+                self._send_completion(
+                    handler,
+                    completion_id=f"chatcmpl-fake-human-{seq}",
+                    req_model=req_model,
+                    message={"role": "assistant", "content": "ack:human-baseline"},
+                    finish_reason="stop",
+                    stream=stream,
+                )
+                return
+
             fmt_type = response_format.get("type") if isinstance(response_format, dict) else None
             if fmt_type not in {"json_schema", "json_object"}:
                 self._send_error(
@@ -467,6 +710,18 @@ class FakeOllamaServer:
                     400,
                     "Unexpected /v1/chat/completions request with neither tools nor "
                     f"structured response_format (got response_format={response_format!r})",
+                )
+                return
+
+            if _is_non_triage_json_schema(response_format):
+                seq = self._next_seq()
+                self._send_completion(
+                    handler,
+                    completion_id=f"chatcmpl-fake-aux-{seq}",
+                    req_model=req_model,
+                    message={"role": "assistant", "content": json.dumps({"title": "Synthetic"})},
+                    finish_reason="stop",
+                    stream=stream,
                 )
                 return
 
@@ -481,34 +736,17 @@ class FakeOllamaServer:
                     "brief_hint": "Flight OZ102 gate changed to B12; boarding in 20 minutes.",
                 }
             )
-            self._send_json(
+            self._send_completion(
                 handler,
-                200,
-                {
-                    "id": f"chatcmpl-fake-light-{seq}",
-                    "object": "chat.completion",
-                    "created": 1700000000,
-                    "model": req_model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {
-                                "role": "assistant",
-                                "content": decision_json,
-                            },
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 64,
-                        "completion_tokens": 32,
-                        "total_tokens": 96,
-                    },
-                },
+                completion_id=f"chatcmpl-fake-light-{seq}",
+                req_model=req_model,
+                message={"role": "assistant", "content": decision_json},
+                finish_reason="stop",
+                stream=stream,
             )
             return
 
-        # Full Triage path: tool-calling conversation.
+        # Tool-calling conversation paths (Wake Turn, Human Baseline, or Full Triage).
         offered = _extract_offered_tools(tools)
         if not offered:
             self._send_error(
@@ -517,6 +755,130 @@ class FakeOllamaServer:
                 "/v1/chat/completions provided malformed tools list with no valid function names",
             )
             return
+
+        # 1. Human baseline turn (used in E2E to establish SessionAuthority with a real agent).
+        if _HUMAN_BASELINE_MARKER in last_user_text:
+            seq = self._next_seq()
+            with self._lock:
+                self._human_baseline_turns += 1
+            self._send_completion(
+                handler,
+                completion_id=f"chatcmpl-fake-human-{seq}",
+                req_model=req_model,
+                message={"role": "assistant", "content": "ack:human-baseline"},
+                finish_reason="stop",
+                stream=stream,
+            )
+            return
+
+        # 2. Bound-agent Two-Step Wake turn anchored on the latest user message.
+        wake_match = _WAKE_POINTER_RE.search(last_user_text) if last_user_idx >= 0 else None
+        if wake_match is not None:
+            route_id = wake_match.group("route")
+            trigger = wake_match.group("trigger")
+            outbox_id = int(wake_match.group("outbox_id"))
+            trailing_tools = [m for m in messages[last_user_idx + 1 :] if m.get("role") == "tool"]
+            if trailing_tools:
+                extracted: dict[str, Any] | None = None
+                for msg in trailing_tools:
+                    extracted = _extract_wake_payload_result(msg.get("content"), outbox_id)
+                    if extracted is not None:
+                        break
+                if extracted is None:
+                    self._send_error(
+                        handler,
+                        400,
+                        "Wake tool-result turn did not contain verified waltz_get_wake_payload "
+                        f"success (ok=true, outbox_id={outbox_id})",
+                    )
+                    return
+                payload_text = str(extracted.get("payload") or "")
+                has_auto_actions = "Pre-authorized Auto-Actions" in payload_text
+                seq = self._next_seq()
+                with self._lock:
+                    self._wake_final_turns += 1
+                    self._recorded_wake_payloads.append(payload_text)
+                briefing = (
+                    f"Waltz briefing: route={route_id} trigger={trigger} "
+                    f"outbox_id={outbox_id} "
+                    f"auto_actions={'present' if has_auto_actions else 'absent'}"
+                )
+                self._send_completion(
+                    handler,
+                    completion_id=f"chatcmpl-fake-wake-final-{seq}",
+                    req_model=req_model,
+                    message={"role": "assistant", "content": briefing},
+                    finish_reason="stop",
+                    stream=stream,
+                )
+                return
+
+            wake_args = {"outbox_id": outbox_id}
+            if "waltz_get_wake_payload" in offered:
+                fn_name = "waltz_get_wake_payload"
+                fn_args = json.dumps(wake_args, separators=(",", ":"))
+                with self._lock:
+                    self._wake_direct_turns += 1
+            elif "tool_call" in offered:
+                tool_call_schema = offered["tool_call"]
+                params = tool_call_schema.get("parameters")
+                props = params.get("properties") if isinstance(params, dict) else None
+                if isinstance(props, dict) and "calls" not in props:
+                    self._send_error(
+                        handler,
+                        400,
+                        "Offered tool_call bridge schema does not declare expected 'calls' "
+                        f"property: properties={sorted(props.keys())}",
+                    )
+                    return
+                fn_name = "tool_call"
+                fn_args = json.dumps(
+                    {
+                        "calls": [
+                            {
+                                "name": "waltz_get_wake_payload",
+                                "arguments": wake_args,
+                            }
+                        ]
+                    },
+                    separators=(",", ":"),
+                )
+                with self._lock:
+                    self._wake_bridge_turns += 1
+            else:
+                self._send_error(
+                    handler,
+                    400,
+                    "Wake turn offered neither direct 'waltz_get_wake_payload' nor bridge "
+                    f"'tool_call' tool (offered={sorted(offered.keys())})",
+                )
+                return
+
+            seq = self._next_seq()
+            self._send_completion(
+                handler,
+                completion_id=f"chatcmpl-fake-wake-call-{seq}",
+                req_model=req_model,
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": f"call_fake_wake_{seq}",
+                            "type": "function",
+                            "function": {
+                                "name": fn_name,
+                                "arguments": fn_args,
+                            },
+                        }
+                    ],
+                },
+                finish_reason="tool_calls",
+                stream=stream,
+            )
+            return
+
+        # 3. Full Triage path: tool-calling conversation with synthetic triage_token.
 
         triage_token = _extract_triage_token(messages)
         if not triage_token:
@@ -546,30 +908,14 @@ class FakeOllamaServer:
             seq = self._next_seq()
             with self._lock:
                 self._tool_result_verified += 1
-            self._send_json(
+            self._send_completion(
                 handler,
-                200,
-                {
-                    "id": f"chatcmpl-fake-full-final-{seq}",
-                    "object": "chat.completion",
-                    "created": 1700000000,
-                    "model": req_model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": {
-                                "role": "assistant",
-                                "content": "Triage decision recorded.",
-                            },
-                            "finish_reason": "stop",
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 96,
-                        "completion_tokens": 8,
-                        "total_tokens": 104,
-                    },
-                },
+                completion_id=f"chatcmpl-fake-full-final-{seq}",
+                req_model=req_model,
+                message={"role": "assistant", "content": "Triage decision recorded."},
+                finish_reason="stop",
+                stream=stream,
+                usage={"prompt_tokens": 96, "completion_tokens": 8, "total_tokens": 104},
             )
             return
 
@@ -624,38 +970,25 @@ class FakeOllamaServer:
             return
 
         seq = self._next_seq()
-        self._send_json(
+        self._send_completion(
             handler,
-            200,
-            {
-                "id": f"chatcmpl-fake-full-call-{seq}",
-                "object": "chat.completion",
-                "created": 1700000000,
-                "model": req_model,
-                "choices": [
+            completion_id=f"chatcmpl-fake-full-call-{seq}",
+            req_model=req_model,
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
                     {
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [
-                                {
-                                    "id": f"call_fake_triage_{seq}",
-                                    "type": "function",
-                                    "function": {
-                                        "name": fn_name,
-                                        "arguments": fn_args,
-                                    },
-                                }
-                            ],
+                        "id": f"call_fake_triage_{seq}",
+                        "type": "function",
+                        "function": {
+                            "name": fn_name,
+                            "arguments": fn_args,
                         },
-                        "finish_reason": "tool_calls",
                     }
                 ],
-                "usage": {
-                    "prompt_tokens": 128,
-                    "completion_tokens": 48,
-                    "total_tokens": 176,
-                },
             },
+            finish_reason="tool_calls",
+            stream=stream,
+            usage={"prompt_tokens": 128, "completion_tokens": 48, "total_tokens": 176},
         )
