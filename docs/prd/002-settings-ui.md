@@ -7,8 +7,8 @@ An always-on personal assistant cannot require code edits, plugin redeployment, 
 ## Design Principles
 
 1. **SQLite as Single Source of Truth (SSOT)**: All per-route settings, custom connector definitions, follow-up timers, and wake run traces live in `waltz.db`. Both the Settings UI and conversational tools (`waltz_bind`, `waltz_configure`, `waltz_followup`) read and write the same canonical store.
-2. **Zero-Redeploy Live Updates**: Saving a route change in the Settings UI or via chat takes effect on the next scheduler tick without restarting `hermes-gateway.service` or redeploying the plugin.
-3. **UI and Chat Parity**: Every per-route setting editable in the Webapp UI must also be editable naturally in chat via `waltz_configure` using the same validation rules.
+2. **[UI-001] Zero-Redeploy Live Updates**: Saving a route change in the Settings UI or via chat takes effect on the next scheduler tick without restarting `hermes-gateway.service` or redeploying the plugin.
+3. **[UI-002] UI and Chat Parity**: Every per-route setting editable in the Webapp UI must also be editable naturally in chat via `waltz_configure` using the same validation rules.
 4. **Transparent Debuggability**: Users must be able to inspect *what* each wake cycle fetched and *why* the triage filter stayed silent or decided to interrupt, so they can tune queries and custom instructions based on observed evidence.
 5. **Read-Only Polling Safety by Construction**: Both built-in Inbox sources and Custom Connector configurations enforce read-only verb policies at save time and poll time. Permitted background housekeeping is only available during `full` triage runs under the bound session's Hermes approval policy (and never trusts external excerpts). Raw credentials, access tokens, and full private email bodies are never exposed through the settings API.
 6. **Zero-Build Native Integration**: The Webapp UI ships as a single-file uncompiled ESM module (`desktop/plugin.js`) using `@hermes/plugin-sdk` and Hermes theme CSS variables (`var(--ui-*)`) with no external frontend build pipeline.
@@ -30,7 +30,7 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 - **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
 - **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Triage Rules` and `Custom Connectors` sections) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
-- **Per-Route Unreachable-Channel Warning Banner**: When `delivery_health.warning` is `true` (3 consecutive delivery failures or at least 1 expired outbox delivery), the card header displays a `Channel Unreachable` badge (or `Re-bound · Verifying` when `awaiting_verification` is `true` after a chat-initiated re-bind) and an alert banner showing failure/expiry counts, last error details, and a one-click **Copy Re-bind Prompt** button (`waltz_bind` with `must_exist=true`). `session_key` remains read-only in the Webapp; once delivery succeeds on the new channel, the warning clears automatically.
+- **[BIND-002] Per-Route Unreachable-Channel Warning Banner**: When `delivery_health.warning` is `true` (3 consecutive delivery failures or at least 1 expired outbox delivery), the card header displays a `Channel Unreachable` badge (or `Re-bound · Verifying` when `awaiting_verification` is `true` after a chat-initiated re-bind) and an alert banner showing failure/expiry counts, last error details, and a one-click **Copy Re-bind Prompt** button (`waltz_bind` with `must_exist=true`). `session_key` remains read-only in the Webapp; once delivery succeeds on the new channel, the warning clears automatically.
 
 Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus nested collapsible **`Triage Rules`** inside **`Triage`** and **`Custom Connectors`** inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 
@@ -39,12 +39,12 @@ Below the header, all settings and operational panels are organized into **7 col
 - **Summary badge**: `Every <interval> · <timezone> · Quiet <start>–<end>` (or `Polling off` / `Quiet off`).
 - **`poll_interval_sec`**: Periodic inbox polling cadence in seconds (`>= 0`; `0` disables periodic polling while keeping daily briefs and timers active).
 - **`timezone`**: Valid IANA timezone name (for example, `Asia/Tokyo`, `UTC`).
-- **Quiet Hours**: `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows). Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
+- **[BRIEF-001] Quiet Hours**: `enabled` (boolean), `start` (`HH:MM`), `end` (`HH:MM`) evaluated in the route's local `timezone` (supporting overnight ranges such as `23:00`–`07:00` as well as daytime windows). Suppresses periodic `poll` wakes during active quiet hours while allowing `daily_brief`, due `followup` timers, and explicit `manual` wakes.
 
 ### 2. Daily Brief (Collapsed by Default)
 
 - **Summary badge**: `ON · <HH:MM>` (or `ON · no time set`) when enabled; `OFF` when disabled.
-- **`daily_brief_enabled`**: Boolean toggle (default `true`) controlling whether scheduled daily briefs fire when `daily_brief_time` is due.
+- **[BRIEF-002] `daily_brief_enabled`**: Boolean toggle (default `true`) controlling whether scheduled daily briefs fire when `daily_brief_time` is due.
 - **`daily_brief_time`**: Optional `HH:MM` daily summary schedule evaluated in the route's local `timezone`.
 - **`brief_instructions`**: Route-specific natural-language briefing rules (up to 10,000 chars, pre-populated with a sensible default) injected into delivered `daily_brief` `[hermes-waltz]` payloads.
 
@@ -104,7 +104,7 @@ Below the header, all settings and operational panels are organized into **7 col
 - Displays a newest-first paginated table (`GET /routes/{route_id}/runs?limit=20&offset=0`) with `Showing X–Y of N` and **Prev / Next** controls.
 - Columns: `Trigger`, `Decision`, **`Fetched`** (total Inbox items fetched in that run), `Changed`, `Timers`, `Finished`, and `Errors`.
 
-### 3. Clickable Run Trace Inspector
+### 3. [UI-003] Clickable Run Trace Inspector
 
 - Clicking any run row fetches `GET /routes/{route_id}/runs/{run_id}` and expands an inline detail panel showing:
   - **Decision & Triage**: `decision`, `triage.mode` (`light` / `full`), `triage.workspace_dir`, `notify`, `urgency`, exact `reason`, and `selected_item_ids` (or why triage was skipped).
