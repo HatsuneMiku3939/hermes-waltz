@@ -4,7 +4,7 @@ This repository separates product requirements, technical design, and execution 
 
 | Location | Role |
 | --- | --- |
-| [prd/](prd/README.md) | Product requirements, user experience, and release scope |
+| [prd/](prd/README.md) | Product requirements and user experience |
 | [design/](design/README.md) | System architecture, kernel contracts, interfaces, and design decisions |
 | [exec-plans/](exec-plans/README.md) | Active and completed execution plans (`active/`, `completed/`) |
 | [Acceptance Criteria & Test Layer Map](testing/acceptance-criteria.md) | Core behavioral acceptance criteria mapped to L1/L2/L3 test layers |
