@@ -935,6 +935,143 @@ class TestSchedulerRunner(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_scheduler_tick_honors_hermes_estop_and_preserves_manual_wake(self) -> None:
+        import types
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            owner_home = root / "profiles" / "work"
+            owner_home.mkdir(parents=True, exist_ok=True)
+            clock = FakeClock(datetime(2026, 12, 26, 9, 0, tzinfo=UTC))
+            poll_count = 0
+
+            class CountingSource:
+                name = "counting_src"
+
+                def poll(self) -> tuple[list[InboxItem], str | None]:
+                    nonlocal poll_count
+                    poll_count += 1
+                    return [], None
+
+            registry = SourceRegistry()
+            registry.register("counting_src", lambda _cfg, _conn, _clk: CountingSource())
+
+            paused_state = {"engaged": True}
+            seen_components: list[str] = []
+
+            fake_hermes = FakeHermesRuntime(
+                process_home=owner_home,
+                profile_secrets={owner_home: {}},
+            )
+            modules = fake_hermes.build_modules()
+            modules["hermes_constants"].profile_name_for_home = lambda _p: "work"
+
+            fake_estop = types.ModuleType("agent.estop")
+
+            def _fake_check_paused(component: str, _log: Any) -> bool:
+                seen_components.append(component)
+                return paused_state["engaged"]
+
+            fake_estop.check_paused = _fake_check_paused  # type: ignore[attr-defined]
+            modules["agent"].__path__ = []
+            modules["agent"].estop = fake_estop
+            modules["agent.estop"] = fake_estop
+
+            ctx = StubPluginContext(owner_home / "plugin-data" / "waltz")
+            with mock.patch.dict(os.environ, {"HERMES_HOME": str(owner_home)}):
+                runtime = WaltzPluginRuntime(
+                    ctx,
+                    clock=clock,
+                    registry=registry,
+                )
+            try:
+                runtime.handle_bind(
+                    {
+                        "route_id": "personal",
+                        "session_key": "discord:dm:estop",
+                        "sources": ["counting_src"],
+                        "poll_interval_sec": 60,
+                        "seed": True,
+                    }
+                )
+                poll_count = 0
+                runtime.store.request_manual_wake("personal")
+                clock.advance(seconds=61)
+
+                with (
+                    mock.patch.dict(sys.modules, modules),
+                    mock.patch.object(runtime, "_maybe_prune_history") as mock_prune,
+                ):
+                    self.assertEqual(runtime.run_scheduler_tick_sync(), [])
+                    self.assertEqual(poll_count, 0)
+                    mock_prune.assert_not_called()
+                    self.assertEqual(seen_components, ["hermes-waltz:work"])
+
+                    paused_state["engaged"] = False
+                    resumed = runtime.run_scheduler_tick_sync()
+                    self.assertEqual(len(resumed), 1)
+                    self.assertEqual(resumed[0].trigger, "manual")
+                    self.assertEqual(poll_count, 1)
+                    mock_prune.assert_called_once()
+                    self.assertEqual(
+                        seen_components,
+                        ["hermes-waltz:work", "hermes-waltz:work"],
+                    )
+            finally:
+                runtime.close()
+
+    def test_scheduler_estop_fails_open_when_module_missing_and_fails_safe_on_errors(self) -> None:
+        import types
+
+        from waltz.hermes_adapter.scheduler_runner import (
+            _is_hermes_paused,
+            _resolve_estop_component,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            owner_home = Path(tmpdir) / "custom-home"
+            owner_home.mkdir(parents=True, exist_ok=True)
+
+            # 1. Missing agent.estop module (Hermes < 1.1.0 / standalone): fail-open (False).
+            with mock.patch.dict(sys.modules, {"agent.estop": None}):
+                self.assertFalse(_is_hermes_paused(owner_home))
+
+            # 2. Broken symbol import inside agent.estop: fail-safe (True).
+            broken_estop = types.ModuleType("agent.estop")
+            fake_agent_pkg = types.ModuleType("agent")
+            fake_agent_pkg.__path__ = []
+            fake_agent_pkg.estop = broken_estop  # type: ignore[attr-defined]
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {"agent": fake_agent_pkg, "agent.estop": broken_estop},
+                ),
+                self.assertLogs("waltz.hermes_adapter.plugin", level="WARNING"),
+            ):
+                self.assertTrue(_is_hermes_paused(owner_home))
+
+            # 3. Runtime exception inside check_paused: fail-safe (True).
+            def _boom(_component: str, _log: Any) -> bool:
+                raise OSError("stat permission denied")
+
+            broken_estop.check_paused = _boom  # type: ignore[attr-defined]
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {"agent": fake_agent_pkg, "agent.estop": broken_estop},
+                ),
+                self.assertLogs("waltz.hermes_adapter.plugin", level="WARNING"),
+            ):
+                self.assertTrue(_is_hermes_paused(owner_home))
+
+            # 4. Component naming falls back to resolved path when hermes_constants is absent
+            # or profile_name_for_home returns None.
+            with mock.patch.dict(sys.modules, {"hermes_constants": None}):
+                self.assertEqual(
+                    _resolve_estop_component(owner_home),
+                    f"hermes-waltz:{owner_home.expanduser().resolve(strict=False)}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

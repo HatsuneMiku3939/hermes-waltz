@@ -34,6 +34,12 @@ KNOWN_RULE_9_SEAM_FILES = frozenset(
         "waltz/hermes_adapter/profile_scope.py",
     }
 )
+# Hermes v1.0.8 predates agent.estop:check_paused in plugin_api.json; v1.1.0+ must stay warning-free.
+LEGACY_V108_RULE_9_SEAM_FILES = frozenset(
+    {
+        "waltz/hermes_adapter/scheduler_runner.py",
+    }
+)
 _RULE_9_FILE_RE = re.compile(r"([A-Za-z0-9_./-]+\.py):\d+")
 
 
@@ -72,7 +78,10 @@ def test_01_cli_validates_plugin_and_rejects_broken_manifest(
         or "private core attribute access" in combined_lower
     )
     rule_9_files = set(_RULE_9_FILE_RE.findall(combined))
-    unexpected_rule_9_files = sorted(rule_9_files - KNOWN_RULE_9_SEAM_FILES)
+    allowed_rule_9_files = set(KNOWN_RULE_9_SEAM_FILES)
+    if compat_config.hermes_tag == "v1.0.8":
+        allowed_rule_9_files |= LEGACY_V108_RULE_9_SEAM_FILES
+    unexpected_rule_9_files = sorted(rule_9_files - allowed_rule_9_files)
     assert not unexpected_rule_9_files, (
         f"hermes plugins validate emitted unexpected Catalog Rule 9 warning(s) in "
         f"{unexpected_rule_9_files}:\nSTDOUT:\n{valid_proc.stdout}\nSTDERR:\n{valid_proc.stderr}"

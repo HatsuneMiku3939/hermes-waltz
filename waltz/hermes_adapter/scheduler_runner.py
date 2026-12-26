@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from waltz.hermes_adapter.config import _PRUNE_INTERVAL_SEC
-from waltz.hermes_adapter.profile_scope import bind_profile_scope
+from waltz.hermes_adapter.profile_scope import (
+    _import_hermes_constants,
+    _is_module_missing,
+    bind_profile_scope,
+)
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import WakeResult
 from waltz.kernel.ports import Clock
@@ -20,6 +24,50 @@ from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore
 
 logger = logging.getLogger("waltz.hermes_adapter.plugin")
+
+
+def _resolve_estop_component(owner_home: Path) -> str:
+    """Return a profile-scoped component name for ``agent.estop.check_paused``."""
+    try:
+        hermes_constants = _import_hermes_constants()
+    except Exception:
+        hermes_constants = None
+    profile_name_for_home = getattr(hermes_constants, "profile_name_for_home", None)
+    if callable(profile_name_for_home):
+        try:
+            profile_name = profile_name_for_home(owner_home)
+            if isinstance(profile_name, str) and profile_name.strip():
+                return f"hermes-waltz:{profile_name.strip()}"
+        except Exception:
+            pass
+    return f"hermes-waltz:{owner_home.expanduser().resolve(strict=False)}"
+
+
+def _is_hermes_paused(owner_home: Path) -> bool:
+    """Return True while Hermes ESTOP (``hermes pause``) is engaged.
+
+    Returns False only when ``agent.estop`` itself is absent (Hermes < 1.1.0 or
+    standalone offline environments). Any other import or runtime error fails
+    safe (True) so autonomous ticks do not bypass an active pause.
+    """
+    try:
+        from agent.estop import check_paused
+    except ImportError as exc:
+        if _is_module_missing(exc, "agent.estop"):
+            return False
+        logger.warning(
+            "Failed to import agent.estop.check_paused (%s); holding scheduler tick fail-safe",
+            exc,
+        )
+        return True
+    try:
+        return bool(check_paused(_resolve_estop_component(owner_home), logger))
+    except Exception as exc:
+        logger.warning(
+            "Failed to check Hermes pause state (%s); holding scheduler tick fail-safe",
+            exc,
+        )
+        return True
 
 
 class _SchedulerRunnerMixin:
@@ -122,6 +170,8 @@ class _SchedulerRunnerMixin:
             self._owner_home,
             multiplex=self._requires_task_multiplex,
         ):
+            if _is_hermes_paused(self._owner_home):
+                return []
             self._maybe_prune_history()
             tasks: list[tuple[str, str, bool]] = []
             manual_woken: set[str] = set()
