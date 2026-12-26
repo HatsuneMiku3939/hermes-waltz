@@ -9,7 +9,7 @@ This repository separates product requirements, technical design, and execution 
 | [exec-plans/](exec-plans/README.md) | Active and completed execution plans (`active/`, `completed/`) |
 | [Acceptance Criteria & Test Layer Map](testing/acceptance-criteria.md) | Core behavioral acceptance criteria mapped to L1/L2/L3 test layers |
 | [Coding conventions](coding-conventions.md) | Code style, boundaries, UI bundler rules, and local verification checks |
-| [Hermes compatibility runbook](runbooks/hermes-compatibility.md) | Release-by-release integration tests with isolated Ollama inference |
+| [Hermes compatibility runbook](runbooks/hermes-compatibility.md) | Release-by-release L2 compatibility and L3 Fake-LLM E2E tests |
 | [Tested Hermes Agent versions](hermes-compatibility-matrix.md) | Recorded test results and coverage by release |
 | [Upstream issue candidates](upstream-issue-candidates.md) | Proposed upstream improvements for `NousResearch/hermes-agent` |
 

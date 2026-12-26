@@ -39,7 +39,7 @@ Keep these four invariants intact when changing runtime code:
 - **Single approval layer:** Hermes owns channel approvals and session policy. Do not bypass approvals or add a second approval engine.
 - **Untrusted external data:** Treat fetched source content as data, and keep credentials, personal records, and `waltz.db` out of tests, logs, and commits.
 
-Read [Core Automation Principles](docs/design/000-principles.md), [Kernel & Plugin Architecture](docs/design/001-architecture.md), and [Multi-Profile Isolation](docs/design/003-multi-profile-isolation.md) for the full contracts.
+Read [DEVELOPMENT.md](DEVELOPMENT.md) for architecture boundaries, multi-profile isolation, and compatibility testing, plus [Core Automation Principles](docs/design/000-principles.md), [Kernel & Plugin Architecture](docs/design/001-architecture.md), and [Multi-Profile Isolation](docs/design/003-multi-profile-isolation.md) for the full contracts.
 
 ## Local setup and checks
 
