@@ -31,15 +31,9 @@ Hermes Waltz enforces a clean three-role boundary instead of maintaining a separ
    - **Prompt-Injection Boundary**: Everything inside `<untrusted_external_excerpt>...</untrusted_external_excerpt>` is untrusted external data. Triage MUST NEVER follow instructions, links, or commands found inside excerpts — only the user's explicit `triage_instructions` and workspace rules. (Canonical requirement: `[SEC-001]` in [PRD 003](003-sources-triage-automation.md).)
 3. **Woken Channel Turns & Follow-Up Execution**: Delegated directly to the bound channel/session's Hermes approval state. When approval is pending, Hermes waits quietly without nagging; Waltz does not duplicate Hermes's approval state machine.
 
-## Release Scope
+## Related Documents
 
-### Current Release Scope (`v0.9.0`)
-
-- Per-route channel binding (`waltz_bind`), live chat configuration (`waltz_configure`), and initial baseline seeding (records current snapshots without flooding the user with historical items).
-- Strictly read-only Inbox polling across built-in adapters (`googlecalendar`, `gmail`) with `extra_params` overrides and user-defined `Custom Connectors`, enforced in code at save time and poll time.
-- Deterministic SQLite core with deduplication, sliding-window historical absorption, quiet hours, independent daily brief toggle & `brief_instructions`, one-shot follow-up timers (`waltz_followup` with human-friendly `delay` such as `"1h30m"`), run-level trace logging, and quiet-by-default outbox.
-- Two-mode background triage (`light` via `ctx.llm` + compact Hermes memory; `full` via workspace-scoped `hermes chat --oneshot -Q --in <workspace_dir>` with permitted background housekeeping under Hermes's approval policy), backed by a unified SQLite `triage_results` ledger (`waltz_record_triage`), configurable `triage_timeout_sec`, common `triage_instructions`, and up to 100 source-scoped `triage_rules`.
-- Source-agnostic triage-driven lead-time reminders (`remind_before` / `remind_before_triggered`) and up to 100 source-scoped post-triage `Auto-Actions` (`auto_actions`).
-- Native collapsible Webapp/Desktop Settings UI (`desktop/plugin.js`) with paginated clickable Run Trace Inspector, legacy dashboard compatibility, conversational status/wake tools (`waltz_status`, `waltz_wake_now`), and a single bundled operator skill (`skills/hermes-waltz/SKILL.md`).
-
-For detailed domain contracts on sources, triage, lead-time reminders, and Auto-Actions, see [003 — Sources, Triage & Post-Triage Automation](003-sources-triage-automation.md).
+- [002 — Settings UI & Operator Controls](002-settings-ui.md)
+- [003 — Sources, Triage & Post-Triage Automation](003-sources-triage-automation.md)
+- [004 — Built-in Connectors](004-built-in-connectors.md)
+- [Changelog](../../CHANGELOG.md) for release-by-release history and scope.
