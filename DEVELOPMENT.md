@@ -55,7 +55,7 @@ PATH="$PWD/.venv/bin:$PATH" make check PYTHON="$PWD/.venv/bin/python" RUFF="$PWD
 hermes plugins validate .
 
 # Run pinned Hermes L2 contract tests and L3 Fake-LLM E2E suite
-python compat/run.py --hermes-tag v1.0.8 --suite all
+python compat/run.py --hermes-tag v1.1.0 --suite all
 ```
 
 Test pyramid design and acceptance criteria traceability:
@@ -77,7 +77,7 @@ When running under `gateway.multiplex_profiles: true`, every operation binds one
 
 ### Verified Versions and Current Limits
 
-- **CI verified against:** Hermes Agent `v1.0.8` (`Hermes Compat & Fake-LLM E2E` job in `.github/workflows/ci.yml`). Earlier release logs live in [docs/hermes-compatibility-matrix.md](docs/hermes-compatibility-matrix.md).
+- **CI verified against:** Hermes Agent `v1.0.8` and `v1.1.0` (parallel matrix in `.github/workflows/ci.yml`). Earlier release logs live in [docs/hermes-compatibility-matrix.md](docs/hermes-compatibility-matrix.md).
 - **Connector isolation mode:** Hosted connector sources currently require `plugins.isolation: in_process`.
 - **Scope boundary:** Multi-profile isolation prevents accidental cross-profile reads, writes, credential leaks, and deliveries within Waltz. It does not replace OS-level user sandboxing.
 
