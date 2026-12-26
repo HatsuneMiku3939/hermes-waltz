@@ -496,13 +496,17 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
     reset_hermes_inprocess_state(profile_a.hermes_home, profile_a.home_dir)
     plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile_a.hermes_home))
     plugins_mod.discover_plugins(force=True)
-    manager = plugins_mod.get_plugin_manager()
+    manager_a = plugins_mod.get_plugin_manager()
+    manager_b = plugins_mod.PluginManager(scope_key=str(profile_b.hermes_home))
     try:
-        loaded = manager._plugins["hermes-waltz"]
-        ctx = plugins_mod.PluginContext(loaded.manifest, manager)
+        loaded = manager_a._plugins["hermes-waltz"]
+        # Each profile owns its own PluginManager/PluginContext; Hermes v1.1+
+        # pins call_mcp() to self._manager.owner_home via _plugin_home_scope.
+        ctx_a = plugins_mod.PluginContext(loaded.manifest, manager_a)
+        ctx_b = plugins_mod.PluginContext(loaded.manifest, manager_b)
 
-        adapter_a = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_a.hermes_home)
-        adapter_b = HermesMcpToolAdapter(ctx=ctx, owner_home=profile_b.hermes_home)
+        adapter_a = HermesMcpToolAdapter(ctx=ctx_a, owner_home=profile_a.hermes_home)
+        adapter_b = HermesMcpToolAdapter(ctx=ctx_b, owner_home=profile_b.hermes_home)
 
         ok_resp = adapter_a.call_readonly(
             "github",
@@ -522,7 +526,7 @@ def test_02_mcp_allowlist_default_deny_and_multiprofile_isolation(
         assert denied_resp["error"]["code"] == "POLICY_DENIED"
         assert len(observed_calls) == 1
     finally:
-        manager.unload(None)
+        manager_a.unload(None)
 
     evidence_recorder.record(
         "test_02_mcp_allowlist_multiprofile",

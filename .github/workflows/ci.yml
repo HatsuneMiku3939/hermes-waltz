@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       hermes_tag:
-        description: "Upstream NousResearch/hermes-agent release tag to test against"
+        description: "Optional upstream NousResearch/hermes-agent release tag to test instead of the default matrix"
         required: false
-        default: "v1.0.8"
+        default: ""
         type: string
 
 concurrency:
@@ -180,11 +180,15 @@ jobs:
           echo "desktop/plugin.js ESM syntax, drift check, unit tests, and theme compliance OK."
 
   compat-e2e:
-    name: Hermes Compat & Fake-LLM E2E (${{ inputs.hermes_tag || 'v1.0.8' }})
+    name: Hermes Compat & Fake-LLM E2E (${{ matrix.hermes_tag }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        hermes_tag: ${{ fromJSON(inputs.hermes_tag && format('["{0}"]', inputs.hermes_tag) || '["v1.0.8", "v1.1.0"]') }}
     env:
-      HERMES_COMPAT_TAG: ${{ inputs.hermes_tag || 'v1.0.8' }}
+      HERMES_COMPAT_TAG: ${{ matrix.hermes_tag }}
     steps:
       - uses: actions/checkout@v4
 
