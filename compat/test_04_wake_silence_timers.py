@@ -408,3 +408,98 @@ async def test_04_synthetic_inbox_seed_wake_silence_and_timer_reopen(
             runner._clear_plugin_message_injector()
             runner._running = False
         manager.unload(None)
+
+
+def test_04_scheduler_tick_honors_hermes_pause_estop(
+    compat_config: CompatConfig,
+    tmp_path: Path,
+    evidence_recorder: EvidenceRecorder,
+) -> None:
+    """Scheduler tick holds new work while Hermes ESTOP is engaged (v1.1.0+) and gracefully falls back on v1.0.8."""
+    profile = create_isolated_profile(
+        tmp_path / "estop-pause",
+        config=compat_config,
+        install_plugin=True,
+        enable_plugin=True,
+        connectors_enabled=False,
+    )
+    reset_hermes_inprocess_state(profile.hermes_home, profile.home_dir)
+
+    import hermes_cli.plugins as plugins_mod
+
+    plugins_mod._plugin_manager = plugins_mod.PluginManager(scope_key=str(profile.hermes_home))
+    plugins_mod.discover_plugins(force=True)
+    manager = plugins_mod.get_plugin_manager()
+    manifest = manager._plugins["hermes-waltz"].manifest
+    manager.unload("hermes-waltz")
+
+    try:
+        from agent.estop import check_paused as _check_paused  # noqa: F401
+
+        has_estop = True
+    except ImportError:
+        has_estop = False
+
+    poll_count = 0
+
+    class _CountingSource:
+        name = "estop_src"
+
+        def poll(self) -> tuple[list[InboxItem], str | None]:
+            nonlocal poll_count
+            poll_count += 1
+            return [], None
+
+    registry = SourceRegistry()
+    registry.register("estop_src", lambda _cfg, _conn, _clk: _CountingSource())
+    clock = _FakeClock(datetime(2026, 12, 26, 9, 0, tzinfo=UTC))
+    ctx = plugins_mod.PluginContext(manifest, manager)
+    runtime = WaltzPluginRuntime(
+        ctx,
+        clock=clock,
+        registry=registry,
+    )
+    estop_path = profile.hermes_home / "ESTOP"
+    try:
+        runtime.handle_bind(
+            {
+                "route_id": "personal",
+                "session_key": "discord:dm:estop",
+                "sources": ["estop_src"],
+                "poll_interval_sec": 60,
+                "seed": True,
+            }
+        )
+        poll_count = 0
+        runtime.store.request_manual_wake("personal")
+
+        estop_path.write_text('{"reason": "compat-test"}\n', encoding="utf-8")
+        paused_results = runtime.run_scheduler_tick_sync()
+
+        if has_estop:
+            assert paused_results == []
+            assert poll_count == 0
+            # Queued manual wake must stay preserved while paused, then execute after resume.
+            estop_path.unlink()
+            resumed_results = runtime.run_scheduler_tick_sync()
+            assert len(resumed_results) == 1
+            assert resumed_results[0].trigger == "manual"
+            assert poll_count == 1
+        else:
+            # Hermes < 1.1.0 has no agent.estop: tick runs normally without ImportError.
+            assert len(paused_results) == 1
+            assert paused_results[0].trigger == "manual"
+            assert poll_count == 1
+
+        evidence_recorder.record(
+            "test_04_scheduler_estop_pause",
+            {
+                "hermes_tag": compat_config.hermes_tag,
+                "has_estop": has_estop,
+                "poll_count": poll_count,
+            },
+        )
+    finally:
+        estop_path.unlink(missing_ok=True)
+        runtime.close()
+        manager.unload(None)
