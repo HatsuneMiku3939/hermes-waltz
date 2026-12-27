@@ -179,6 +179,13 @@ jobs:
           node --test desktop/tests/*.test.mjs
           echo "desktop/plugin.js ESM syntax, drift check, unit tests, and theme compliance OK."
 
+      - name: Check site/ static showcase build
+        run: |
+          node --check site/build.mjs
+          node --check site/assets/demo.js
+          node site/build.mjs
+          echo "site/ static showcase build OK."
+
   compat-e2e:
     name: Hermes Compat & Fake-LLM E2E (${{ matrix.hermes_tag }})
     runs-on: ubuntu-latest

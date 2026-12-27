@@ -12,7 +12,7 @@ Hermes Waltz polls your connected Inbox sources (Gmail, Google Calendar, Google 
 
 Hermes provides the reasoning, tools, connectors, and approval policy. Your workspace provides memory and skills. Waltz provides the deterministic polling loop and SQLite state.
 
-[Quick Start](#installation-and-quick-start) · [Supported Connectors](#supported-inbox-connectors) · [Developer Guide (`DEVELOPMENT.md`)](DEVELOPMENT.md) · [Discussions](https://github.com/HatsuneMiku3939/hermes-waltz/discussions)
+[Showcase & Use Cases](https://hatsunemiku3939.github.io/hermes-waltz/) · [Quick Start](#installation-and-quick-start) · [Supported Connectors](#supported-inbox-connectors) · [Developer Guide (`DEVELOPMENT.md`)](DEVELOPMENT.md) · [Discussions](https://github.com/HatsuneMiku3939/hermes-waltz/discussions)
 
 ---
 
