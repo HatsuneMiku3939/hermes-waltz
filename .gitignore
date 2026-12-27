@@ -16,3 +16,6 @@ venv/
 # OS / editor
 .DS_Store
 .env
+
+# Static showcase build output
+site/dist/
