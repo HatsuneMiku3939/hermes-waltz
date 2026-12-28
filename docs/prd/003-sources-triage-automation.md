@@ -118,3 +118,26 @@ To keep bound channels clean and responsive across Discord, Webapp, and mobile a
    - `waltz_get_wake_payload` requires a non-empty calling session key resolved via `get_session_env("HERMES_SESSION_KEY", "")` (which Hermes inherits into `delegate_task` children via `contextvars.copy_context()`) matching the target outbox row's `route.session_key`. Calls from unbound contexts (Classic CLI, Full Triage subprocesses, cron jobs) or mismatched sessions are rejected fail-closed (`session_mismatch` / `session_key_required`).
    - Expired (`status == "expired"`) or missing/pruned `outbox_id` values are rejected.
    - On each valid read (read-only and idempotent), the kernel re-synthesizes the full wake payload from stored `payload_data` against the **current** `RouteConfig.settings`, preserving the invariant that disabled or revoked Auto-Actions are never executed even if revoked between injection and tool fetch.
+
+---
+
+## 6. [TRG-004] Triage Sandbox & Historical Replay
+
+Operators editing `triage_instructions`, `triage_rules`, or `auto_actions` need to verify two things before saving changes via `waltz_configure`: whether a new rule matches the intended event without waiting for a real Inbox poll, and whether the change conflicts with existing rules on recent events.
+
+### Chat-First Sandbox Workflow
+
+Authoring synthetic test items, editing all three rule layers together, and inspecting Before/After diffs fits natural-language chat better than a dense settings form. Waltz exposes two chat tools for this loop (see [Design 011](../design/011-triage-sandbox.md)):
+
+1. **`waltz_list_inbox` (Read-Only Lookup)**: Lists recent stored `inbox_events` (optionally filtered by `source`) and optional recent `runs` summaries for a route so the operator or agent can select concrete `item_id` or `run_id` targets for replay.
+2. **`waltz_triage_sandbox` (Dry-Run Evaluator)**: Evaluates up to `10` test items per call against the route's saved settings and optional unsaved `draft_settings` (`triage_instructions`, `triage_rules`, `auto_actions`, and optional triage mode/model/provider overrides).
+   - **Supported Inputs**: Synthetic items constructed in chat (`synthetic_items`), stored items from SQLite `inbox_events` (`item_ids`), or the `changed_events` captured in a prior run (`run_id`).
+   - **Validation Parity**: `draft_settings` passes the same route-settings validation pipeline as `waltz_configure` on an in-memory copy of `RouteConfig`, so a draft that passes the sandbox is valid to save.
+   - **Per-Item Evaluation & Before/After Comparison**: Runs per item by default (`per_item: true`) so one urgent item does not mask rule conflicts on unrelated noise items, with an optional batch mode (`per_item: false`) to replay a multi-item wake together. When `draft_settings` is supplied, the sandbox runs both the saved route settings (`before`) and the draft (`after`) by default (`compare: true`) and reports structured decision diffs.
+   - **Observable Outputs**: Each evaluation returns the structured decision (`should_notify`, `urgency`, `reason`, `selected_item_ids`, `remind_before`, `planned_housekeeping`), the matched `triage_rules` and `auto_actions`, and the exact synthesized **Wake Payload Preview** produced by the kernel when `should_notify` is `true` so the chat session can inspect or walk through downstream Auto-Action behavior without executing tools.
+
+### Sandbox Safety & Isolation Boundaries
+
+- **Zero Waltz State Mutation**: Sandbox runs never write to `inbox_events`, `outbox`, `triage_results`, `runs`, `timers`, or `routes`, and never call `ctx.inject_message`.
+- **Recursion Guard**: Calling `waltz_triage_sandbox` from inside a `full` triage or sandbox subprocess fails closed to prevent recursive subprocess spawning.
+- **Mode Behavior & Known `full`-Mode Caveat**: `light` mode executes via zero-tool `ctx.llm.complete_structured`. `full` mode invokes `hermes chat --oneshot -Q` in the route workspace with a dry-run prompt that forbids `waltz_record_triage` and external housekeeping tools and asks the model to report any intended housekeeping in `planned_housekeeping`. CLI-level hard tool restriction for `full` triage is tracked separately as part of `full` triage isolation hardening, not in this sandbox milestone.
