@@ -83,7 +83,7 @@ Lists or searches recent stored `inbox_events` and optional recent `runs` summar
 }
 ```
 
-- External text fields returned for inspection (`snippet`) remain bounded to `MAX_SNIPPET_LENGTH` (`200` chars) and wrapped/escaped to preserve `[SEC-001]`.
+- External text fields returned for inspection (`snippet`) are returned as stored at ingestion (subject to the source adapter's `MAX_SNIPPET_LENGTH` cap) and wrapped/escaped to preserve `[SEC-001]`.
 - Zero DB writes.
 
 ### 2.2 `waltz_preview_triage` (Deterministic Context & Wake Payload Preview)
