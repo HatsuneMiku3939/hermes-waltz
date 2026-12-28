@@ -45,9 +45,9 @@ Spawning `ctx.llm` or `hermes chat --oneshot -Q` inside a sandbox tool would dup
 
 Both tools register in `waltz/hermes_adapter/tools.py` with static JSON schemas in `waltz/hermes_adapter/tool_schemas.py` and execute inside the owning profile's `bind_profile_scope`.
 
-### 2.1 `waltz_list_inbox` (Read-Only Lookup)
+### 2.1 `waltz_list_inbox` (Read-Only Lookup & Search)
 
-Lists recent stored `inbox_events` and optional recent `runs` summaries for a route.
+Lists or searches recent stored `inbox_events` and optional recent `runs` summaries for a route.
 
 #### Input Schema
 
@@ -55,6 +55,7 @@ Lists recent stored `inbox_events` and optional recent `runs` summaries for a ro
 | --- | --- | --- | --- |
 | `route_id` | `string` | `""` | Optional. Resolves to the route bound to the calling session when omitted; fails closed if ambiguous or unknown. |
 | `source` | `string` | `""` | Optional source filter (e.g., `"gmail"`, `"googlecalendar"`). Case-insensitive strip. |
+| `query` | `string` | `""` | Optional case-insensitive substring search (max `200` chars) matching `item_id` or stored item metadata (`title`, `snippet`, sender/participants, `status`). Wildcards (`%`, `_`) are escaped as literals. |
 | `limit` | `integer` | `20` | Validated to `1..50`. |
 | `include_runs` | `boolean` | `false` | When `true`, also returns up to `10` recent `runs` summaries (`run_id`, `started_at`, `decision`, `changed_count`). |
 
@@ -188,11 +189,13 @@ def list_recent_inbox_events(
     route_id: str,
     *,
     source: str | None = None,
+    query: str | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
 ```
 
-- Queries `inbox_events` ordered by `last_seen_at DESC, source ASC, item_id ASC` with `LIMIT ?`.
+- Queries `inbox_events` ordered by `last_seen_at DESC, source ASC, item_id ASC`.
+- When `query` is non-empty, decodes `metadata_json` in Python and performs case-insensitive (`casefold()`) substring matching against `item_id` and decoded metadata text values (`title`, `snippet`, sender/participants, `status`, etc.) until `limit` matches are collected (bounded scan), ensuring non-ASCII queries (such as Korean or Japanese text stored as ASCII-escaped JSON in `metadata_json`) match reliably without FTS5 or schema migrations.
 - Performs zero writes and returns parsed metadata alongside `source`, `item_id`, `kind`, `last_seen_at`, and `in_latest_poll`.
 
 ### 3.3 Pure Preview Orchestrator (`waltz/kernel/sandbox.py`)
