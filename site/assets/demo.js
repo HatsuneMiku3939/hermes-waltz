@@ -91,6 +91,41 @@ document.addEventListener("DOMContentLoaded", () => {
     renderScenario("fyi");
   }
 
+  // 3b. Home Visual Showcase Tabs (In your chat / Webapp trace)
+  const showcase = document.getElementById("visual-showcase");
+  if (showcase) {
+    const meta = {
+      chat: {
+        badge: "Sample Discord thread",
+        caption: "Synthetic example based on daily Discord use: calendar reminders cross-checked with mail, security alerts, automatic task creation, and one-line follow-up cleanup.",
+      },
+      trace: {
+        badge: "Webapp sidebar",
+        caption: "Run Trace Inspector in the Hermes Webapp sidebar showing a promotional email moved to Trash with zero notifications.",
+      },
+    };
+    const badgeEl = document.getElementById("shot-badge");
+    const captionEl = document.getElementById("shot-caption");
+    const selectShot = (key) => {
+      showcase.querySelectorAll("[data-shot-tab]").forEach((btn) => {
+        btn.setAttribute("aria-selected", btn.getAttribute("data-shot-tab") === key ? "true" : "false");
+      });
+      showcase.querySelectorAll("[data-shot-panel]").forEach((panel) => {
+        panel.hidden = panel.getAttribute("data-shot-panel") !== key;
+      });
+      showcase.querySelectorAll("[data-shot-copy]").forEach((copy) => {
+        copy.hidden = copy.getAttribute("data-shot-copy") !== key;
+      });
+      if (meta[key]) {
+        if (badgeEl) badgeEl.textContent = meta[key].badge;
+        if (captionEl) captionEl.textContent = meta[key].caption;
+      }
+    };
+    showcase.querySelectorAll("[data-shot-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => selectShot(btn.getAttribute("data-shot-tab")));
+    });
+  }
+
   // 4. Use Cases Filter
   const filterBtns = document.querySelectorAll("[data-filter]");
   if (filterBtns.length) {

@@ -5,7 +5,7 @@ badge: Example recipe
 title: Investigate new GitHub issues and create a Linear ticket
 input_summary: New bug or feature issue notifications polled via GitHub MCP
 result_summary: Summarizes relevant workspace context and creates a Linear Backlog issue (or asks for approval) without duplicates
-inbox_source: GitHub MCP (list_notifications)
+inbox_source: GitHub MCP
 action_tools: Workspace read + Linear (search, create issue)
 triage_mode: full
 read_permissions: GitHub MCP read (mcp_allowlist: ["github"]), local workspace read, Linear read

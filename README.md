@@ -111,6 +111,7 @@ Live settings available in both chat and the Webapp sidebar:
 - **Triage & Auto-Actions:** `light` vs `full` mode, source-scoped `triage_rules`, and pre-authorized `auto_actions`.
 - **Inbox Sources:** Built-in connectors plus custom read-only connectors, MCP tools, and plugin tools.
 - **Run Trace Inspector:** Per-run view of fetched items, triage decisions (`SILENT`, `TRIAGED_SILENT`, `DELIVERED`, `TRIAGE_ERROR`), timers, and source errors.
+- **Triage Sandbox (Chat):** Preview draft `triage_instructions`, `triage_rules`, and `auto_actions` against past inbox events, past runs, or synthetic items with zero database writes or external tool calls.
 
 ---
 
@@ -149,6 +150,8 @@ Waltz validates read-only tool names at save time and before every poll. Externa
 | `waltz_status` | Read active timers, recent runs, tracked events, and source errors from SQLite |
 | `waltz_followup` | Schedule a durable one-shot follow-up timer (`"48h"`, `"1h30m"`, or ISO-8601 UTC) |
 | `waltz_wake_now` | Trigger an immediate poll or forced daily brief (`force_brief: true`) |
+| `waltz_list_inbox` | List or search recent inbox events and recent runs for a bound route (read-only) |
+| `waltz_preview_triage` | Preview triage context, wake payload, and rule diff for past or synthetic items without DB writes or external side effects |
 | `waltz_record_triage` | Internal tool called by `full` triage runs to persist structured decisions to SQLite |
 | `waltz_get_wake_payload` | Internal tool called by the bound session to read full wake payloads from a compact outbox pointer |
 | `waltz_list_inbox` | Read-only lookup and search over recent stored inbox events and run summaries for a bound route |
