@@ -1027,6 +1027,127 @@ class TestKernelTriage(KernelTestCase):
             self.assertIsNone(def_detail["trace"]["triage"]["model"])
             self.assertIsNone(def_detail["trace"]["triage"]["provider"])
 
+    def test_triage_stage_four_way_outcomes_characterization(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC))
+        cal_src = FakeSource("googlecalendar", [])
+        flt = FakeFilter(TriageDecision(should_notify=True, urgency="normal", reason="init"))
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store,
+                sources_by_route={"personal": [cal_src]},
+                filter_port=flt,
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("googlecalendar",),
+                    daily_brief_time="08:00",
+                    timezone="UTC",
+                ),
+                seed=True,
+            )
+
+            # 1. Bypassed (daily_brief / followup): filter not called, skipped_reason="bypass_trigger"
+            res_brief = kernel.wake_route("personal", trigger="daily_brief", force_brief=True)
+            self.assertEqual(res_brief.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 0)
+            brief_run = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert brief_run is not None
+            self.assertFalse(brief_run["trace"]["triage"]["ran"])
+            self.assertEqual(brief_run["trace"]["triage"]["skipped_reason"], "bypass_trigger")
+
+            kernel.add_followup("personal", "Check contract", "2026-12-16T09:05:00+00:00")
+            clock.advance(minutes=10)
+            res_fu = kernel.wake_route("personal", trigger="followup")
+            self.assertEqual(res_fu.decision, "DELIVERED")
+            self.assertEqual(len(flt.calls), 0)
+            fu_run = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert fu_run is not None
+            self.assertEqual(fu_run["trace"]["triage"]["skipped_reason"], "bypass_trigger")
+
+            # 2. Notify with remind_before persistence and trace["triage"] fields
+            ev_notify = InboxItem(
+                source="googlecalendar",
+                item_id="ev-notify",
+                kind="calendar_event",
+                snapshot_hash=compute_snapshot_hash({"id": "ev-notify", "v": 1}),
+                metadata={"summary": "Board Call", "start": "2026-12-16T14:00:00+00:00"},
+            )
+            cal_src.items = [ev_notify]
+            flt.decision = TriageDecision(
+                should_notify=True,
+                urgency="high",
+                reason="important call",
+                selected_item_ids=("ev-notify",),
+                remind_before={"ev-notify": [30]},
+            )
+            res_notify = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_notify.decision, "DELIVERED")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "ev-notify"),
+                ([30], []),
+            )
+            notify_run = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert notify_run is not None
+            self.assertTrue(notify_run["trace"]["triage"]["ran"])
+            self.assertTrue(notify_run["trace"]["triage"]["notify"])
+            self.assertEqual(notify_run["trace"]["triage"]["urgency"], "high")
+            self.assertEqual(notify_run["trace"]["triage"]["remind_before"], {"ev-notify": ["30m"]})
+
+            # 3. Silent commits triaged_silent while still persisting remind_before
+            ev_silent = InboxItem(
+                source="googlecalendar",
+                item_id="ev-silent",
+                kind="calendar_event",
+                snapshot_hash=compute_snapshot_hash({"id": "ev-silent", "v": 1}),
+                metadata={"summary": "Dentist", "start": "2026-12-16T16:00:00+00:00"},
+            )
+            cal_src.items = [ev_notify, ev_silent]
+            flt.decision = TriageDecision(
+                should_notify=False,
+                urgency="low",
+                reason="remind later",
+                remind_before={"ev-silent": [60]},
+            )
+            res_silent = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_silent.decision, "TRIAGED_SILENT")
+            self.assertEqual(
+                store.get_item_reminder_state("personal", "googlecalendar", "ev-silent"),
+                ([60], []),
+            )
+            # Re-polling unchanged silent item stays SILENT (triaged_silent was committed).
+            self.assertEqual(kernel.wake_route("personal", trigger="poll").decision, "SILENT")
+
+            # 4. Error records TRIAGE_ERROR without committing items
+            ev_err = InboxItem(
+                source="googlecalendar",
+                item_id="ev-err",
+                kind="calendar_event",
+                snapshot_hash=compute_snapshot_hash({"id": "ev-err", "v": 1}),
+                metadata={"summary": "Flight", "start": "2026-12-16T18:00:00+00:00"},
+            )
+            cal_src.items = [ev_notify, ev_silent, ev_err]
+            flt.exc = RuntimeError("backend down")
+            res_err = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_err.decision, "TRIAGE_ERROR")
+            # Next poll after recovery still sees ev-err as uncommitted changed item.
+            flt.exc = None
+            flt.decision = TriageDecision(should_notify=True, urgency="high", reason="recovered")
+            res_rec = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_rec.decision, "DELIVERED")
+            self.assertEqual(res_rec.changed_events, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

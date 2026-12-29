@@ -1201,6 +1201,43 @@ class TestWaltzKernel(KernelTestCase):
             assert meta is not None
             self.assertEqual(meta["last_daily_brief_date"], "2026-12-17")
 
+    def test_register_sources_after_init_is_observed_by_next_wake(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+        initial_src = FakeSource("gmail", [])
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store=store,
+                sources_by_route={"personal": [initial_src]},
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="discord:1",
+                    sources=("gmail", "googlecalendar"),
+                ),
+                seed=True,
+            )
+
+            # Register a new source adapter dynamically after __init__.
+            added_src = FakeSource(
+                "googlecalendar",
+                [_make_item("googlecalendar", "ev-dyn-1", "v1", "Dynamic Meeting")],
+            )
+            kernel.register_sources("personal", [initial_src, added_src])
+
+            clock.advance(minutes=5)
+            res = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res.decision, "DELIVERED")
+            self.assertEqual(res.changed_events, 1)
+            payload = self._assert_compact_trigger_and_render_payload(
+                kernel, dlv.deliveries[0], expected_retry=False
+            )
+            self.assertIn("Dynamic Meeting", payload)
+
 
 if __name__ == "__main__":
     unittest.main()
