@@ -260,7 +260,7 @@ function layout({ title, description, activeNav, rootPrefix, darkHeader = false,
   <link rel="icon" href="${FAVICON_DATA_URI}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="${rootPrefix}assets/style.css?v=${STYLE_VER}" />
 </head>
 <body>
@@ -357,7 +357,7 @@ function buildHome(useCases) {
               <div class="wb-subject" id="demo-mail-subject"></div>
               <p class="wb-body" id="demo-mail-body"></p>
             </div>
-            <div class="wb-col wb-col--dark">
+            <div class="wb-col wb-col--trace">
               <h3 class="wb-head inline-label">${ICONS.traceSm}<span>Triage trace</span></h3>
               <div class="trace-list">
                 <div class="trace-row"><span class="trace-k">mode</span><span class="trace-v" id="demo-trace-mode"></span></div>
@@ -367,7 +367,7 @@ function buildHome(useCases) {
               </div>
               <p class="trace-note" id="demo-trace-reason"></p>
             </div>
-            <div class="wb-col">
+            <div class="wb-col wb-col--outcome">
               <h3 class="wb-head inline-label">${ICONS.checkSm}<span>Outcome</span></h3>
               <div class="outcome-status" id="demo-outcome-status"></div>
               <div id="demo-outcome-detail"></div>
@@ -377,53 +377,203 @@ function buildHome(useCases) {
       </div>
     </section>
 
-    <section class="band band--warm">
+    <section class="band band--warm" id="visual-showcase">
       <div class="container">
         <div class="split-grid">
           <div class="split-copy">
-            <h2>Four paths per item, full trace on every poll</h2>
-            <p>When nothing changes, Waltz runs zero LLM calls and sends zero messages. When something arrives, every decision stays inspectable in the Webapp sidebar.</p>
-            <div class="path-list">
-              <div class="path-item">
-                ${ICONS.bellOff}
-                <div>
-                  <h3>Stay silent</h3>
-                  <p>Skip routine noise with <code>SILENT</code> and keep your chat stream calm.</p>
+            <div class="shot-copy" data-shot-copy="chat">
+              <h2>Quiet by default, helpful when it wakes you</h2>
+              <p>When nothing needs you, Waltz stays silent. When something does, it brings context from your mail, calendar, and tasks into one thread.</p>
+              <div class="path-list">
+                <div class="path-item">
+                  ${ICONS.clock}
+                  <div>
+                    <h3>Cross-check your context</h3>
+                    <p>Combine calendar events, confirmation emails, and recent notes before reminding you.</p>
+                  </div>
+                </div>
+                <div class="path-item">
+                  ${ICONS.shieldSm}
+                  <div>
+                    <h3>Flag security alerts safely</h3>
+                    <p>Surface unusual logins without clicking links or modifying the original email.</p>
+                  </div>
+                </div>
+                <div class="path-item">
+                  ${ICONS.checkCircle}
+                  <div>
+                    <h3>Log follow-ups automatically</h3>
+                    <p>Turn delivery dates and clear deadlines into tasks without extra noise.</p>
+                  </div>
+                </div>
+                <div class="path-item">
+                  ${ICONS.message}
+                  <div>
+                    <h3>Finish with one reply</h3>
+                    <p>Tell Hermes what to archive or keep right inside the same chat thread.</p>
+                  </div>
                 </div>
               </div>
-              <div class="path-item">
-                ${ICONS.checkCircle}
-                <div>
-                  <h3>Run an auto-action</h3>
-                  <p>Trash FYI mail or log confirmed bookings inside your Hermes approval policy.</p>
+            </div>
+            <div class="shot-copy" data-shot-copy="trace" hidden>
+              <h2>Four paths per item, full trace on every poll</h2>
+              <p>When nothing changes, Waltz runs zero LLM calls and sends zero messages. When something arrives, every decision stays inspectable in the Webapp sidebar.</p>
+              <div class="path-list">
+                <div class="path-item">
+                  ${ICONS.bellOff}
+                  <div>
+                    <h3>Stay silent</h3>
+                    <p>Skip routine noise and keep your chat stream calm.</p>
+                  </div>
                 </div>
-              </div>
-              <div class="path-item">
-                ${ICONS.clock}
-                <div>
-                  <h3>Defer until due</h3>
-                  <p>Schedule <code>remind_before</code> lead times or durable <code>waltz_followup</code> timers.</p>
+                <div class="path-item">
+                  ${ICONS.checkCircle}
+                  <div>
+                    <h3>Run an auto-action</h3>
+                    <p>Trash FYI mail or log confirmed bookings inside your Hermes approval policy.</p>
+                  </div>
                 </div>
-              </div>
-              <div class="path-item">
-                ${ICONS.message}
-                <div>
-                  <h3>Ask in your chat</h3>
-                  <p>Wake your bound Discord, Telegram, mobile app, or whatever channel you use only when a change needs judgment.</p>
+                <div class="path-item">
+                  ${ICONS.clock}
+                  <div>
+                    <h3>Defer until due</h3>
+                    <p>Schedule lead-time reminders or durable follow-up timers.</p>
+                  </div>
+                </div>
+                <div class="path-item">
+                  ${ICONS.message}
+                  <div>
+                    <h3>Ask in your chat</h3>
+                    <p>Wake your bound Discord, Telegram, mobile app, or whatever channel you use only when a change needs judgment.</p>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
           <figure class="shot-figure">
-            <div class="shot-frame">
-              <img
-                src="assets/webapp-run-trace.jpg"
-                alt="Hermes Waltz Webapp sidebar showing route settings and an expanded TRIAGED_SILENT run trace"
-                loading="lazy"
-              />
+            <div class="shot-bar">
+              <div class="seg-tabs" role="tablist" aria-label="Product views">
+                <button class="seg-tab" type="button" role="tab" data-shot-tab="chat" aria-selected="true">In your chat</button>
+                <button class="seg-tab" type="button" role="tab" data-shot-tab="trace" aria-selected="false">Webapp trace</button>
+              </div>
+              <span class="workbench-note" id="shot-badge">Sample Discord thread</span>
             </div>
-            <figcaption class="shot-caption">
-              Run Trace Inspector in the Hermes Webapp sidebar showing a promotional email moved to Trash with zero notifications.
+            <div class="shot-frame">
+              <div class="shot-panel" data-shot-panel="chat">
+                <div class="dc-mock" aria-label="Sample Discord thread showing Hermes Waltz reminders, security alerts, and follow-up actions">
+                  <div class="dc-header">
+                    <span class="dc-channel"># waltz</span>
+                    <span class="dc-sep">&rsaquo;</span>
+                    <span class="dc-thread">personal</span>
+                  </div>
+                  <div class="dc-feed">
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
+                      <div class="dc-content">
+                        <div class="dc-meta">
+                          <span class="dc-author">Hermes</span>
+                          <span class="dc-bot-tag">APP</span>
+                          <span class="dc-time">Today at 11:02 AM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p><strong>14:00 Bouldering session reminder.</strong> Your calendar blocks until 15:00, but the gym confirmation email notes a 15:15 finish.</p>
+                          <p>You logged a heavy grip session two days ago. How are your fingers and forearms feeling today?</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--user" aria-hidden="true">Y</div>
+                      <div class="dc-content">
+                        <div class="dc-meta">
+                          <span class="dc-author">You</span>
+                          <span class="dc-time">Today at 11:19 AM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p>Feeling good, keeping today light with technique drills only.</p>
+                        </div>
+                        <div class="dc-reactions"><span class="dc-react">&#x2705; 1</span></div>
+                      </div>
+                    </div>
+
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
+                      <div class="dc-content">
+                        <div class="dc-reply">@You Feeling good, keeping today light with technique drills only.</div>
+                        <div class="dc-meta">
+                          <span class="dc-author">Hermes</span>
+                          <span class="dc-bot-tag">APP</span>
+                          <span class="dc-time">Today at 11:20 AM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p>Got it. Skipping the intense warmup plan for today.</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
+                      <div class="dc-content">
+                        <div class="dc-meta">
+                          <span class="dc-author">Hermes</span>
+                          <span class="dc-bot-tag">APP</span>
+                          <span class="dc-time">Today at 12:13 PM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p><strong>Notion security alert:</strong> New Android login detected. If this wasn't you, check your Notion app directly instead of clicking email links.</p>
+                          <ul>
+                            <li><strong>Desk lamp order:</strong> Delivery scheduled for Jan 10-13. Added <em>Check package on arrival</em> to Google Tasks.</li>
+                          </ul>
+                          <p class="dc-subtle">Both emails are still untouched in your inbox.</p>
+                        </div>
+                        <div class="dc-embed">
+                          <div class="dc-embed-title">Google Tasks</div>
+                          <div class="dc-embed-desc">Check package on arrival &middot; Due Jan 13</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--user" aria-hidden="true">Y</div>
+                      <div class="dc-content">
+                        <div class="dc-meta">
+                          <span class="dc-author">You</span>
+                          <span class="dc-time">Today at 12:18 PM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p>Archive the order email and keep the security alert.</p>
+                        </div>
+                        <div class="dc-reactions"><span class="dc-react">&#x2705; 1</span></div>
+                      </div>
+                    </div>
+
+                    <div class="dc-msg">
+                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
+                      <div class="dc-content">
+                        <div class="dc-meta">
+                          <span class="dc-author">Hermes</span>
+                          <span class="dc-bot-tag">APP</span>
+                          <span class="dc-time">Today at 12:18 PM</span>
+                        </div>
+                        <div class="dc-text">
+                          <p>Archived the order confirmation and left the Notion login alert in your inbox.</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="dc-composer">Message #personal</div>
+                </div>
+              </div>
+              <div class="shot-panel" data-shot-panel="trace" hidden>
+                <img
+                  src="assets/webapp-run-trace.jpg"
+                  alt="Hermes Waltz Webapp sidebar showing route settings and an expanded silent run trace"
+                  loading="lazy"
+                />
+              </div>
+            </div>
+            <figcaption class="shot-caption" id="shot-caption">
+              Synthetic example based on daily Discord use: calendar reminders cross-checked with mail, security alerts, automatic task creation, and one-line follow-up cleanup.
             </figcaption>
           </figure>
         </div>
@@ -493,6 +643,18 @@ mode: silent
 trace: Silent
 message: The test email moved to Gmail Trash while your chat stayed silent.`;
 
+  const sandboxPrompt = `Test a draft Gmail rule on my personal route against recent invoice emails without saving it: archive routine SaaS receipts silently, and alert me in chat if a payment fails.
+ack: Previewed the draft rule against 2 recent Gmail items from your "personal" route. No settings were saved and no external tools ran.`;
+
+  const sandboxResult = `channel: #personal, Triage Sandbox preview
+badge: DRY RUN, 0 writes
+tone: live
+mode: message
+message: **Preview diff:** 1 new Gmail rule (routine SaaS receipts), 0 conflicts with existing rules.
+• Stripe receipt (USD 20.00): matches the new archive rule -> would archive silently.
+• Card declined notice: hits the stop condition -> would alert \`#personal\` with the invoice details.
+Reply "save it" if you want me to turn this rule on.`;
+
   const body = `
     <section class="sub-hero">
       <div class="container">
@@ -551,6 +713,11 @@ message: The test email moved to Gmail Trash while your chat stayed silent.`;
           <li><strong>Verify the outcome:</strong> Wait for the next poll (or click <strong>Wake Now</strong> in the Webapp sidebar), then check Gmail Trash and Run Trace Inspector:</li>
         </ol>
         ${renderChatResults(quickstartResult)}
+
+        <h2>4. Test rules before saving (Triage Sandbox)</h2>
+        <p>You do not need to send yourself a test email every time you add or edit a rule. Ask Hermes to preview a draft rule against past emails, a past run, or a sample message you type in chat. You see what would stay silent and what would alert your channel, with nothing saved and no external actions run.</p>
+        ${renderChatPrompt(sandboxPrompt)}
+        ${renderChatResults(sandboxResult)}
         <div class="cta-row" style="margin-top: 28px;">
           <a class="btn btn--accent" href="../use-cases/index.html">Explore use cases</a>
         </div>
