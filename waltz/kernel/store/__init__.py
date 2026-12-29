@@ -14,6 +14,10 @@ from waltz.kernel.store.followup_links import (
 )
 from waltz.kernel.store.inbox import _InboxStoreMixin
 from waltz.kernel.store.outbox import _OutboxStoreMixin
+from waltz.kernel.store.reference_context import (
+    ReferenceContextMixin,
+    ReferenceContextSnapshot,
+)
 from waltz.kernel.store.routes import _RoutesStoreMixin
 from waltz.kernel.store.runs import _RunsStoreMixin
 from waltz.kernel.store.schema import (
@@ -28,6 +32,7 @@ class WaltzStore(
     _SchemaStoreMixin,
     _RoutesStoreMixin,
     _InboxStoreMixin,
+    ReferenceContextMixin,
     _TimersStoreMixin,
     _OutboxStoreMixin,
     _RunsStoreMixin,
@@ -56,6 +61,7 @@ class WaltzStore(
 
 
 __all__ = [
+    "ReferenceContextSnapshot",
     "WaltzStore",
     "bound_followup_metadata",
     "build_followup_inbox_item_snapshot",
