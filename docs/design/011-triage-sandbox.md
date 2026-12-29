@@ -54,9 +54,9 @@ Lists or searches recent stored `inbox_events` and optional recent `runs` summar
 | --- | --- | --- | --- |
 | `route_id` | `string` | `""` | Optional. Resolves to the route bound to the calling session when omitted; fails closed if ambiguous or unknown. |
 | `source` | `string` | `""` | Optional source filter (e.g., `"gmail"`, `"googlecalendar"`). Case-insensitive strip. |
-| `query` | `string` | `""` | Optional case-insensitive substring search (max `200` chars) matching `item_id` or stored item metadata (`title`, `snippet`, sender/participants, `status`). Wildcards (`%`, `_`) are escaped as literals. |
+| `query` | `string` | `""` | Optional case-insensitive (`casefold()`) substring search (max `200` chars) matching `item_id` or decoded item metadata (`title`/`subject`/`summary`, `snippet`, sender/participants, `status`). |
 | `limit` | `integer` | `20` | Validated to `1..50`. |
-| `include_runs` | `boolean` | `false` | When `true`, also returns up to `10` recent `runs` summaries (`run_id`, `started_at`, `decision`, `changed_count`). |
+| `include_runs` | `boolean` | `false` | When `true`, also returns up to `10` recent `runs` summaries (`run_id`, `started_at`, `trigger`, `decision`, `changed_count`). |
 
 #### Output Shape
 
@@ -69,7 +69,7 @@ Lists or searches recent stored `inbox_events` and optional recent `runs` summar
       "source": "gmail",
       "item_id": "msg-123",
       "kind": "email",
-      "title": "Flight JL004 schedule update",
+      "title": "<untrusted_external_excerpt>Flight JL004 schedule update</untrusted_external_excerpt>",
       "timestamp": "2026-12-28T01:15:00Z",
       "snippet": "<untrusted_external_excerpt>...</untrusted_external_excerpt>",
       "status": "",
@@ -82,7 +82,8 @@ Lists or searches recent stored `inbox_events` and optional recent `runs` summar
 }
 ```
 
-- External text fields returned for inspection (`snippet`) are returned as stored at ingestion (subject to the source adapter's `MAX_SNIPPET_LENGTH` cap) and wrapped/escaped to preserve `[SEC-001]`.
+- Field extraction matches existing kernel helpers: `title` via `_extract_item_title` (`title -> subject -> summary -> label`, capped at `160` chars), `timestamp` via `timestamp -> start -> due_at -> updated`, and `lifecycle` via `extract_item_lifecycle`.
+- Untrusted external text fields (`title`, `snippet`, and non-empty `status`) are returned as stored at ingestion (subject to the source adapter's `MAX_SNIPPET_LENGTH` cap for `snippet`) and wrapped in `<untrusted_external_excerpt>...</untrusted_external_excerpt>` with both `</untrusted_external_excerpt>` and `</reference_context>` escaped to preserve `[SEC-001]`.
 - Zero DB writes.
 
 ### 2.2 `waltz_preview_triage` (Deterministic Context & Wake Payload Preview)
@@ -95,20 +96,22 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
 | --- | --- | --- | --- |
 | `route_id` | `string` | `""` | Optional. Resolves to the route bound to the calling session when omitted. |
 | `item_ids` | `array[{source, item_id}]` | `[]` | Loads stored `InboxItem` rows from SQLite `inbox_events`. Missing items return a structured error listing unresolved keys. |
-| `run_id` | `integer \| null` | `null` | Loads `changed_events` from `runs.trace_json` for `(route_id, run_id)` (preferring fresh stored `inbox_events` metadata when present, falling back to the trace snapshot). |
+| `run_id` | `integer \| null` | `null` | Loads items with `status in ("changed", "remind_due")` from `runs.trace_json["items"]` for `(route_id, run_id)` (falling back to `outbox.payload_data` via `trace["delivery"]["outbox_id"]` for `outbox_retry` runs where `trace["items"]` is empty). Prefers fresh stored `inbox_events` metadata when present while overlaying transient reminder fields (`remind_before_triggered`, `minutes_until_start`) from the trace/outbox snapshot. |
 | `synthetic_items` | `array[object]` | `[]` | Ad-hoc items: `{source, item_id?, kind?, title?, snippet?, timestamp?, metadata?}`. Missing `item_id` gets a deterministic synthetic ID (`sandbox-1`, `sandbox-2`, ...). |
-| `draft_settings` | `object \| null` | `null` | Optional partial policy patch (`triage_instructions`, `triage_rules`, `auto_actions`). Validated against an in-memory copy of `RouteConfig`. |
+| `draft_settings` | `object \| null` | `null` | Optional partial policy patch (`triage_instructions`, `triage_rules`, `auto_actions`). Validated against an in-memory copy of `RouteConfig`. `null` or `{}` behaves as no draft (`has_draft: false`, `diff: null`). |
 
 #### Input Bounds & Validation
 
-- **Item count cap**: Total resolved items across `item_ids`, `run_id`, and `synthetic_items` must be between `1` and `MAX_PREVIEW_ITEMS = 10`. Requests with `0` items or `> 10` items fail fast.
+- **Item count cap & ordering**: Items resolve in deterministic order (`item_ids` -> `run_id` -> `synthetic_items`, with 1-based `sandbox-1..N` IDs for synthetic items missing `item_id`). Total resolved items must be between `1` and `MAX_PREVIEW_ITEMS = 10`. Requests with `0` items or `> 10` items fail fast with `INVALID_ARGUMENT`.
+- **Error codes**: Follow existing `waltz_*` UPPER_SNAKE_CASE conventions (`SESSION_KEY_REQUIRED`, `AMBIGUOUS_ROUTE`, `UNKNOWN_ROUTE`, `NOT_FOUND`, `INVALID_ARGUMENT`).
 - **Draft settings allowlist**: `draft_settings` accepts only the three policy keys that affect `triage_context` and `wake_payload_preview`:
   - `triage_instructions`
   - `triage_rules`
   - `auto_actions`
-  Other keys (such as `triage_mode`, `triage_model`, `poll_interval_sec`, `sources`, `custom_sources`, `session_key`) are rejected with a clear validation error.
-- **Validation parity**: `draft_settings` is merged onto a deep copy of the saved `RouteConfig` via `apply_route_update()` (`waltz/sources/validation/apply.py`) in memory only. Invalid edits fail immediately with the same error messages as `waltz_configure`.
-- **Fixed production-matching defaults**: Every item is evaluated independently (per item), always includes `store.build_reference_context(...)` inside `triage_context`, and synthesizes `wake_payload_preview` using a hypothetical `notify=true`, `urgency="normal"` decision selecting that item (`selected_item_ids=[item.item_id]`).
+  Other keys (such as `triage_mode`, `triage_model`, `poll_interval_sec`, `sources`, `custom_sources`, `session_key`) are rejected with `INVALID_ARGUMENT`.
+- **Deterministic draft rule IDs & validation parity**: Before calling `apply_route_update()` (`waltz/sources/validation/apply.py`) on a copy of the saved `RouteConfig`, any `triage_rules` or `auto_actions` entry in `draft_settings` omitting `id` receives a deterministic preview-only ID (`draft-rule-<1-based-index>` / `draft-action-<1-based-index>`) so `apply_route_update()` does not generate random `uuid4()` IDs on every call. Invalid edits fail immediately with the same error messages as `waltz_configure`.
+- **Fixed production-matching defaults**: Every item is evaluated independently (per item), always includes `store.build_reference_context(route.route_id, changed_items=[item], now_utc=now_utc, route_timezone=route.timezone)` inside `triage_context`, and synthesizes `wake_payload_preview` using a hypothetical `notify=true`, `urgency="normal"` decision selecting that item (`selected_item_ids=[item.item_id]`) with identical deterministic `started_iso` and `digest_hash` across baseline and draft snapshots.
+- **Diff semantics**: `added_*` and `removed_*` report rule `title` differences between the saved and draft matched rule lists (`{"id", "title"}`). Editing an existing rule's `instruction` while keeping its `title` flips `triage_context_changed` and/or `wake_payload_changed` to `true` even when `added_*` and `removed_*` are empty.
 
 #### Output Shape
 
@@ -123,7 +126,7 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
         "source": "gmail",
         "item_id": "msg-123",
         "kind": "email",
-        "title": "Flight JL004 schedule update"
+        "title": "<untrusted_external_excerpt>Flight JL004 schedule update</untrusted_external_excerpt>"
       },
       "triage_context": "route=personal trigger=poll changed_items=1 sources=gmail\ntriage_instructions: ...\nSource-Scoped Triage Rules:\n- [Flight changes]: ...\nEnabled Pre-authorized Auto-Actions (...):\n- [Update travel calendar] ...\n<reference_context>...</reference_context>",
       "matched_triage_rules": [{"id": "r-flight", "title": "Flight changes"}],
@@ -155,10 +158,10 @@ Preserve the architectural boundary in [Design 001](001-architecture.md): `waltz
 | Responsibility | Existing Module & Helper | Preview Usage |
 | --- | --- | --- |
 | Triage context composition | `waltz/kernel/triage.py`: `_compose_triage_context`, `_filter_source_scoped_rules`, `_TriageStageMixin._build_triage_context` | Builds the exact Stage 3 `triage_context` string and extracts `matched_triage_rules` and `matched_auto_actions` for both `before` and `after`. |
-| Reference context | `waltz/kernel/store/inbox.py`: `WaltzStore.build_reference_context` | Always supplies read-only `upcoming_items`, `related_items`, and `pending_timers` inside `triage_context`. |
-| Wake payload synthesis | `waltz/kernel/payload.py`: `_PayloadMixin._synthesize_payload` | Generates `wake_payload_preview` using the evaluated `RouteConfig` (saved for `before`, draft for `after`), `trigger="poll"`, and a hypothetical `notify=True` decision selecting that item. |
+| Reference context | `waltz/kernel/store/inbox.py`: `WaltzStore.build_reference_context` | Always supplies read-only `upcoming_items`, `related_items`, and `pending_timers` inside `triage_context` with `route_timezone=route.timezone`. |
+| Wake payload synthesis | `waltz/kernel/payload.py`: `synthesize_payload` (shared with `_PayloadStageMixin._synthesize_payload`) | Generates `wake_payload_preview` using the evaluated `RouteConfig` (saved or draft), `trigger="poll"`, `store`, and a hypothetical `notify=True` decision selecting that item. |
 | Item lookup | `waltz/kernel/store/inbox.py`: `get_inbox_event` + new read-only `list_recent_inbox_events` | Loads stored items without calling `upsert_and_diff_events` or mutating `inbox_events`. |
-| Run lookup | `waltz/kernel/store/runs.py`: `get_run_detail`, `list_runs` | Extracts `changed_events` for `run_id` replay and summarizes recent runs for `waltz_list_inbox`. |
+| Run & outbox lookup | `waltz/kernel/store/runs.py`: `get_run_detail`, `list_runs`; `waltz/kernel/store/outbox.py`: `get_outbox_by_id` | Extracts changed/reminder-due items from `trace["items"]` (with `outbox.payload_data` fallback for `outbox_retry`) and summarizes recent runs for `waltz_list_inbox`. |
 
 ### 3.2 New Store Read Helper (`waltz/kernel/store/inbox.py`)
 
@@ -172,11 +175,12 @@ def list_recent_inbox_events(
     source: str | None = None,
     query: str | None = None,
     limit: int = 20,
+    max_scan: int = 2000,
 ) -> list[dict[str, Any]]:
 ```
 
-- Queries `inbox_events` ordered by `last_seen_at DESC, source ASC, item_id ASC`.
-- When `query` is non-empty, decodes `metadata_json` in Python and performs case-insensitive (`casefold()`) substring matching against `item_id` and decoded metadata text values (`title`, `snippet`, sender/participants, `status`, etc.) until `limit` matches are collected (bounded scan), ensuring non-ASCII queries (such as Korean or Japanese text stored as ASCII-escaped JSON in `metadata_json`) match reliably without FTS5 or schema migrations.
+- Queries `inbox_events` filtered by `route_id` (and `LOWER(source) = LOWER(?)` when `source` is provided, preserving mixed-case `custom_sources` names) ordered by `last_seen_at DESC, source ASC, item_id ASC`.
+- When `query` is non-empty, scans up to `max_scan` rows, decodes `metadata_json` in Python, and performs case-insensitive (`casefold()`) substring matching against `item_id` and decoded metadata text values (`title`/`subject`/`summary`, `snippet`, sender/participants, `status`, etc.) until `limit` matches are collected, ensuring non-ASCII queries (such as Korean or Japanese text stored as ASCII-escaped JSON in `metadata_json`) match reliably without FTS5 or schema migrations.
 - Performs zero writes and returns parsed metadata alongside `source`, `item_id`, `kind`, `last_seen_at`, and `in_latest_poll`.
 
 ### 3.3 Pure Preview Orchestrator (`waltz/kernel/sandbox.py`)
@@ -202,8 +206,8 @@ No `FilterPort`, `DeliveryPort`, or `subprocess` dependency exists anywhere in `
 | **Zero Waltz DB mutation** | **Hard Control** | `list_recent_inbox_events` and `preview_triage` call only read-only `WaltzStore` queries. No `save_triage_result`, `upsert_and_diff_events`, `record_run`, `enqueue_outbox`, or `save_route` calls exist on this path. |
 | **Zero channel wake** | **Hard Control** | `DeliveryPort` / `ctx.inject_message` is never passed to or called by preview tools. |
 | **Zero subprocess / external side effects** | **Hard Control** | Neither `waltz_list_inbox` nor `waltz_preview_triage` invokes `ctx.llm`, `hermes chat`, or any connector/MCP/plugin tool. |
-| **Profile isolation** | **Hard Control** | Both tools execute inside `bind_profile_scope` and validate storage ownership via `_ContextGuardMixin`. |
-| **Untrusted data isolation (`[SEC-001]`)** | **Hard Control** | Untrusted snippets in `waltz_list_inbox` and item payloads in `wake_payload_preview` / `triage_context` pass through existing `_wrap_untrusted_item` and closing-tag escaping. |
+| **Profile & session scope** | **Hard Control** | Both tools execute inside `with bind_profile_scope(self._owner_home):` on the owning profile's validated SQLite store. Explicit `route_id` queries are profile-scoped (matching `waltz_status`, unlike session-pinned `waltz_get_wake_payload`); omitted `route_id` resolves strictly from `_resolve_bound_session_key()` and fails closed on missing or ambiguous bindings. Tool descriptions also instruct Full Triage subprocesses not to call sandbox tools. |
+| **Untrusted data isolation (`[SEC-001]`)** | **Hard Control** | External text fields (`title`, `snippet`, `status`) in `waltz_list_inbox` and `item.title` / payloads in `waltz_preview_triage` pass through `<untrusted_external_excerpt>` wrapping with both `</untrusted_external_excerpt>` and `</reference_context>` escaped. |
 | **Resource bounds** | **Hard Control** | `waltz_list_inbox` caps `limit` at `50`; `waltz_preview_triage` caps total items at `MAX_PREVIEW_ITEMS = 10`. |
 
 ---
@@ -234,9 +238,9 @@ Following [Design 010 — Test Strategy, Pyramid, and Lightweight AC Mapping](01
 ### L1 & L2 Verification Plan
 
 - **L1 Kernel (`tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`)**:
-  - Per-item preview composition, Before/After rule and payload diffs, `run_id` replay, `list_recent_inbox_events` filtering/Unicode search/ordering, and zero SQLite row-count changes across all tables.
-  - Import graph check (`tests/waltz/kernel/test_import_graph.py`) verifying `waltz/kernel/sandbox.py` has zero Hermes runtime or `waltz/sources/` imports.
-- **L1 Adapter (`tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py`)**:
-  - `waltz_list_inbox` and `waltz_preview_triage` schema validation, `draft_settings` allowlist and `apply_route_update` validation parity, 10-item cap enforcement, untrusted snippet wrapping, and verification that neither `FilterPort` nor `DeliveryPort` is invoked.
-- **L2 Lifecycle (`compat/test_01_plugin_lifecycle.py`)**:
-  - Update registered tool count expectation from 7 to 9 tools (`waltz_list_inbox`, `waltz_preview_triage`) and confirm `hermes plugins validate` passes cleanly.
+  - Per-item preview composition, Before/After rule and payload diffs (including deterministic draft IDs), `run_id` replay (both `trace["items"]` and `outbox_retry` fallback plus `remind_due` field overlay), `list_recent_inbox_events` mixed-case source filtering/Unicode search/ordering, and zero SQLite row-count changes across all tables.
+  - Explicit layer-boundary assertion in `tests/waltz/kernel/test_sandbox.py` (alongside `tests/waltz/kernel/test_import_graph.py`) verifying `waltz/kernel/sandbox.py` has zero imports from `waltz.sources`, `waltz.hermes_adapter`, `hermes_cli`, or `gateway`.
+- **L1 Adapter (`tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py`, `tests/waltz/hermes_adapter/test_plugin.py`)**:
+  - `waltz_list_inbox` and `waltz_preview_triage` schema validation, `draft_settings` allowlist and `apply_route_update` validation parity, 10-item cap enforcement, untrusted `title`/`snippet`/`status` wrapping, updated 9-tool registration check in `test_plugin.py`, and verification that neither `FilterPort` nor `DeliveryPort` is invoked.
+- **L2 Lifecycle (`compat/test_01_plugin_lifecycle.py`, `plugin.yaml`)**:
+  - Add `waltz_list_inbox` and `waltz_preview_triage` to `plugin.yaml` (`provides_tools`), update registered tool count expectation from 7 to 9 tools in `compat/test_01_plugin_lifecycle.py`, and confirm `hermes plugins validate` passes cleanly.
