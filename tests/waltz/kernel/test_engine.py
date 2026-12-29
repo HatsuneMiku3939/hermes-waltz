@@ -1238,6 +1238,91 @@ class TestWaltzKernel(KernelTestCase):
             )
             self.assertIn("Dynamic Meeting", payload)
 
+    def test_bind_route_seed_releases_lock_and_blocks_concurrent_wake(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 10, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [_make_item("gmail", "m-lock-1", "v1", "Seed item")])
+        dlv = FakeDelivery(accept=True)
+
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store=store,
+                sources_by_route={"personal": [src]},
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            route = RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",))
+
+            # Holding the route lock causes concurrent wake_route to return SKIPPED_LOCKED.
+            lock = kernel._get_route_lock("personal")
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                skipped = kernel.wake_route("personal", trigger="poll")
+                self.assertEqual(skipped.decision, "SKIPPED_LOCKED")
+            finally:
+                lock.release()
+
+            # bind_route(seed=True) must release the lock before executing the seed wake (no deadlock).
+            seeded = kernel.bind_route(route, seed=True)
+            self.assertEqual(seeded.decision, "SEEDED")
+            # Lock must be released after bind_route returns.
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+
+    def test_delivery_error_formatting_bounds_exception_and_handles_false(self) -> None:
+        clock = FakeClock(datetime(2026, 12, 17, 11, 0, tzinfo=UTC))
+        src = FakeSource("gmail", [])
+
+        class _FlakyErrorDelivery:
+            def __init__(self) -> None:
+                self.mode = "exc"
+
+            def deliver(self, session_key: str, content: str) -> bool:
+                del session_key, content
+                if self.mode == "exc":
+                    raise RuntimeError("  line1\n\t" + ("x" * 350))
+                return False
+
+        dlv = _FlakyErrorDelivery()
+        with WaltzStore(":memory:") as store:
+            kernel = WaltzKernel(
+                store=store,
+                sources_by_route={"personal": [src]},
+                delivery_adapter=dlv,
+                clock=clock,
+            )
+            kernel.bind_route(
+                RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",)),
+                seed=True,
+            )
+
+            # 1. Exception detail collapses whitespace and truncates to 300 chars.
+            src.items = [_make_item("gmail", "m-err-1", "v1", "First")]
+            res_exc = kernel.wake_route("personal", trigger="poll")
+            self.assertEqual(res_exc.decision, "DELIVERY_FAILED")
+            run_exc = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert run_exc is not None
+            err_text = run_exc["trace"]["delivery"]["last_error"]
+            self.assertTrue(err_text.startswith("RuntimeError: line1 "))
+            self.assertNotIn("\n", err_text)
+            self.assertNotIn("\t", err_text)
+            self.assertEqual(len(err_text), len("RuntimeError: ") + 300)
+
+            # 2. deliver() returning False records the exact canonical message.
+            dlv.mode = "false"
+            clock.advance(minutes=2)
+            res_false = kernel.wake_route("personal", trigger="outbox_retry")
+            self.assertEqual(res_false.decision, "DELIVERY_FAILED")
+            run_false = store.get_run_detail(
+                "personal", store.route_status("personal")["recent_runs"][0]["id"]
+            )
+            assert run_false is not None
+            self.assertEqual(
+                run_false["trace"]["delivery"]["last_error"],
+                "Delivery adapter returned False",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
