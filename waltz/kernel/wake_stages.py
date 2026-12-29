@@ -7,11 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from waltz.kernel.formatting import extract_item_title
 from waltz.kernel.ingestion import (
     _REMIND_BEFORE_GRACE_MINUTES,
     SourcePollOutcome,
-    synthesize_deleted_item,
+    apply_refetch_result,
+    build_vanished_refetch_fallback,
     synthesize_vanished_item,
 )
 from waltz.kernel.lifecycle import is_item_inactive
@@ -28,7 +28,7 @@ from waltz.kernel.models import (
     format_duration_minutes,
     normalize_remind_before_map,
 )
-from waltz.kernel.payload import _deserialize_triggered_reminders, summarize_trace_timer
+from waltz.kernel.payload import _deserialize_triggered_reminders
 from waltz.kernel.ports import FilterPort, SourceAdapter
 from waltz.kernel.schedule import (
     extract_item_schedule,
@@ -39,8 +39,7 @@ from waltz.kernel.schedule import (
 from waltz.kernel.scheduler import _parse_hhmm
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.kernel.triage import _call_filter_triage
-
-_MAX_TRACE_ITEMS = 50
+from waltz.kernel.wake_trace import build_initial_wake_trace, build_triage_ran_trace
 
 
 @dataclass
@@ -52,185 +51,6 @@ class _IngestStageResult:
     source_errors: list[SourceError]
     triggered_reminders: list[tuple[str, str, list[int]]]
     trace: dict[str, Any]
-
-
-def _build_vanished_refetch_fallback(
-    source: str,
-    candidates: list[InboxItem],
-    *,
-    cap: int,
-    started_iso: str,
-    err_msg: str,
-) -> tuple[SourceError, list[InboxItem], dict[str, Any]]:
-    """Build unified SourceError, synthesized vanished items, and diagnostic entry on refetch failure."""
-    source_error = SourceError(source=source, error=err_msg)
-    synthesized = [
-        synthesize_vanished_item(stored, started_iso, refetch_error=err_msg)
-        for stored in candidates
-    ]
-    diagnostic: dict[str, Any] = {
-        "candidates": len(candidates),
-        "cap": cap,
-        "vanished_refetch_capped": False,
-        "refetched": 0,
-        "deleted": 0,
-        "vanished": len(candidates),
-        "error": err_msg[:200],
-    }
-    return source_error, synthesized, diagnostic
-
-
-def _build_initial_wake_trace(
-    *,
-    sources_polled: list[str],
-    polled_items: list[InboxItem],
-    due_timers: list[TimerRecord],
-    seed: bool,
-    item_statuses: dict[tuple[str, str], str],
-    remind_due_meta: dict[tuple[str, str], dict[str, Any]],
-    vanished_diagnostics: dict[str, dict[str, Any]],
-    triage_mode: str,
-    workspace_dir: str,
-) -> dict[str, Any]:
-    """Assemble the initial wake run trace dict before triage and delivery stages."""
-    triage_trace: dict[str, Any] = {
-        "ran": False,
-        "mode": triage_mode,
-        "skipped_reason": None,
-        "notify": None,
-        "urgency": None,
-        "reason": None,
-        "selected_item_ids": [],
-    }
-    if workspace_dir:
-        triage_trace["workspace_dir"] = workspace_dir
-
-    trace_items: list[dict[str, Any]] = []
-    for item in polled_items[:_MAX_TRACE_ITEMS]:
-        item_trace: dict[str, Any] = {
-            "source": item.source,
-            "item_id": item.item_id,
-            "kind": item.kind,
-            "title": extract_item_title(item),
-            "status": (
-                "seeded" if seed else item_statuses.get((item.source, item.item_id), "unchanged")
-            ),
-            "snapshot_hash": item.snapshot_hash,
-            "timestamp": str(item.metadata.get("timestamp") or item.metadata.get("start") or ""),
-            "unread": item.metadata.get("unread"),
-        }
-        due_extra = remind_due_meta.get((item.source, item.item_id))
-        if due_extra:
-            item_trace.update(due_extra)
-        trace_items.append(item_trace)
-
-    return {
-        "sources_polled": sources_polled,
-        "fetched_count": len(polled_items),
-        "items": trace_items,
-        "due_timers": [summarize_trace_timer(timer) for timer in due_timers],
-        "triage": triage_trace,
-        **({"vanished_refetch": vanished_diagnostics} if vanished_diagnostics else {}),
-        "delivery": {
-            "attempted": False,
-            "delivered": False,
-            "digest_hash": None,
-            "payload_preview": None,
-            "injected_auto_actions": [],
-        },
-    }
-
-
-def _apply_refetch_result(
-    source: str,
-    candidates: list[InboxItem],
-    refetch_result: RefetchResult,
-    *,
-    cap: int,
-    started_iso: str,
-    polled_items: list[InboxItem],
-    source_errors: list[SourceError],
-) -> dict[str, Any]:
-    candidates_by_id = {stored.item_id: stored for stored in candidates}
-    accounted_ids: set[str] = set()
-    refetched_count = 0
-    for refetched_item in refetch_result.items:
-        polled_items.append(refetched_item)
-        accounted_ids.add(refetched_item.item_id)
-        refetched_count += 1
-
-    deleted_count = 0
-    for del_id in refetch_result.deleted_ids:
-        deleted_item = candidates_by_id.get(del_id)
-        if deleted_item is not None and del_id not in accounted_ids:
-            polled_items.append(synthesize_deleted_item(deleted_item, started_iso))
-            accounted_ids.add(del_id)
-            deleted_count += 1
-
-    missing_ids = [stored.item_id for stored in candidates if stored.item_id not in accounted_ids]
-    vanished_count = 0
-    refetch_err = (refetch_result.error or "").strip() or None
-    for item_id in missing_ids:
-        stored = candidates_by_id[item_id]
-        polled_items.append(
-            synthesize_vanished_item(stored, started_iso, refetch_error=refetch_err)
-        )
-        vanished_count += 1
-
-    if vanished_count > 0:
-        warn_msg = (
-            f"vanished refetch fallback ({vanished_count} item(s)): {refetch_err}"
-            if refetch_err
-            else f"vanished refetch fallback ({vanished_count} item(s))"
-        )
-        source_errors.append(SourceError(source=source, error=warn_msg))
-
-    diag_entry: dict[str, Any] = {
-        "candidates": len(candidates),
-        "cap": cap,
-        "vanished_refetch_capped": False,
-        "refetched": refetched_count,
-        "deleted": deleted_count,
-        "vanished": vanished_count,
-    }
-    if refetch_err:
-        diag_entry["error"] = refetch_err[:200]
-    return diag_entry
-
-
-def _build_triage_ran_trace(
-    *,
-    mode: str,
-    model: str,
-    provider: str,
-    notify: bool | None,
-    urgency: str | None,
-    reason: str,
-    selected_item_ids: list[str],
-    ref_ctx_counts: dict[str, int],
-    workspace_dir: str,
-    remind_before_map: dict[str, list[int]] | None = None,
-) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "ran": True,
-        "mode": mode,
-        "model": model or None,
-        "provider": provider or None,
-        "skipped_reason": None,
-        "notify": notify,
-        "urgency": urgency,
-        "reason": reason,
-        "selected_item_ids": selected_item_ids,
-        "reference_context_counts": ref_ctx_counts,
-    }
-    if remind_before_map:
-        entry["remind_before"] = {
-            item_id: [format_duration_minutes(m) for m in offsets]
-            for item_id, offsets in remind_before_map.items()
-        }
-    if workspace_dir:
-        entry["workspace_dir"] = workspace_dir
-    return entry
 
 
 class _WakeStageMixin:
@@ -379,7 +199,7 @@ class _WakeStageMixin:
             try:
                 refetch_result = refetch_fn([stored.item_id for stored in candidates])
             except Exception as exc:
-                src_err, synth, diag = _build_vanished_refetch_fallback(
+                src_err, synth, diag = build_vanished_refetch_fallback(
                     outcome.source,
                     candidates,
                     cap=outcome.max_refetch_per_poll,
@@ -392,7 +212,7 @@ class _WakeStageMixin:
                 continue
 
             if not isinstance(refetch_result, RefetchResult):
-                src_err, synth, diag = _build_vanished_refetch_fallback(
+                src_err, synth, diag = build_vanished_refetch_fallback(
                     outcome.source,
                     candidates,
                     cap=outcome.max_refetch_per_poll,
@@ -404,7 +224,7 @@ class _WakeStageMixin:
                 vanished_diagnostics[outcome.source] = diag
                 continue
 
-            vanished_diagnostics[outcome.source] = _apply_refetch_result(
+            vanished_diagnostics[outcome.source] = apply_refetch_result(
                 outcome.source,
                 candidates,
                 refetch_result,
@@ -562,7 +382,7 @@ class _WakeStageMixin:
             )
         )
         due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
-        trace = _build_initial_wake_trace(
+        trace = build_initial_wake_trace(
             sources_polled=sources_polled,
             polled_items=polled_items,
             due_timers=due_timers,
@@ -743,7 +563,7 @@ class _WakeStageMixin:
         except Exception as exc:
             exc_detail = " ".join(str(exc).split()).strip()[:300]
             reason = f"{type(exc).__name__}: {exc_detail}" if exc_detail else type(exc).__name__
-            trace["triage"] = _build_triage_ran_trace(
+            trace["triage"] = build_triage_ran_trace(
                 mode=triage_mode,
                 model=triage_model,
                 provider=triage_provider,
@@ -780,7 +600,7 @@ class _WakeStageMixin:
             getattr(triage_decision, "selected_item_ids", None)
             or ([item.item_id for item in changed_items] if triage_decision.should_notify else [])
         )
-        trace["triage"] = _build_triage_ran_trace(
+        trace["triage"] = build_triage_ran_trace(
             mode=triage_mode,
             model=triage_model,
             provider=triage_provider,
