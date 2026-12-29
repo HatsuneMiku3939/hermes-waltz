@@ -214,12 +214,9 @@ def validate_triage_instructions(raw_instructions: Any) -> str:
 
 
 def validate_workspace_dir(raw_workspace_dir: Any) -> str:
-    """Validate optional workspace_dir path string (trimmed, max 1024 chars)."""
-    if raw_workspace_dir is None:
-        return ""
-    if not isinstance(raw_workspace_dir, str):
-        raise ValueError("'workspace_dir' must be a string.")
-    trimmed = raw_workspace_dir.strip()
-    if len(trimmed) > MAX_WORKSPACE_DIR_LEN:
-        raise ValueError(f"'workspace_dir' must be at most {MAX_WORKSPACE_DIR_LEN} characters.")
-    return trimmed
+    """Validate optional workspace_dir path string (trimmed, bounded, CLI-safe)."""
+    return _validate_triage_cli_value(
+        raw_workspace_dir,
+        "workspace_dir",
+        max_len=MAX_WORKSPACE_DIR_LEN,
+    )

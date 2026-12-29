@@ -1055,6 +1055,88 @@ class TestAdapterTools(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_full_triage_marker_blocks_bind_and_configure_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ctx = StubPluginContext(Path(tmpdir))
+            runtime = WaltzPluginRuntime(ctx)
+            runtime.register_tools()
+            try:
+                # Bind normally when marker is absent or explicitly falsy.
+                with mock.patch.dict("os.environ", {"WALTZ_FULL_TRIAGE_ACTIVE": "0"}, clear=False):
+                    bind_ok = json.loads(
+                        ctx.tools["waltz_bind"]["handler"](
+                            {
+                                "route_id": "personal",
+                                "session_key": "discord:dm:20",
+                                "seed": False,
+                            }
+                        )
+                    )
+                self.assertTrue(bind_ok["ok"])
+
+                # When WALTZ_FULL_TRIAGE_ACTIVE is active, both waltz_bind and waltz_configure
+                # fail closed before mutating route state or validating route arguments.
+                for marker_value in ("1", "true", "yes"):
+                    with mock.patch.dict(
+                        "os.environ",
+                        {"WALTZ_FULL_TRIAGE_ACTIVE": marker_value},
+                        clear=False,
+                    ):
+                        bind_blocked = json.loads(
+                            ctx.tools["waltz_bind"]["handler"](
+                                {
+                                    "route_id": "personal",
+                                    "session_key": "discord:dm:hijack",
+                                    "seed": False,
+                                }
+                            )
+                        )
+                        cfg_blocked = json.loads(
+                            ctx.tools["waltz_configure"]["handler"](
+                                {
+                                    "route_id": "personal",
+                                    "poll_interval_sec": 60,
+                                }
+                            )
+                        )
+                    self.assertFalse(bind_blocked["ok"])
+                    self.assertEqual(bind_blocked["error"], "FULL_TRIAGE_FORBIDDEN")
+                    self.assertFalse(cfg_blocked["ok"])
+                    self.assertEqual(cfg_blocked["error"], "FULL_TRIAGE_FORBIDDEN")
+
+                # Verify route state remained untouched.
+                route = runtime.store.get_route("personal")
+                assert route is not None
+                self.assertEqual(route.session_key, "discord:dm:20")
+                self.assertNotEqual(route.poll_interval_sec, 60)
+
+                # Reject CLI-unsafe workspace_dir on both waltz_bind and waltz_configure.
+                for bad_ws in ("--yolo", "/srv/work\n--yolo", "/srv/work\x00"):
+                    bad_bind = json.loads(
+                        ctx.tools["waltz_bind"]["handler"](
+                            {
+                                "route_id": "personal",
+                                "session_key": "discord:dm:20",
+                                "workspace_dir": bad_ws,
+                                "seed": False,
+                            }
+                        )
+                    )
+                    bad_cfg = json.loads(
+                        ctx.tools["waltz_configure"]["handler"](
+                            {
+                                "route_id": "personal",
+                                "workspace_dir": bad_ws,
+                            }
+                        )
+                    )
+                    self.assertFalse(bad_bind["ok"])
+                    self.assertEqual(bad_bind["error"], "INVALID_ARGUMENT")
+                    self.assertFalse(bad_cfg["ok"])
+                    self.assertEqual(bad_cfg["error"], "INVALID_ARGUMENT")
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

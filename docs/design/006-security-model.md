@@ -75,7 +75,7 @@ Each control below falls into one of three categories:
 | ID | Threat | Hard Controls (Code / SQLite) | Soft Controls (Prompt / Model) | Residual Risk / Current Gap |
 | --- | --- | --- | --- | --- |
 | **T1** | Indirect prompt injection via Inbox content | JSON serialization + `<untrusted_external_excerpt>`, `<reference_context>`, `<hermes_memory_context>` wrapping with closing-tag escaping | `_TRIAGE_INSTRUCTIONS`, `_FULL_TRIAGE_PREAMBLE`, and wake headers treat excerpts as data | Delimiters are probabilistic; defense-in-depth relies on read-only polling, narrow `auto_actions`, and Hermes approvals |
-| **T2** | Privilege escalation & policy self-modification (`full` triage & `auto_actions`) | Argv-list `subprocess.run` (no `shell=True`); never passes `--yolo`; `triage_timeout_sec` (10-1800s); `daily_brief` omits `auto_actions`; `_validate_triage_cli_value` blocks control chars and leading `-` on `triage_model`/`triage_provider` | `_FULL_TRIAGE_PREAMBLE` and `waltz_configure`/`waltz_bind` descriptions forbid policy mutation during `full` triage | **Gap**: `handle_configure` does not enforce a code-level block during `full` triage; `validate_workspace_dir` does not reject leading `-` or control chars |
+| **T2** | Privilege escalation & policy self-modification (`full` triage & `auto_actions`) | Argv-list `subprocess.run` (no `shell=True`); never passes `--yolo`; `triage_timeout_sec` (10-1800s); `daily_brief` omits `auto_actions`; `_validate_triage_cli_value` blocks control chars and leading `-` on `triage_model`, `triage_provider`, and `workspace_dir`; `WALTZ_FULL_TRIAGE_ACTIVE=1` in `full` triage subprocess env causes `handle_configure` and `handle_bind` to fail closed with `FULL_TRIAGE_FORBIDDEN` | `_FULL_TRIAGE_PREAMBLE` and `waltz_configure`/`waltz_bind` descriptions also forbid policy mutation during `full` triage | Policy mutation via `waltz_configure`/`waltz_bind` is blocked in code; housekeeping writes during `full` triage remain governed by host Hermes approval policy |
 | **T3** | Unauthorized writes during Inbox polling | Built-in `READONLY_CONNECTOR_ALLOWLIST` (11 tools) and `READONLY_PHONE_TOOLS` (2 tools); `tool_policy.py` blocks `UNSAFE_ACTION_VERBS`, `BLOCKED_CORE_TOOLS`, and reserved prefixes at save and poll time; MCP `truncated: true` fails closed | — | Verb filtering uses name heuristics and assumes upstream tools follow standard verb naming; `mcp_allowlist` is required in Hermes config |
 | **T4** | Cross-route / cross-session data leakage & hijack | `waltz_get_wake_payload` -> `WaltzKernel.render_outbox_payload` enforces fail-closed `get_session_env("HERMES_SESSION_KEY")` ownership matching; `waltz_bind` blocks `ctx.in_delegated_child()`; Dashboard UI forbids manual `session_key` edits | `waltz_bind` description forbids calling from delegated subagents or `full` triage | Management tools (`waltz_status`, `waltz_configure`, `waltz_followup`, `waltz_wake_now`) are profile-scoped without per-route session checks |
 | **T5** | Multi-profile bleed & host runtime boundary | Task/context-local `bind_profile_scope` (no process-wide `HERMES_HOME` mutation); canonical `<owner_home>/plugin-data` symlink-escape checks; allowlisted subprocess env + `-p <profile>` pinning; `allow_gateway_injection: true` opt-in | — | Requires `plugins.isolation: in_process` and private connector dispatch until upstream capability APIs land |
@@ -97,10 +97,12 @@ Each control below falls into one of three categories:
 - **Hard Controls**:
   - `HermesTriageFilter._triage_full` (`waltz/hermes_adapter/filter_port.py`) runs `[hermes_bin, *profile_args, "chat", "--oneshot", "-Q", ...]` via `subprocess.run` with an explicit argument list (never `shell=True`), never passes `--yolo`, and enforces `triage_timeout_sec` (`10`-`1800`s, default `300`s).
   - `daily_brief` wakes omit `auto_actions` deterministically (`waltz/kernel/payload.py`: `_format_instructions_and_auto_actions`).
-  - `_validate_triage_cli_value` (`waltz/sources/validation/route_settings.py`) validates `triage_model` (max 200 chars) and `triage_provider` (max 100 chars), rejecting ASCII control characters (`ord < 32` or `127`), newlines, and leading `-` to block CLI flag injection.
-- **Soft Controls & Current Gaps**:
-  - `_FULL_TRIAGE_PREAMBLE` and the `waltz_configure` / `waltz_bind` tool descriptions forbid mutating route policy during `full` triage. **`handle_configure` (`waltz/hermes_adapter/tools.py`) does not enforce this block in code yet.**
-  - `validate_workspace_dir` (`waltz/sources/validation/route_settings.py`) checks type and length (`MAX_WORKSPACE_DIR_LEN = 1024`), but does **not** reject leading `-` or control characters before passing `--in <workspace_dir>` to `hermes chat`.
+  - `_validate_triage_cli_value` (`waltz/sources/validation/route_settings.py`) validates `triage_model` (max 200 chars), `triage_provider` (max 100 chars), and `workspace_dir` (max 1024 chars), rejecting ASCII control characters (`ord < 32` or `127`), newlines, and leading `-` to block CLI flag injection into `hermes chat` (`--model`, `--provider`, `--in`).
+  - `HermesTriageFilter._triage_full` injects `WALTZ_FULL_TRIAGE_ACTIVE=1` into the `hermes chat` subprocess environment, and `handle_configure` and `handle_bind` (`waltz/hermes_adapter/tools.py`) check this marker on entry and fail closed with `FULL_TRIAGE_FORBIDDEN`.
+- **Soft Controls**:
+  - `_FULL_TRIAGE_PREAMBLE` and the `waltz_configure` / `waltz_bind` tool descriptions also instruct the model not to mutate route policy during `full` triage.
+- **Residual Risk**:
+  - Non-policy background housekeeping actions in `full` mode remain governed by `triage_instructions` and the host Hermes approval policy.
 
 ### T3. Unauthorized Writes During Inbox Polling
 
@@ -169,6 +171,7 @@ See [003 — Multi-Profile Isolation](003-multi-profile-isolation.md) for the fu
 | Boundary / Operation | Semantics | Behavior on Failure |
 | --- | --- | --- |
 | `waltz_get_wake_payload` ownership & expiry (`render_outbox_payload`) | **Fail-Closed** | Rejects missing `HERMES_SESSION_KEY`, mismatched `session_key`/`route_id`, or `expired` rows; never returns payload content on ambiguity. |
+| `waltz_bind` & `waltz_configure` full-triage guard (`_is_full_triage_active`) | **Fail-Closed** | Rejects calls when `WALTZ_FULL_TRIAGE_ACTIVE` is active in the subprocess environment with `FULL_TRIAGE_FORBIDDEN`. |
 | `waltz_bind` delegated-child guard (`_check_bind_authorization_and_session`) | **Fail-Closed** | Rejects calls from delegated subagents with `DELEGATED_CHILD_FORBIDDEN`. |
 | Read-only tool validation (`connector_port.py`, `tool_policy.py`, `mcp_port.py`, `plugin_port.py`) | **Fail-Closed** | Blocks non-allowlisted built-in tools, unsafe verbs, core tools, reserved prefixes, and truncated MCP payloads (`POLICY_DENIED`, `WRITE_TOOL_BLOCKED`, `TRUNCATED_RESPONSE`). |
 | Profile & storage ownership (`profile_scope.py`, `context_guard.py`, `db_path.py`) | **Fail-Closed** | Rejects symlink escapes, cross-profile paths, conflicting `owner_home`, and missing launch-policy helpers before touching storage or dispatching tools. |
@@ -192,8 +195,6 @@ See [003 — Multi-Profile Isolation](003-multi-profile-isolation.md) for the fu
 
 ## 6. Known Gaps & Hardening Backlog
 
-These code-level hardening items are tracked as known gaps on `master`:
+These hardening items remain open on `master`:
 
-1. **Code-enforced policy lock during `full` triage**: Pass an environment marker (such as `WALTZ_FULL_TRIAGE_ACTIVE=1`) into the `hermes chat --oneshot -Q` subprocess and deterministically reject `waltz_configure` and `waltz_bind` in `waltz/hermes_adapter/tools.py` when the marker is present, upgrading T2 from a Soft Control to a Hard Control.
-2. **CLI-safe validation for `workspace_dir`**: Update `validate_workspace_dir` in `waltz/sources/validation/route_settings.py` to reject ASCII control characters, newlines, and leading `-` (matching `_validate_triage_cli_value`) to block option injection into `hermes chat --in`.
-3. **Upstream Hermes capability & isolation migration**: Migrate off `plugins.isolation: in_process` and private connector dispatch once upstream Hermes ships capability-gated `ctx.call_connector`, public `ctx.session_key()`, declarative gateway injection consent, and fail-closed `ctx.inject_message` validation (see [Upstream Issue Candidates](../upstream-issue-candidates.md)).
+1. **Upstream Hermes capability & isolation migration**: Migrate off `plugins.isolation: in_process` and private connector dispatch once upstream Hermes ships capability-gated `ctx.call_connector`, public `ctx.session_key()`, declarative gateway injection consent, and fail-closed `ctx.inject_message` validation (see [Upstream Issue Candidates](../upstream-issue-candidates.md)).

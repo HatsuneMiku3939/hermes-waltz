@@ -130,7 +130,21 @@ def test_validate_triage_and_brief_settings_and_cli_safety() -> None:
 def test_validate_workspace_dir() -> None:
     assert validate_workspace_dir(None) == ""
     assert validate_workspace_dir("  /srv/work  ") == "/srv/work"
+    assert validate_workspace_dir("   ") == ""
     with pytest.raises(ValueError, match="must be a string"):
         validate_workspace_dir(123)
     with pytest.raises(ValueError, match="at most"):
         validate_workspace_dir("a" * (MAX_WORKSPACE_DIR_LEN + 1))
+    with pytest.raises(ValueError, match="start with '-'"):
+        validate_workspace_dir("--yolo")
+    with pytest.raises(ValueError, match="start with '-'"):
+        validate_workspace_dir("  -p work")
+    for bad in (
+        "/srv/work\n--yolo",
+        "/srv/work\r",
+        "/srv/work\x00",
+        "/srv/work\x1f",
+        "/srv/work\x7f",
+    ):
+        with pytest.raises(ValueError, match="control characters"):
+            validate_workspace_dir(bad)
