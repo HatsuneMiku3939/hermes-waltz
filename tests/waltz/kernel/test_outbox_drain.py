@@ -11,7 +11,7 @@ from waltz.kernel.models import (
     OutboxRecord,
     TimerRecord,
 )
-from waltz.kernel.outbox_drain import _compute_outbox_retry_schedule
+from waltz.kernel.outbox_drain import OutboxDeliverer, compute_outbox_retry_schedule
 from waltz.kernel.wake_trace import build_outbox_drain_trace
 
 
@@ -63,7 +63,7 @@ def test_build_outbox_drain_trace_structure() -> None:
 def test_compute_outbox_retry_schedule_backoff_cap_and_exhaustion() -> None:
     now = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
 
-    next_attempts, next_retry, exhausted = _compute_outbox_retry_schedule(
+    next_attempts, next_retry, exhausted = compute_outbox_retry_schedule(
         _make_outbox_record(attempts=0), now
     )
     assert next_attempts == 1
@@ -71,7 +71,7 @@ def test_compute_outbox_retry_schedule_backoff_cap_and_exhaustion() -> None:
     assert exhausted is False
 
     # High attempt count hits max backoff cap and max attempts exhaustion.
-    next_attempts, next_retry, exhausted = _compute_outbox_retry_schedule(
+    next_attempts, next_retry, exhausted = compute_outbox_retry_schedule(
         _make_outbox_record(attempts=max(10, OUTBOX_MAX_ATTEMPTS - 1)), now
     )
     assert next_attempts >= OUTBOX_MAX_ATTEMPTS
@@ -80,7 +80,7 @@ def test_compute_outbox_retry_schedule_backoff_cap_and_exhaustion() -> None:
 
     # Next retry crossing expires_at marks exhausted even before max attempts.
     soon_expiry = (now + timedelta(seconds=OUTBOX_INITIAL_BACKOFF_SEC - 1)).isoformat()
-    _, _, exhausted_by_ttl = _compute_outbox_retry_schedule(
+    _, _, exhausted_by_ttl = compute_outbox_retry_schedule(
         _make_outbox_record(attempts=0, expires_at=soon_expiry), now
     )
     assert exhausted_by_ttl is True
@@ -160,3 +160,32 @@ def test_outbox_initial_retry_expiry_and_success_state_parity() -> None:
         assert r_exp.decision == "OUTBOX_EXPIRED"
         assert store.list_outbox("personal", status="pending") == []
         assert len(store.list_outbox("personal", status="expired")) == 1
+
+
+def test_outbox_deliverer_direct_retry_only_and_render_validation() -> None:
+    from tests.waltz.kernel._fakes import FakeClock, FakeDelivery
+    from waltz.kernel.models import RouteConfig
+    from waltz.kernel.store import WaltzStore
+
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    clock = FakeClock(now)
+    dlv = FakeDelivery(accept=True)
+    route = RouteConfig(route_id="personal", session_key="discord:42", sources=("gmail",))
+
+    with WaltzStore(":memory:") as store:
+        store.upsert_route(route, now.isoformat())
+        deliverer = OutboxDeliverer(store, delivery_adapter=dlv, clock=clock)
+
+        # No due outbox rows -> SILENT with no_due_outbox skipped_reason.
+        res = deliverer.handle_retry_only_wake(
+            route,
+            started_dt=now,
+            started_iso=now.isoformat(),
+        )
+        assert res.decision == "SILENT"
+        assert res.delivered is False
+
+        # Direct render_payload validation checks fail closed.
+        assert deliverer.render_payload(0, session_key="discord:42")["error"] == "invalid_outbox_id"
+        assert deliverer.render_payload(1, session_key="")["error"] == "session_key_required"
+        assert deliverer.render_payload(999, session_key="discord:42")["error"] == "not_found"

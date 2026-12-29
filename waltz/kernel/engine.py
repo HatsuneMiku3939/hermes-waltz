@@ -15,12 +15,7 @@ from waltz.kernel.models import (
     TimerRecord,
     WakeResult,
 )
-from waltz.kernel.outbox_drain import _OutboxDrainMixin
-from waltz.kernel.payload import (
-    PayloadSynthesisInput,
-    synthesize_payload,
-    unpack_outbox_payload_data,
-)
+from waltz.kernel.outbox_drain import OutboxDeliverer
 from waltz.kernel.ports import (
     Clock,
     DeliveryAdapter,
@@ -40,7 +35,7 @@ from waltz.kernel.wake_trace import mark_triggered_reminders, record_wake_outcom
 logger = logging.getLogger(__name__)
 
 
-class WaltzKernel(_OutboxDrainMixin):
+class WaltzKernel:
     """Deterministic workflow engine executing the five-stage route wake pipeline."""
 
     def __init__(
@@ -57,8 +52,12 @@ class WaltzKernel(_OutboxDrainMixin):
             route_id: list(adapters) for route_id, adapters in (sources_by_route or {}).items()
         }
         self._filter_port = filter_port
-        self._delivery_adapter = delivery_adapter
         self._clock: Clock = clock or SystemClock()
+        self._outbox = OutboxDeliverer(
+            store,
+            delivery_adapter=delivery_adapter,
+            clock=self._clock,
+        )
         self._locks_guard = threading.Lock()
         self._route_locks: dict[str, threading.Lock] = {}
 
@@ -96,7 +95,7 @@ class WaltzKernel(_OutboxDrainMixin):
                     self._store.mark_route_rebound(config.route_id, now_iso)
                 self._store.reset_pending_outbox_backoff(config.route_id, now_iso)
                 if not seed and acquired:
-                    self._drain_pending_outbox_locked(config, now_dt, ignore_backoff=True)
+                    self._outbox.drain_pending_locked(config, now_dt, ignore_backoff=True)
         finally:
             if acquired:
                 lock.release()
@@ -197,104 +196,11 @@ class WaltzKernel(_OutboxDrainMixin):
         session_key: str | None = None,
     ) -> dict[str, Any]:
         """Validate bound session ownership and dynamically re-synthesize an outbox wake payload."""
-        if isinstance(outbox_id, bool) or not isinstance(outbox_id, int) or outbox_id <= 0:
-            return {
-                "ok": False,
-                "error": "invalid_outbox_id",
-                "message": "outbox_id must be a positive integer.",
-            }
-        if not isinstance(session_key, str) or not session_key.strip():
-            return {
-                "ok": False,
-                "error": "session_key_required",
-                "message": "waltz_get_wake_payload requires a bound session context.",
-            }
-        record = self._store.get_outbox_by_id(outbox_id)
-        if record is None:
-            return {
-                "ok": False,
-                "error": "not_found",
-                "message": f"Outbox record {outbox_id} not found.",
-            }
-        if route_id is not None:
-            if not isinstance(route_id, str):
-                return {
-                    "ok": False,
-                    "error": "route_mismatch",
-                    "message": f"Outbox record {outbox_id} does not match the requested route.",
-                }
-            stripped_route_id = route_id.strip()
-            if stripped_route_id and stripped_route_id != record.route_id:
-                return {
-                    "ok": False,
-                    "error": "route_mismatch",
-                    "message": (
-                        f"Outbox record {outbox_id} does not belong to route '{stripped_route_id}'."
-                    ),
-                }
-        route = self._store.get_route(record.route_id)
-        if route is None:
-            return {
-                "ok": False,
-                "error": "route_not_found",
-                "message": f"Route '{record.route_id}' is not registered.",
-            }
-        if session_key.strip() != route.session_key.strip():
-            return {
-                "ok": False,
-                "error": "session_mismatch",
-                "message": "Current session is not bound to this wake payload's route.",
-            }
-        if record.status == "expired":
-            return {
-                "ok": False,
-                "error": "expired",
-                "message": f"Outbox record {outbox_id} has expired.",
-            }
-
-        data = record.payload_data
-        orig_trigger = str(data.get("trigger") or "poll")
-        orig_started_iso = str(data.get("started_iso") or record.created_at or "")
-        raw_is_brief = data.get("is_brief")
-        orig_is_brief = (
-            raw_is_brief if isinstance(raw_is_brief, bool) else (orig_trigger == "daily_brief")
+        return self._outbox.render_payload(
+            outbox_id,
+            route_id=route_id,
+            session_key=session_key,
         )
-        raw_brief_context = data.get("brief_context")
-        orig_brief_context = raw_brief_context if isinstance(raw_brief_context, dict) else None
-        changed_items, due_timers, source_errors, triage_decision, _triggered_reminders = (
-            unpack_outbox_payload_data(data)
-        )
-
-        injected_auto_actions: list[dict[str, str]] = []
-        payload, _summary = synthesize_payload(
-            PayloadSynthesisInput(
-                route=route,
-                trigger=orig_trigger,
-                started_iso=orig_started_iso,
-                changed_items=changed_items,
-                due_timers=due_timers,
-                source_errors=source_errors,
-                triage_decision=triage_decision,
-                digest_hash=record.digest_hash,
-                is_brief=orig_is_brief,
-                brief_context=orig_brief_context,
-                is_retry=(record.attempts > 1),
-            ),
-            store=self._store,
-            injected_auto_actions_out=injected_auto_actions,
-        )
-        return {
-            "ok": True,
-            "outbox_id": record.id,
-            "route_id": record.route_id,
-            "trigger": orig_trigger,
-            "digest_hash": record.digest_hash,
-            "status": record.status,
-            "created_at": record.created_at,
-            "sent_at": record.updated_at if record.status == "sent" else None,
-            "injected_auto_actions": injected_auto_actions,
-            "payload": payload,
-        }
 
     def drain_pending_outbox(self, route_id: str) -> list[WakeResult]:
         """Expire stale outbox rows and retry due pending deliveries under the per-route lock."""
@@ -312,7 +218,7 @@ class WaltzKernel(_OutboxDrainMixin):
             route = self._store.get_route(route_id)
             if route is None:
                 raise KeyError(f"Unknown route: {route_id}")
-            return self._drain_pending_outbox_locked(route, self._now_utc())
+            return self._outbox.drain_pending_locked(route, self._now_utc())
         finally:
             lock.release()
 
@@ -360,12 +266,14 @@ class WaltzKernel(_OutboxDrainMixin):
         started_iso = format_utc_timestamp(started_dt)
 
         if not seed and trigger == "outbox_retry":
-            return self._handle_outbox_retry_only_wake(route, started_dt, started_iso)
+            return self._outbox.handle_retry_only_wake(
+                route, started_dt=started_dt, started_iso=started_iso
+            )
 
         drained_outbox: list[WakeResult] = (
             []
             if seed
-            else self._drain_pending_outbox_locked(
+            else self._outbox.drain_pending_locked(
                 route,
                 started_dt,
                 ignore_backoff=(trigger == "manual"),
@@ -450,9 +358,10 @@ class WaltzKernel(_OutboxDrainMixin):
             )
 
         # Stages 4 & 5: Synthesize -> Enqueue Outbox -> Emit -> Commit / Schedule Retry
-        return self._execute_delivery_stage(
+        return self._outbox.execute_delivery_stage(
             latest_route,
             ingest,
+            adapters=adapters,
             trigger=trigger,
             started_dt=started_dt,
             started_iso=started_iso,
@@ -569,17 +478,3 @@ class WaltzKernel(_OutboxDrainMixin):
             source_errors=ingest.source_errors,
             trace=ingest.trace,
         )
-
-    def _deliver_with_error(self, session_key: str, payload: str) -> tuple[bool, str]:
-        if self._delivery_adapter is None:
-            return False, "No delivery adapter configured"
-        try:
-            ok = bool(self._delivery_adapter.deliver(session_key, payload))
-        except Exception as exc:
-            detail = " ".join(str(exc).split()).strip()[:300]
-            return False, f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-        return (True, "") if ok else (False, "Delivery adapter returned False")
-
-    def _deliver(self, session_key: str, payload: str) -> bool:
-        delivered, _ = self._deliver_with_error(session_key, payload)
-        return delivered
