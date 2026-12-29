@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from waltz.kernel.ingestion import _IngestionStageMixin
+from waltz.kernel.ingestion import IngestStageResult, run_ingest_stage
 from waltz.kernel.models import (
     RouteConfig,
+    SourceError,
     TimerRecord,
     WakeResult,
 )
@@ -27,23 +28,19 @@ from waltz.kernel.ports import (
     SourceAdapter,
     SystemClock,
 )
+from waltz.kernel.schedule import parse_hhmm
 from waltz.kernel.store import (
     WaltzStore,
     format_utc_timestamp,
     resolve_followup_item_link,
 )
-from waltz.kernel.triage import _TriageStageMixin
-from waltz.kernel.wake_stages import _WakeStageMixin
+from waltz.kernel.triage import TriageStageOutcome, run_triage_stage
+from waltz.kernel.wake_trace import mark_triggered_reminders, record_wake_outcome
 
 logger = logging.getLogger(__name__)
 
 
-class WaltzKernel(
-    _IngestionStageMixin,
-    _TriageStageMixin,
-    _OutboxDrainMixin,
-    _WakeStageMixin,
-):
+class WaltzKernel(_OutboxDrainMixin):
     """Deterministic workflow engine executing the five-stage route wake pipeline."""
 
     def __init__(
@@ -338,99 +335,240 @@ class WaltzKernel(
             )
 
         try:
-            route = self._store.get_route(route_id)
-            if route is None:
-                raise KeyError(f"Unknown route: {route_id}")
-
-            started_dt = self._now_utc()
-            started_iso = format_utc_timestamp(started_dt)
-
-            if not seed and trigger == "outbox_retry":
-                return self._handle_outbox_retry_only_wake(route, started_dt, started_iso)
-
-            drained_outbox: list[WakeResult] = (
-                []
-                if seed
-                else self._drain_pending_outbox_locked(
-                    route,
-                    started_dt,
-                    ignore_backoff=(trigger == "manual"),
-                )
+            return self._run_wake_locked(
+                route_id,
+                trigger=trigger,
+                force_brief=force_brief,
+                seed=seed,
             )
+        finally:
+            lock.release()
 
-            # Stage 2: Ingest & Diff (error-isolated sources)
-            ingest = self._run_ingest_stage(
-                route, started_dt=started_dt, started_iso=started_iso, seed=seed
+    def _run_wake_locked(
+        self,
+        route_id: str,
+        *,
+        trigger: str,
+        force_brief: bool,
+        seed: bool,
+    ) -> WakeResult:
+        route = self._store.get_route(route_id)
+        if route is None:
+            raise KeyError(f"Unknown route: {route_id}")
+
+        started_dt = self._now_utc()
+        started_iso = format_utc_timestamp(started_dt)
+
+        if not seed and trigger == "outbox_retry":
+            return self._handle_outbox_retry_only_wake(route, started_dt, started_iso)
+
+        drained_outbox: list[WakeResult] = (
+            []
+            if seed
+            else self._drain_pending_outbox_locked(
+                route,
+                started_dt,
+                ignore_backoff=(trigger == "manual"),
             )
+        )
 
-            # Stage 3: Quiet Gate & Two-Stage Triage Filter
-            if seed:
-                return self._finalize_seed_wake(
-                    route,
-                    ingest,
-                    trigger=trigger,
-                    started_dt=started_dt,
-                    started_iso=started_iso,
-                )
+        # Stage 2: Ingest & Diff (error-isolated sources)
+        adapters = tuple(self._sources_by_route.get(route_id, ()))
+        due_timers = [] if seed else self._store.get_due_timers(route_id, started_dt)
+        ingest = run_ingest_stage(
+            self._store,
+            route,
+            adapters,
+            started_dt=started_dt,
+            started_iso=started_iso,
+            seed=seed,
+            due_timers=due_timers,
+        )
 
-            local_date = started_dt.astimezone(ZoneInfo(route.timezone or "UTC")).date().isoformat()
-            just_delivered_daily_brief = (
-                trigger == "daily_brief"
-                and any(res.delivered for res in drained_outbox)
-                and (self._store.get_route_meta(route_id) or {}).get("last_daily_brief_date")
-                == local_date
-            )
-            effective_force_brief = (
-                force_brief or trigger == "daily_brief"
-            ) and not just_delivered_daily_brief
-            if not ingest.changed_items and not ingest.due_timers and not effective_force_brief:
-                return self._finalize_silent_wake(
-                    route_id,
-                    trigger=trigger,
-                    started_iso=started_iso,
-                    drained_outbox=drained_outbox,
-                    source_errors=ingest.source_errors,
-                    trace=ingest.trace,
-                )
-
-            triage_decision, early_triage_result = self._run_triage_stage(
+        # Stage 3: Quiet Gate & Two-Stage Triage Filter
+        if seed:
+            return self._finalize_seed_wake(
                 route,
                 ingest,
                 trigger=trigger,
                 started_dt=started_dt,
                 started_iso=started_iso,
-                effective_force_brief=effective_force_brief,
             )
-            if early_triage_result is not None:
-                return early_triage_result
 
-            # Re-fetch route before Stage 4/5 in case a concurrent re-bind or delete occurred.
-            latest_route = self._store.get_route(route_id)
-            if latest_route is None:
-                return WakeResult(
-                    route_id=route_id,
-                    trigger=trigger,
-                    decision="ROUTE_DELETED",
-                    changed_events=len(ingest.changed_items),
-                    due_timers=len(ingest.due_timers),
-                    delivered=False,
-                    source_errors=tuple(ingest.source_errors),
-                    triage_decision=triage_decision,
-                )
-
-            # Stages 4 & 5: Synthesize -> Enqueue Outbox -> Emit -> Commit / Schedule Retry
-            return self._execute_delivery_stage(
-                latest_route,
-                ingest,
+        local_date = started_dt.astimezone(ZoneInfo(route.timezone or "UTC")).date().isoformat()
+        just_delivered_daily_brief = (
+            trigger == "daily_brief"
+            and any(res.delivered for res in drained_outbox)
+            and (self._store.get_route_meta(route_id) or {}).get("last_daily_brief_date")
+            == local_date
+        )
+        effective_force_brief = (
+            force_brief or trigger == "daily_brief"
+        ) and not just_delivered_daily_brief
+        if not ingest.changed_items and not ingest.due_timers and not effective_force_brief:
+            return self._finalize_silent_wake(
+                route_id,
                 trigger=trigger,
-                started_dt=started_dt,
                 started_iso=started_iso,
-                local_date=local_date,
-                effective_force_brief=effective_force_brief,
+                drained_outbox=drained_outbox,
+                source_errors=ingest.source_errors,
+                trace=ingest.trace,
+            )
+
+        triage_outcome = run_triage_stage(
+            self._store,
+            self._filter_port,
+            route,
+            ingest,
+            trigger=trigger,
+            started_dt=started_dt,
+            effective_force_brief=effective_force_brief,
+        )
+        early_triage = self._finalize_triage_outcome(
+            route_id,
+            ingest,
+            triage_outcome,
+            trigger=trigger,
+            started_iso=started_iso,
+        )
+        if early_triage is not None:
+            return early_triage
+        triage_decision = triage_outcome.decision
+
+        # Re-fetch route before Stage 4/5 in case a concurrent re-bind or delete occurred.
+        latest_route = self._store.get_route(route_id)
+        if latest_route is None:
+            return WakeResult(
+                route_id=route_id,
+                trigger=trigger,
+                decision="ROUTE_DELETED",
+                changed_events=len(ingest.changed_items),
+                due_timers=len(ingest.due_timers),
+                delivered=False,
+                source_errors=tuple(ingest.source_errors),
                 triage_decision=triage_decision,
             )
-        finally:
-            lock.release()
+
+        # Stages 4 & 5: Synthesize -> Enqueue Outbox -> Emit -> Commit / Schedule Retry
+        return self._execute_delivery_stage(
+            latest_route,
+            ingest,
+            trigger=trigger,
+            started_dt=started_dt,
+            started_iso=started_iso,
+            local_date=local_date,
+            effective_force_brief=effective_force_brief,
+            triage_decision=triage_decision,
+        )
+
+    def _finalize_triage_outcome(
+        self,
+        route_id: str,
+        ingest: IngestStageResult,
+        outcome: TriageStageOutcome,
+        *,
+        trigger: str,
+        started_iso: str,
+    ) -> WakeResult | None:
+        if outcome.status == "error":
+            return record_wake_outcome(
+                self._store,
+                route_id,
+                trigger=trigger,
+                started_iso=started_iso,
+                finished_iso=format_utc_timestamp(self._now_utc()),
+                decision="TRIAGE_ERROR",
+                changed_events=len(ingest.changed_items),
+                due_timers=len(ingest.due_timers),
+                delivered=False,
+                source_errors=ingest.source_errors,
+                trace=ingest.trace,
+            )
+        if outcome.status == "silent":
+            mark_triggered_reminders(self._store, route_id, ingest.triggered_reminders)
+            return record_wake_outcome(
+                self._store,
+                route_id,
+                trigger=trigger,
+                started_iso=started_iso,
+                finished_iso=format_utc_timestamp(self._now_utc()),
+                decision="TRIAGED_SILENT",
+                changed_events=len(ingest.changed_items),
+                due_timers=len(ingest.due_timers),
+                delivered=False,
+                source_errors=ingest.source_errors,
+                trace=ingest.trace,
+                triage_decision=outcome.decision,
+            )
+        return None
+
+    def _finalize_silent_wake(
+        self,
+        route_id: str,
+        *,
+        trigger: str,
+        started_iso: str,
+        drained_outbox: list[WakeResult],
+        source_errors: list[SourceError],
+        trace: dict[str, Any],
+    ) -> WakeResult:
+        if drained_outbox:
+            return drained_outbox[-1]
+        trace["triage"]["skipped_reason"] = "no_changes"
+        return record_wake_outcome(
+            self._store,
+            route_id,
+            trigger=trigger,
+            started_iso=started_iso,
+            finished_iso=format_utc_timestamp(self._now_utc()),
+            decision="SILENT",
+            changed_events=0,
+            due_timers=0,
+            delivered=False,
+            source_errors=source_errors,
+            trace=trace,
+        )
+
+    def _finalize_seed_wake(
+        self,
+        route: RouteConfig,
+        ingest: IngestStageResult,
+        *,
+        trigger: str,
+        started_dt: datetime,
+        started_iso: str,
+    ) -> WakeResult:
+        route_id = route.route_id
+        finished_iso = format_utc_timestamp(self._now_utc())
+        self._store.mark_events_reported(route_id, ingest.polled_items)
+        self._store.mark_seeded(route_id, finished_iso)
+        if route.daily_brief_time:
+            try:
+                target_hour, target_minute = parse_hhmm(route.daily_brief_time)
+            except ValueError:
+                target_hour, target_minute = -1, -1
+            if target_hour >= 0:
+                local_now = started_dt.astimezone(ZoneInfo(route.timezone or "UTC"))
+                if (local_now.hour, local_now.minute) >= (target_hour, target_minute):
+                    self._store.update_last_daily_brief_date(
+                        route_id,
+                        local_now.date().isoformat(),
+                        finished_iso,
+                    )
+        ingest.trace["triage"]["skipped_reason"] = "seed"
+        return record_wake_outcome(
+            self._store,
+            route_id,
+            trigger=trigger,
+            started_iso=started_iso,
+            finished_iso=finished_iso,
+            decision="SEEDED",
+            changed_events=len(ingest.changed_items),
+            due_timers=0,
+            delivered=False,
+            source_errors=ingest.source_errors,
+            trace=ingest.trace,
+        )
 
     def _deliver_with_error(self, session_key: str, payload: str) -> tuple[bool, str]:
         if self._delivery_adapter is None:

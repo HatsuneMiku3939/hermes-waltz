@@ -9,6 +9,7 @@ from waltz.kernel.briefing import (
     build_daily_brief_context,
     summarize_brief_context_counts,
 )
+from waltz.kernel.ingestion import IngestStageResult
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     OUTBOX_DEFAULT_TTL_SEC,
@@ -38,9 +39,6 @@ from waltz.kernel.wake_trace import (
     mark_triggered_reminders,
     record_wake_outcome,
 )
-
-if TYPE_CHECKING:
-    from waltz.kernel.wake_stages import _IngestStageResult
 
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
 
@@ -423,7 +421,7 @@ class _OutboxDrainMixin:
         self,
         route: RouteConfig,
         outbox_record: OutboxRecord,
-        ingest: _IngestStageResult,
+        ingest: IngestStageResult,
         *,
         trigger: str,
         started_iso: str,
@@ -535,7 +533,7 @@ class _OutboxDrainMixin:
     def _record_duplicate_digest(
         self,
         route_id: str,
-        ingest: _IngestStageResult,
+        ingest: IngestStageResult,
         *,
         trigger: str,
         started_iso: str,
@@ -562,7 +560,7 @@ class _OutboxDrainMixin:
     def _execute_delivery_stage(
         self,
         route: RouteConfig,
-        ingest: _IngestStageResult,
+        ingest: IngestStageResult,
         *,
         trigger: str,
         started_dt: datetime,

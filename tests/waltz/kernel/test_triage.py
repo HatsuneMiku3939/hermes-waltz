@@ -1148,6 +1148,69 @@ class TestKernelTriage(KernelTestCase):
             self.assertEqual(res_rec.decision, "DELIVERED")
             self.assertEqual(res_rec.changed_events, 1)
 
+    def test_run_triage_stage_direct_outcomes(self) -> None:
+        from waltz.kernel.ingestion import IngestStageResult
+        from waltz.kernel.triage import TriageStageOutcome, run_triage_stage
+        from waltz.kernel.wake_trace import build_initial_wake_trace
+
+        now = datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC)
+        route = RouteConfig(route_id="personal", session_key="discord:1", sources=("gmail",))
+        item = _make_item("gmail", "m-direct-1", "v1", "Direct unit test")
+
+        def _make_ingest() -> IngestStageResult:
+            return IngestStageResult(
+                polled_items=[item],
+                poll_outcomes=[],
+                changed_items=[item],
+                due_timers=[],
+                source_errors=[],
+                triggered_reminders=[],
+                trace=build_initial_wake_trace(
+                    sources_polled=["gmail"],
+                    polled_items=[item],
+                    due_timers=[],
+                    seed=False,
+                    item_statuses={("gmail", "m-direct-1"): "changed"},
+                    remind_due_meta={},
+                    vanished_diagnostics={},
+                    triage_mode="light",
+                    workspace_dir="",
+                ),
+            )
+
+        with WaltzStore(":memory:") as store:
+            store.upsert_route(route, now.isoformat())
+            store.upsert_and_diff_events("personal", [item], now.isoformat())
+
+            # Bypassed when filter_port is None.
+            ing_none = _make_ingest()
+            out_none = run_triage_stage(
+                store,
+                None,
+                route,
+                ing_none,
+                trigger="poll",
+                started_dt=now,
+                effective_force_brief=False,
+            )
+            self.assertEqual(out_none, TriageStageOutcome(status="bypassed"))
+            self.assertEqual(ing_none.trace["triage"]["skipped_reason"], "no_filter")
+
+            # Error path returns error outcome with formatted error_detail.
+            ing_err = _make_ingest()
+            out_err = run_triage_stage(
+                store,
+                FakeFilter(TriageDecision(should_notify=True), exc=ValueError("bad json")),
+                route,
+                ing_err,
+                trigger="poll",
+                started_dt=now,
+                effective_force_brief=False,
+            )
+            self.assertEqual(out_err.status, "error")
+            self.assertIn("ValueError: bad json", out_err.error_detail)
+            self.assertIsNone(out_err.decision)
+
 
 if __name__ == "__main__":
     unittest.main()
