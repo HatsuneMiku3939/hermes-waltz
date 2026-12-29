@@ -1076,6 +1076,86 @@ class TestKernelIngestion(KernelTestCase):
             self.assertEqual(cal.refetch_calls, [["evt-trunc"]])
             self.assertEqual(flt.calls[0][1][0].metadata["status"], "deleted")
 
+    def test_build_vanished_refetch_fallback_bounds_error_and_synthesizes_items(self) -> None:
+        from waltz.kernel.ingestion import build_vanished_refetch_fallback
+
+        candidate = InboxItem(
+            source="gmail",
+            item_id="msg-1",
+            kind="email",
+            snapshot_hash="h1",
+            metadata={"subject": "Original"},
+        )
+        long_err = "e" * 300
+        source_error, synthesized, diag = build_vanished_refetch_fallback(
+            "gmail",
+            [candidate],
+            cap=5,
+            started_iso="2026-12-20T10:00:00+00:00",
+            err_msg=long_err,
+        )
+        self.assertEqual(source_error.source, "gmail")
+        self.assertEqual(source_error.error, long_err)
+        self.assertEqual(len(synthesized), 1)
+        self.assertEqual(synthesized[0].item_id, "msg-1")
+        self.assertEqual(
+            diag,
+            {
+                "candidates": 1,
+                "cap": 5,
+                "vanished_refetch_capped": False,
+                "refetched": 0,
+                "deleted": 0,
+                "vanished": 1,
+                "error": "e" * 200,
+            },
+        )
+
+    def test_apply_refetch_result_reconciles_refetched_deleted_and_vanished_items(self) -> None:
+        from waltz.kernel.ingestion import apply_refetch_result
+        from waltz.kernel.models import SourceError
+
+        candidates = [
+            InboxItem("gmail", "m-refetch", "email", "h1", {"subject": "Old"}),
+            InboxItem("gmail", "m-del", "email", "h2", {"subject": "Deleted"}),
+            InboxItem("gmail", "m-miss", "email", "h3", {"subject": "Missing"}),
+        ]
+        refetched_item = InboxItem("gmail", "m-refetch", "email", "h1-new", {"subject": "Updated"})
+        polled_items: list[InboxItem] = []
+        source_errors: list[SourceError] = []
+
+        diag = apply_refetch_result(
+            "gmail",
+            candidates,
+            RefetchResult(
+                items=[refetched_item],
+                deleted_ids=["m-del"],
+                error="partial timeout",
+            ),
+            cap=10,
+            started_iso="2026-12-20T10:00:00+00:00",
+            polled_items=polled_items,
+            source_errors=source_errors,
+        )
+        self.assertEqual([item.item_id for item in polled_items], ["m-refetch", "m-del", "m-miss"])
+        self.assertEqual(polled_items[1].metadata["status"], "deleted")
+        self.assertEqual(polled_items[2].metadata["status"], "vanished")
+        self.assertEqual(polled_items[2].metadata["refetch_error"], "partial timeout")
+        self.assertEqual(len(source_errors), 1)
+        self.assertIn("partial timeout", source_errors[0].error)
+        self.assertEqual(
+            diag,
+            {
+                "candidates": 3,
+                "cap": 10,
+                "vanished_refetch_capped": False,
+                "refetched": 1,
+                "deleted": 1,
+                "vanished": 1,
+                "error": "partial timeout",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

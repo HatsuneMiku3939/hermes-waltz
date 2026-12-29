@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
 
 from waltz.kernel.formatting import UNTRUSTED_CLOSE, sanitize_single_line
+from waltz.kernel.ingestion import IngestStageResult
+from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import (
+    DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
     InboxItem,
     RouteConfig,
     TriageDecision,
+    normalize_remind_before_map,
 )
 from waltz.kernel.ports import FilterPort
+from waltz.kernel.schedule import extract_remind_before_target
+from waltz.kernel.store import WaltzStore
+from waltz.kernel.wake_trace import build_triage_ran_trace
 
 REFERENCE_OPEN = "<reference_context>"
 REFERENCE_CLOSE = "</reference_context>"
@@ -163,7 +172,7 @@ def _compose_triage_context(
     return "\n".join(sections)
 
 
-def _call_filter_triage(
+def call_filter_triage(
     filter_port: FilterPort,
     route_id: str,
     items: list[InboxItem],
@@ -220,17 +229,193 @@ def build_triage_context(
     return "\n".join(parts)
 
 
-class _TriageStageMixin:
-    @staticmethod
-    def _build_triage_context(
-        route: RouteConfig,
-        trigger: str,
-        changed_items: list[InboxItem],
-        reference_context: dict[str, Any] | None = None,
-    ) -> str:
-        return build_triage_context(
-            route,
-            trigger,
-            changed_items,
-            reference_context=reference_context,
+@dataclass(frozen=True)
+class TriageStageOutcome:
+    """Structured outcome of Stage 3 triage evaluation."""
+
+    status: Literal["bypassed", "notify", "silent", "error"]
+    decision: TriageDecision | None = None
+    error_detail: str = ""
+
+
+def _resolve_triage_bypass_reason(
+    route: RouteConfig,
+    ingest: IngestStageResult,
+    *,
+    filter_port: FilterPort | None,
+    effective_force_brief: bool,
+) -> str | None:
+    triage_enabled = bool(route.settings.get("triage_enabled", True))
+    if effective_force_brief or bool(ingest.due_timers):
+        return "bypass_trigger"
+    if not triage_enabled:
+        return "triage_disabled"
+    if filter_port is None:
+        return "no_filter"
+    return None
+
+
+def _persist_triage_remind_before(
+    store: WaltzStore,
+    route_id: str,
+    polled_items: list[InboxItem],
+    remind_before_map: dict[str, list[int]],
+) -> dict[str, list[int]]:
+    items_by_id: dict[str, list[InboxItem]] = {}
+    for polled in polled_items:
+        items_by_id.setdefault(polled.item_id, []).append(polled)
+    persisted: dict[str, list[int]] = {}
+    for target_item_id, offsets in remind_before_map.items():
+        seen_sources: set[str] = set()
+        for matched in items_by_id.get(target_item_id, ()):
+            if matched.source in seen_sources:
+                continue
+            if is_item_inactive(matched.metadata):
+                continue
+            if extract_remind_before_target(matched.metadata) is None:
+                continue
+            seen_sources.add(matched.source)
+            store.set_item_remind_before(route_id, matched.source, matched.item_id, offsets)
+            persisted[target_item_id] = offsets
+    return persisted
+
+
+def _build_reference_context_for_triage(
+    store: WaltzStore,
+    route: RouteConfig,
+    changed_items: list[InboxItem],
+    *,
+    started_dt: datetime,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    ref_ctx = store.build_reference_context(
+        route.route_id,
+        changed_items=changed_items,
+        now_utc=started_dt,
+        route_timezone=route.timezone,
+    )
+    ref_ctx_counts = {
+        k: len(ref_ctx.get(src_k, []))
+        for k, src_k in (
+            ("upcoming", "upcoming_items"),
+            ("related", "related_items"),
+            ("pending_timers", "pending_timers"),
         )
+    }
+    return ref_ctx, ref_ctx_counts
+
+
+def _apply_triage_decision(
+    store: WaltzStore,
+    route_id: str,
+    ingest: IngestStageResult,
+    triage_decision: TriageDecision,
+    *,
+    triage_mode: str,
+    triage_model: str,
+    triage_provider: str,
+    workspace_dir: str,
+    ref_ctx_counts: dict[str, int],
+) -> TriageStageOutcome:
+    remind_before_map = normalize_remind_before_map(getattr(triage_decision, "remind_before", None))
+    persisted_remind_before_map = (
+        _persist_triage_remind_before(store, route_id, ingest.polled_items, remind_before_map)
+        if remind_before_map
+        else {}
+    )
+    selected_item_ids = list(
+        getattr(triage_decision, "selected_item_ids", None)
+        or (
+            [item.item_id for item in ingest.changed_items] if triage_decision.should_notify else []
+        )
+    )
+    ingest.trace["triage"] = build_triage_ran_trace(
+        mode=triage_mode,
+        model=triage_model,
+        provider=triage_provider,
+        notify=triage_decision.should_notify,
+        urgency=triage_decision.urgency,
+        reason=triage_decision.reason,
+        selected_item_ids=selected_item_ids,
+        ref_ctx_counts=ref_ctx_counts,
+        workspace_dir=workspace_dir,
+        remind_before_map=persisted_remind_before_map,
+    )
+    if not triage_decision.should_notify:
+        store.mark_events_triaged_silent(route_id, ingest.changed_items)
+        return TriageStageOutcome(status="silent", decision=triage_decision)
+    return TriageStageOutcome(status="notify", decision=triage_decision)
+
+
+def run_triage_stage(
+    store: WaltzStore,
+    filter_port: FilterPort | None,
+    route: RouteConfig,
+    ingest: IngestStageResult,
+    *,
+    trigger: str,
+    started_dt: datetime,
+    effective_force_brief: bool,
+) -> TriageStageOutcome:
+    """Execute Stage 3 triage filter, persist remind_before offsets, and update ingest.trace."""
+    bypass_reason = _resolve_triage_bypass_reason(
+        route,
+        ingest,
+        filter_port=filter_port,
+        effective_force_brief=effective_force_brief,
+    )
+    if bypass_reason is not None or filter_port is None:
+        ingest.trace["triage"]["skipped_reason"] = bypass_reason or "no_filter"
+        return TriageStageOutcome(status="bypassed")
+
+    route_id = route.route_id
+    changed_items = ingest.changed_items
+    settings = route.settings
+    triage_mode = str(settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE)
+    triage_timeout_sec = int(settings.get("triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC))
+    triage_model = str(settings.get("triage_model") or "").strip()
+    triage_provider = str(settings.get("triage_provider") or "").strip()
+    workspace_dir = str(settings.get("workspace_dir") or "").strip()
+
+    ref_ctx, ref_ctx_counts = _build_reference_context_for_triage(
+        store, route, changed_items, started_dt=started_dt
+    )
+    context_summary = build_triage_context(route, trigger, changed_items, reference_context=ref_ctx)
+    try:
+        triage_decision = call_filter_triage(
+            filter_port,
+            route_id,
+            changed_items,
+            context_summary,
+            triage_mode=triage_mode,
+            workspace_dir=workspace_dir,
+            triage_timeout_sec=triage_timeout_sec,
+            model=triage_model,
+            provider=triage_provider,
+        )
+    except Exception as exc:
+        exc_detail = " ".join(str(exc).split()).strip()[:300]
+        reason = f"{type(exc).__name__}: {exc_detail}" if exc_detail else type(exc).__name__
+        ingest.trace["triage"] = build_triage_ran_trace(
+            mode=triage_mode,
+            model=triage_model,
+            provider=triage_provider,
+            notify=None,
+            urgency=None,
+            reason=reason,
+            selected_item_ids=[],
+            ref_ctx_counts=ref_ctx_counts,
+            workspace_dir=workspace_dir,
+        )
+        return TriageStageOutcome(status="error", error_detail=reason)
+
+    return _apply_triage_decision(
+        store,
+        route_id,
+        ingest,
+        triage_decision,
+        triage_mode=triage_mode,
+        triage_model=triage_model,
+        triage_provider=triage_provider,
+        workspace_dir=workspace_dir,
+        ref_ctx_counts=ref_ctx_counts,
+    )
