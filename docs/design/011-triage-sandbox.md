@@ -27,9 +27,8 @@ Spawning `ctx.llm` or `hermes chat --oneshot -Q` inside a sandbox tool would dup
 - Provide a read-only chat tool (`waltz_list_inbox`) to inspect recent `inbox_events` and recent `runs` for a bound route so operators and agents can pick concrete replay targets.
 - Provide a deterministic, zero-LLM preview tool (`waltz_preview_triage`) that accepts synthetic items, stored `inbox_events` (`item_ids`), or a past `run_id`, plus optional unsaved `draft_settings`.
 - Validate `draft_settings` through the exact same validation pipeline as `waltz_configure` (`waltz/sources/validation/apply.py`) on an in-memory copy of `RouteConfig`.
-- Default to **per-item preview** (`per_item: true`) and **Before vs. After comparison** (when `draft_settings` is supplied) so rule matching and wake payload differences on individual items stay clear.
+- Always evaluate **per item** and compare **Before vs. After** (when `draft_settings` is supplied) so rule matching and wake payload differences on individual items stay clear.
 - Reuse the kernel's production context composer (`waltz/kernel/triage.py`), reference context builder (`waltz/kernel/store/inbox.py`), and wake payload synthesizer (`waltz/kernel/payload.py`) so previews match real wake behavior byte-for-byte.
-- Support an optional `simulated_decision` input (`urgency`, `reason`, `selected_item_ids`, `remind_before`) so Hermes can also preview `wake_payload_preview` for a specific multi-item selection or simulated triage verdict.
 - Guarantee zero mutations to Waltz SQLite tables (`inbox_events`, `outbox`, `triage_results`, `runs`, `timers`, `routes`), zero `ctx.inject_message` wake deliveries, zero LLM calls, and zero subprocesses.
 
 ### Non-Goals
@@ -98,24 +97,18 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
 | `item_ids` | `array[{source, item_id}]` | `[]` | Loads stored `InboxItem` rows from SQLite `inbox_events`. Missing items return a structured error listing unresolved keys. |
 | `run_id` | `integer \| null` | `null` | Loads `changed_events` from `runs.trace_json` for `(route_id, run_id)` (preferring fresh stored `inbox_events` metadata when present, falling back to the trace snapshot). |
 | `synthetic_items` | `array[object]` | `[]` | Ad-hoc items: `{source, item_id?, kind?, title?, snippet?, timestamp?, metadata?}`. Missing `item_id` gets a deterministic synthetic ID (`sandbox-1`, `sandbox-2`, ...). |
-| `draft_settings` | `object \| null` | `null` | Optional partial route-settings patch (`triage_instructions`, `triage_rules`, `auto_actions`, `triage_mode`, `triage_model`, `triage_provider`, `triage_timeout_sec`). Validated against an in-memory copy of `RouteConfig`. |
-| `per_item` | `boolean` | `true` | `true`: previews each item independently (1 unit = 1 item). `false`: previews all resolved items together as one wake batch. |
-| `include_reference_context` | `boolean` | `true` | Includes read-only `store.build_reference_context(...)` (upcoming items, related threads, pending timers) inside `triage_context`, matching production Stage 3. |
-| `simulated_decision` | `object \| null` | `null` | Optional simulated triage verdict `{urgency?, reason?, selected_item_ids?, remind_before?}` used when synthesizing `wake_payload_preview`. When omitted, defaults to a hypothetical `notify=true`, `urgency="normal"` decision selecting all items in the unit (which is exact for single-item previews). |
+| `draft_settings` | `object \| null` | `null` | Optional partial policy patch (`triage_instructions`, `triage_rules`, `auto_actions`). Validated against an in-memory copy of `RouteConfig`. |
 
 #### Input Bounds & Validation
 
 - **Item count cap**: Total resolved items across `item_ids`, `run_id`, and `synthetic_items` must be between `1` and `MAX_PREVIEW_ITEMS = 10`. Requests with `0` items or `> 10` items fail fast.
-- **Draft settings allowlist**: `draft_settings` accepts only triage-relevant and wake-relevant keys:
+- **Draft settings allowlist**: `draft_settings` accepts only the three policy keys that affect `triage_context` and `wake_payload_preview`:
   - `triage_instructions`
   - `triage_rules`
   - `auto_actions`
-  - `triage_mode`
-  - `triage_model`
-  - `triage_provider`
-  - `triage_timeout_sec`
-  Other keys (such as `poll_interval_sec`, `sources`, `custom_sources`, `session_key`) are rejected with a clear validation error.
+  Other keys (such as `triage_mode`, `triage_model`, `poll_interval_sec`, `sources`, `custom_sources`, `session_key`) are rejected with a clear validation error.
 - **Validation parity**: `draft_settings` is merged onto a deep copy of the saved `RouteConfig` via `apply_route_update()` (`waltz/sources/validation/apply.py`) in memory only. Invalid edits fail immediately with the same error messages as `waltz_configure`.
+- **Fixed production-matching defaults**: Every item is evaluated independently (per item), always includes `store.build_reference_context(...)` inside `triage_context`, and synthesizes `wake_payload_preview` using a hypothetical `notify=true`, `urgency="normal"` decision selecting that item (`selected_item_ids=[item.item_id]`).
 
 #### Output Shape
 
@@ -123,19 +116,15 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
 {
   "ok": true,
   "route_id": "personal",
-  "evaluation_unit": "per_item",
   "has_draft": true,
   "results": [
     {
-      "unit_id": "gmail:msg-123",
-      "items": [
-        {
-          "source": "gmail",
-          "item_id": "msg-123",
-          "kind": "email",
-          "title": "Flight JL004 schedule update"
-        }
-      ],
+      "item": {
+        "source": "gmail",
+        "item_id": "msg-123",
+        "kind": "email",
+        "title": "Flight JL004 schedule update"
+      },
       "before": {
         "triage_context": "route=personal trigger=poll changed_items=1 sources=gmail\ntriage_instructions: ...\n<reference_context>...</reference_context>",
         "matched_triage_rules": [],
@@ -174,8 +163,8 @@ Preserve the architectural boundary in [Design 001](001-architecture.md): `waltz
 | Responsibility | Existing Module & Helper | Preview Usage |
 | --- | --- | --- |
 | Triage context composition | `waltz/kernel/triage.py`: `_compose_triage_context`, `_filter_source_scoped_rules`, `_TriageStageMixin._build_triage_context` | Builds the exact Stage 3 `triage_context` string and extracts `matched_triage_rules` and `matched_auto_actions` for both `before` and `after`. |
-| Reference context | `waltz/kernel/store/inbox.py`: `WaltzStore.build_reference_context` | Supplies read-only `upcoming_items`, `related_items`, and `pending_timers` inside `triage_context` when `include_reference_context=True`. |
-| Wake payload synthesis | `waltz/kernel/payload.py`: `_PayloadMixin._synthesize_payload` | Generates `wake_payload_preview` using the evaluated `RouteConfig` (saved for `before`, draft for `after`), `trigger="poll"`, and the effective `TriageDecision` (from `simulated_decision` or default `notify=True`). |
+| Reference context | `waltz/kernel/store/inbox.py`: `WaltzStore.build_reference_context` | Always supplies read-only `upcoming_items`, `related_items`, and `pending_timers` inside `triage_context`. |
+| Wake payload synthesis | `waltz/kernel/payload.py`: `_PayloadMixin._synthesize_payload` | Generates `wake_payload_preview` using the evaluated `RouteConfig` (saved for `before`, draft for `after`), `trigger="poll"`, and a hypothetical `notify=True` decision selecting that item. |
 | Item lookup | `waltz/kernel/store/inbox.py`: `get_inbox_event` + new read-only `list_recent_inbox_events` | Loads stored items without calling `upsert_and_diff_events` or mutating `inbox_events`. |
 | Run lookup | `waltz/kernel/store/runs.py`: `get_run_detail`, `list_runs` | Extracts `changed_events` for `run_id` replay and summarizes recent runs for `waltz_list_inbox`. |
 
@@ -205,8 +194,8 @@ Define small frozen dataclasses and one entry point in `waltz/kernel/sandbox.py`
 - `TriagePreviewSnapshot`: `triage_context: str`, `matched_triage_rules: list[dict[str, str]]`, `matched_auto_actions: list[dict[str, str]]`, `wake_payload_preview: str`.
 - `TriagePreviewDiff`: `triage_context_changed: bool`, `wake_payload_changed: bool`, `added_triage_rules: list[str]`, `removed_triage_rules: list[str]`, `added_auto_actions: list[str]`, `removed_auto_actions: list[str]`.
 - `preview_triage(...)`:
-  1. Partitions resolved items into units (`[[item] for item in items]` when `per_item=True`, else `[items]`).
-  2. For each unit, optionally builds `reference_context` via `store.build_reference_context(...)`.
+  1. Iterates over each resolved `InboxItem` independently.
+  2. Builds `reference_context` via `store.build_reference_context(...)`.
   3. Builds `before` (`RouteConfig`) and optional `after` (draft `RouteConfig`) `TriagePreviewSnapshot` objects using `_build_triage_context` and `_synthesize_payload`.
   4. Computes `TriagePreviewDiff` when `draft_route` is provided.
 
@@ -232,11 +221,10 @@ No `FilterPort`, `DeliveryPort`, or `subprocess` dependency exists anywhere in `
 Document the two-step chat simulation loop in `skills/hermes-waltz/SKILL.md`:
 
 1. **Gather targets**: When the operator wants to add or edit `triage_instructions`, `triage_rules`, or `auto_actions`, call `waltz_list_inbox` to fetch recent stored events (or a specific `run_id`) for regression checking, and construct 1-3 `synthetic_items` matching the new scenario.
-2. **Preview exact kernel outputs**: Call `waltz_preview_triage` with `draft_settings` (`per_item: true` default). The kernel validates the draft and returns Before/After `triage_context` (including `<reference_context>`), matched rules, and `wake_payload_preview` in one call.
+2. **Preview exact kernel outputs**: Call `waltz_preview_triage` with `draft_settings`. The kernel validates the draft and returns per-item Before/After `triage_context` (including `<reference_context>`), matched rules, and `wake_payload_preview` in one call.
 3. **Simulate in chat**:
    - Using `triage_context` (Before vs. After), simulate how triage would judge each item (`notify`, `urgency`, `remind_before`, planned housekeeping) and highlight any conflicts with existing rules.
    - Using `wake_payload_preview`, simulate which existing or newly added `Pre-authorized Auto-Actions` would execute when the bound channel wakes.
-   - For multi-item batch previews where only a subset of items should wake, optionally call `waltz_preview_triage` again with `simulated_decision` (`selected_item_ids`) to verify exact Auto-Action source scoping.
 4. **Save on confirmation**: Only after the operator approves the simulated behavior, apply the draft via `waltz_configure`.
 
 ---
@@ -249,12 +237,12 @@ Following [Design 010 — Test Strategy, Pyramid, and Lightweight AC Mapping](01
 
 | AC ID | Req ID | Acceptance Criterion | Layer | Target Tests |
 | --- | --- | --- | --- | --- |
-| `TRG-AC-005` | `TRG-004` | `waltz_preview_triage` validates `draft_settings` with `waltz_configure` parity, composes per-item and batch Before vs. After `triage_context` (including `<reference_context>`), matched rules, and `_synthesize_payload` `wake_payload_preview` over synthetic items, stored `inbox_events`, or `run_id` replays (capped at 10 items), with zero LLM/subprocess calls and zero mutations to SQLite or `DeliveryPort`. | L1 | `tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`, `tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py` |
+| `TRG-AC-005` | `TRG-004` | `waltz_preview_triage` validates `draft_settings` (`triage_instructions`, `triage_rules`, `auto_actions`) with `waltz_configure` parity, composes per-item Before vs. After `triage_context` (including `<reference_context>`), matched rules, and `_synthesize_payload` `wake_payload_preview` over synthetic items, stored `inbox_events`, or `run_id` replays (capped at 10 items), with zero LLM/subprocess calls and zero mutations to SQLite or `DeliveryPort`. | L1 | `tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`, `tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py` |
 
 ### L1 & L2 Verification Plan
 
 - **L1 Kernel (`tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`)**:
-  - Per-item vs. batch partitioning, Before/After rule and payload diffs, `simulated_decision` scoping (`selected_item_ids`, `remind_before`), `run_id` replay, `list_recent_inbox_events` filtering/ordering, and zero SQLite row-count changes across all tables.
+  - Per-item preview composition, Before/After rule and payload diffs, `run_id` replay, `list_recent_inbox_events` filtering/Unicode search/ordering, and zero SQLite row-count changes across all tables.
   - Import graph check (`tests/waltz/kernel/test_import_graph.py`) verifying `waltz/kernel/sandbox.py` has zero Hermes runtime or `waltz/sources/` imports.
 - **L1 Adapter (`tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py`)**:
   - `waltz_list_inbox` and `waltz_preview_triage` schema validation, `draft_settings` allowlist and `apply_route_update` validation parity, 10-item cap enforcement, untrusted snippet wrapping, and verification that neither `FilterPort` nor `DeliveryPort` is invoked.
