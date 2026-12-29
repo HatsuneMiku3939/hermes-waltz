@@ -115,7 +115,7 @@ def _normalize_owner_home(owner_home: Path | str | None) -> Path | None:
     return owner_home if isinstance(owner_home, Path) else Path(raw)
 
 
-def _is_module_missing(exc: ImportError, expected_module: str) -> bool:
+def is_module_missing(exc: ImportError, expected_module: str) -> bool:
     """Return True only when *exc* indicates *expected_module* itself is absent."""
     if not isinstance(exc, ModuleNotFoundError) or not exc.name:
         return False
@@ -124,11 +124,11 @@ def _is_module_missing(exc: ImportError, expected_module: str) -> bool:
     return exc.name in valid_names
 
 
-def _import_hermes_constants() -> Any | None:
+def import_hermes_constants() -> Any | None:
     try:
         import hermes_constants
     except ImportError as exc:
-        if _is_module_missing(exc, "hermes_constants"):
+        if is_module_missing(exc, "hermes_constants"):
             return None
         raise
     return hermes_constants
@@ -138,7 +138,7 @@ def _import_secret_scope() -> Any | None:
     try:
         import agent.secret_scope as secret_scope
     except ImportError as exc:
-        if _is_module_missing(exc, "agent.secret_scope"):
+        if is_module_missing(exc, "agent.secret_scope"):
             return None
         raise
     return secret_scope
@@ -211,7 +211,7 @@ def resolve_hermes_home(owner_home: Path | str | None = None) -> Path:
     if explicit is not None:
         return explicit
 
-    hermes_constants = _import_hermes_constants()
+    hermes_constants = import_hermes_constants()
     if hermes_constants is None:
         raw_env = os.environ.get("HERMES_HOME", "").strip()
         return Path(raw_env) if raw_env else Path.home() / ".hermes"
@@ -222,7 +222,7 @@ def resolve_hermes_home(owner_home: Path | str | None = None) -> Path:
 
 def _is_process_home(home: Path) -> bool:
     """Return True when *home* canonically matches the gateway's launch home."""
-    hermes_constants = _import_hermes_constants()
+    hermes_constants = import_hermes_constants()
     if hermes_constants is None:
         raise RuntimeError("hermes_constants is unavailable for process home comparison")
     get_routing_process_hermes_home = _require_callable(
@@ -244,7 +244,7 @@ def bind_profile_scope(
     acquired token in reverse order via ``ExitStack``, even on partial setup
     failure or body exception. Never mutates ``os.environ`` or caller mappings.
     """
-    hermes_constants = _import_hermes_constants()
+    hermes_constants = import_hermes_constants()
     secret_scope = _import_secret_scope()
 
     if hermes_constants is None and secret_scope is None:
@@ -591,7 +591,7 @@ def build_subprocess_env(
     env["HERMES_HOME"] = expected_home
 
     with bind_profile_scope(canonical_owner_home):
-        hermes_constants = _import_hermes_constants()
+        hermes_constants = import_hermes_constants()
         if hermes_constants is None:
             return env
         apply_subprocess_home_env = _require_callable(hermes_constants, "apply_subprocess_home_env")
@@ -673,7 +673,7 @@ def resolve_cli_profile_args(owner_home: Path | str) -> list[str]:
     if normalized_owner is None:
         raise ValueError("owner_home must be a non-empty path")
 
-    hermes_constants = _import_hermes_constants()
+    hermes_constants = import_hermes_constants()
     if hermes_constants is None:
         return []
 
@@ -698,6 +698,8 @@ def resolve_cli_profile_args(owner_home: Path | str) -> list[str]:
 __all__ = [
     "bind_profile_scope",
     "build_subprocess_env",
+    "import_hermes_constants",
+    "is_module_missing",
     "resolve_cli_profile_args",
     "resolve_hermes_home",
 ]
