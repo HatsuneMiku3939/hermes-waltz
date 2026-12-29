@@ -41,6 +41,7 @@ _VALID_FULL_URGENCIES = frozenset({"high", "medium", "normal", "low"})
 _DEFAULT_MEMORY_MAX_CHARS = 2500
 _MEMORY_FILES = ("USER.md", "MEMORY.md")
 _SESSION_CLEANUP_TIMEOUT_SEC = 15.0
+WALTZ_FULL_TRIAGE_ACTIVE_ENV = "WALTZ_FULL_TRIAGE_ACTIVE"
 # Standard inference provider API keys that may be injected via process env
 # (e.g. systemd Environment=, Docker -e, op run) rather than .env.
 # build_subprocess_env forwards these strictly for a verified launch/process home.
@@ -493,6 +494,8 @@ class HermesTriageFilter:
         cwd = trimmed_workspace if trimmed_workspace and Path(trimmed_workspace).is_dir() else None
         captured_stderr: str | bytes | None = None
         chat_succeeded = False
+        triage_env = dict(child_env)
+        triage_env[WALTZ_FULL_TRIAGE_ACTIVE_ENV] = "1"
         try:
             try:
                 proc = self._subprocess_runner(
@@ -502,7 +505,7 @@ class HermesTriageFilter:
                     timeout=effective_timeout,
                     check=False,
                     cwd=cwd,
-                    env=dict(child_env),
+                    env=triage_env,
                 )
             except subprocess.TimeoutExpired as exc:
                 captured_stderr = getattr(exc, "stderr", None)

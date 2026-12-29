@@ -1617,6 +1617,31 @@ class TestHermesTriageFilter(unittest.TestCase):
             cm.output,
         )
 
+    def test_full_mode_injects_active_marker_only_into_chat_subprocess(self) -> None:
+        item = _make_item("gmail", "msg-marker", "Marker check")
+        recorded: list[tuple[list[str], dict[str, str]]] = []
+
+        def _fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            recorded.append((list(cmd), dict(kwargs.get("env") or {})))
+            if "chat" in cmd:
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout='{"notify": false, "urgency": "low", "reason": "ok", "selected_item_ids": []}',
+                    stderr="session_id: local-marker-1\n",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+        triage_filter = HermesTriageFilter(
+            hermes_bin="hermes",
+            subprocess_runner=_fake_runner,
+        )
+        decision = triage_filter.triage("personal", [item], "route=personal", triage_mode="full")
+        self.assertFalse(decision.should_notify)
+        self.assertEqual(len(recorded), 2)
+        self.assertEqual(recorded[0][1].get("WALTZ_FULL_TRIAGE_ACTIVE"), "1")
+        self.assertNotIn("WALTZ_FULL_TRIAGE_ACTIVE", recorded[1][1])
+
 
 if __name__ == "__main__":
     unittest.main()

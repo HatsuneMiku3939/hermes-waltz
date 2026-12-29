@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from waltz.hermes_adapter.config import (
     _parse_default_triage_timeout_sec,
 )
 from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+from waltz.hermes_adapter.filter_port import WALTZ_FULL_TRIAGE_ACTIVE_ENV
 from waltz.hermes_adapter.profile_scope import bind_profile_scope
 from waltz.hermes_adapter.tool_schemas import (
     _WALTZ_BIND_SCHEMA,
@@ -73,6 +75,12 @@ def _json_dumps(payload: dict[str, Any]) -> str:
 
 def _error_json(error: str, message: str, **extra: Any) -> str:
     return _json_dumps({"ok": False, "error": error, "message": message, **extra})
+
+
+def _is_full_triage_active() -> bool:
+    """Return True when running inside a Full Triage subprocess."""
+    raw = os.environ.get(WALTZ_FULL_TRIAGE_ACTIVE_ENV, "").strip().lower()
+    return raw not in ("", "0", "false", "no")
 
 
 def _wake_result_to_dict(result: WakeResult) -> dict[str, Any]:
@@ -237,7 +245,18 @@ class _ToolsAdapterMixin:
         self,
         args: dict[str, Any],
     ) -> tuple[str, RouteConfig | None, str, str | None]:
-        """Verify delegated-child guard, route existence, and session key in strict order."""
+        """Verify full-triage guard, delegated-child guard, route existence, and session key."""
+        if _is_full_triage_active():
+            return (
+                "",
+                None,
+                "",
+                _error_json(
+                    "FULL_TRIAGE_FORBIDDEN",
+                    "waltz_bind cannot be called during a Full Triage run.",
+                ),
+            )
+
         in_delegated_child_fn = getattr(self.ctx, "in_delegated_child", None)
         if callable(in_delegated_child_fn) and in_delegated_child_fn() is True:
             return (
@@ -663,6 +682,11 @@ class _ToolsAdapterMixin:
     def handle_configure(self, args: dict[str, Any], **kwargs: Any) -> str:
         """Tool handler for waltz_configure."""
         del kwargs
+        if _is_full_triage_active():
+            return _error_json(
+                "FULL_TRIAGE_FORBIDDEN",
+                "waltz_configure cannot be called during a Full Triage run.",
+            )
         raw_route_id = args.get("route_id")
         if not isinstance(raw_route_id, str) or not raw_route_id.strip():
             return _json_dumps(
