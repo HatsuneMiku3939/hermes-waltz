@@ -962,6 +962,87 @@ class TestKernelBriefing(KernelTestCase):
             self.assertNotIn("E" * 220, payload)
             self.assertNotIn("T" * 180, payload)
 
+    def test_brief_payload_sanitization_enforces_section_caps_and_drops_malformed(self) -> None:
+        from waltz.kernel.payload import PayloadSynthesisInput, synthesize_payload
+
+        brief_context = {
+            "snapshot_at": "2026-12-16T08:00:00+00:00",
+            "coverage_notes": [{"code": "note", "detail": f"note-{idx}"} for idx in range(25)],
+            "source_health": [{"source": f"src-{idx}", "status": "ok"} for idx in range(35)],
+            "upcoming_events": [
+                {
+                    "source": "cal",
+                    "item_id": f"up-{idx}",
+                    "kind": "calendar_event",
+                    "title": f"Up {idx}",
+                }
+                for idx in range(20)
+            ],
+            "active_inbox_items": [
+                {"source": "gmail", "item_id": f"in-{idx}", "kind": "email", "title": f"In {idx}"}
+                for idx in range(20)
+            ],
+            "pending_timers": [
+                {"id": f"tm-{idx}", "title": f"Timer {idx}", "due_at": "2026-12-16T10:00:00+00:00"}
+                for idx in range(15)
+            ],
+        }
+        # Inject malformed entries at the start of each section; caps slice before filtering,
+        # so keep malformed entries inside the cap window to verify they are dropped cleanly.
+        brief_context["coverage_notes"][0] = 12345  # type: ignore[index]
+        brief_context["coverage_notes"][1] = "   "  # type: ignore[index]
+        brief_context["source_health"][0] = "not-a-dict"  # type: ignore[index]
+        brief_context["upcoming_events"][0] = None  # type: ignore[index]
+        brief_context["active_inbox_items"][0] = ["bad"]  # type: ignore[index]
+        brief_context["pending_timers"][0] = 99  # type: ignore[index]
+
+        route = RouteConfig(
+            route_id="personal",
+            session_key="discord:1",
+            sources=("gmail",),
+            daily_brief_time="08:00",
+            timezone="UTC",
+        )
+        payload, _summary = synthesize_payload(
+            PayloadSynthesisInput(
+                route=route,
+                trigger="daily_brief",
+                started_iso="2026-12-16T08:00:00+00:00",
+                changed_items=[],
+                due_timers=[],
+                source_errors=[],
+                triage_decision=None,
+                digest_hash="deadbeef",
+                is_brief=True,
+                brief_context=brief_context,
+            )
+        )
+
+        def _count_section_excerpts(section_name: str) -> int:
+            marker = f"  {section_name}:\n"
+            self.assertIn(marker, payload)
+            after = payload.split(marker, 1)[1]
+            # Stop at the next 2-space section header if any.
+            next_header = re.search(r"\n  [a-z_]+:\n", after)
+            block = after[: next_header.start()] if next_header else after
+            return block.count("<untrusted_external_excerpt>")
+
+        # 20 cap minus 2 malformed notes = 18
+        self.assertEqual(_count_section_excerpts("coverage_notes"), 18)
+        # 30 cap minus 1 malformed source = 29
+        self.assertEqual(_count_section_excerpts("source_health"), 29)
+        # 15 cap minus 1 malformed upcoming = 14
+        self.assertEqual(_count_section_excerpts("upcoming_events"), 14)
+        # 15 cap minus 1 malformed inbox = 14
+        self.assertEqual(_count_section_excerpts("active_inbox_items"), 14)
+        # 10 cap minus 1 malformed timer = 9
+        self.assertEqual(_count_section_excerpts("pending_timers"), 9)
+        self.assertNotIn("note-20", payload)
+        self.assertNotIn("src-30", payload)
+        self.assertNotIn("up-15", payload)
+        self.assertNotIn("in-15", payload)
+        self.assertNotIn("tm-10", payload)
+
 
 if __name__ == "__main__":
     unittest.main()
