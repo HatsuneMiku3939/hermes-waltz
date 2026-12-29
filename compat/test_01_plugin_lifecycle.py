@@ -1,4 +1,4 @@
-"""Acceptance Test 1: Release CLI validation, plugin load, 7 tools + skill, scheduler unload, and session bind."""
+"""Acceptance Test 1: Release CLI validation, plugin load, 9 tools + skill, scheduler unload, and session bind."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ EXPECTED_TOOLS = frozenset(
         "waltz_configure",
         "waltz_record_triage",
         "waltz_get_wake_payload",
+        "waltz_list_inbox",
+        "waltz_preview_triage",
     }
 )
 
@@ -118,7 +120,7 @@ def test_01_plugin_load_registrations_session_bind_and_clean_unload(
     tmp_path: Path,
     evidence_recorder: EvidenceRecorder,
 ) -> None:
-    """Real PluginManager discovery, 7 tools + operator skill, session context bind, and clean unload."""
+    """Real PluginManager discovery, 9 tools + operator skill, session context bind, and clean unload."""
     profile = create_isolated_profile(
         tmp_path / "lifecycle",
         config=compat_config,
@@ -140,7 +142,7 @@ def test_01_plugin_load_registrations_session_bind_and_clean_unload(
             f"hermes-waltz not loaded; loaded plugins: {sorted(manager._plugins)}"
         )
 
-        # Verify all 7 Waltz tools are registered in the real upstream tool registry.
+        # Verify all 9 Waltz tools are registered in the real upstream tool registry.
         registered_tools = {name for name in EXPECTED_TOOLS if registry.get_entry(name) is not None}
         assert registered_tools == EXPECTED_TOOLS, (
             f"Missing registered Waltz tools: {EXPECTED_TOOLS - registered_tools}"

@@ -418,3 +418,128 @@ _WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
     "required": ["outbox_id"],
     "additionalProperties": False,
 }
+
+_PREVIEW_RULE_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string", "maxLength": 120},
+        "enabled": {"type": "boolean", "default": True},
+        "sources": {"type": "array", "items": {"type": "string"}},
+        "instruction": {"type": "string", "maxLength": 3000},
+    },
+    "required": ["title", "instruction"],
+    "additionalProperties": False,
+}
+
+_WALTZ_LIST_INBOX_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": (
+                "Optional logical route_id. Resolves to the route bound to the calling session "
+                "when omitted."
+            ),
+        },
+        "source": {
+            "type": "string",
+            "description": "Optional case-insensitive source filter (e.g. 'gmail').",
+        },
+        "query": {
+            "type": "string",
+            "maxLength": 200,
+            "description": (
+                "Optional case-insensitive substring search (max 200 chars) matching item_id or "
+                "decoded item metadata (title/subject/summary, snippet, participants, status)."
+            ),
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20,
+            "description": "Maximum number of stored inbox items to return (1-50, default 20).",
+        },
+        "include_runs": {
+            "type": "boolean",
+            "default": False,
+            "description": "When true, also return up to 10 recent run summaries for the route.",
+        },
+    },
+    "additionalProperties": False,
+}
+
+_WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": (
+                "Optional logical route_id. Resolves to the route bound to the calling session "
+                "when omitted."
+            ),
+        },
+        "item_ids": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "item_id": {"type": "string"},
+                },
+                "required": ["source", "item_id"],
+                "additionalProperties": False,
+            },
+            "description": "Stored inbox_events keys to load and preview.",
+        },
+        "run_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional prior run_id whose changed/reminder-due items to replay.",
+        },
+        "synthetic_items": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "item_id": {"type": "string"},
+                    "kind": {"type": "string"},
+                    "title": {"type": "string"},
+                    "snippet": {"type": "string"},
+                    "timestamp": {"type": "string"},
+                    "status": {"type": "string"},
+                    "metadata": {"type": "object"},
+                },
+                "required": ["source"],
+                "additionalProperties": False,
+            },
+            "description": "Optional ad-hoc synthetic items to preview (total items <= 10).",
+        },
+        "draft_settings": {
+            "type": "object",
+            "properties": {
+                "triage_instructions": {"type": ["string", "null"], "maxLength": 10000},
+                "triage_rules": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": _PREVIEW_RULE_ITEM_SCHEMA,
+                },
+                "auto_actions": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": _PREVIEW_RULE_ITEM_SCHEMA,
+                },
+            },
+            "additionalProperties": False,
+            "description": (
+                "Optional unsaved policy draft (triage_instructions, triage_rules, auto_actions) "
+                "validated with waltz_configure parity without writing to SQLite."
+            ),
+        },
+    },
+    "additionalProperties": False,
+}
