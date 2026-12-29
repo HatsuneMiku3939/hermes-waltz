@@ -341,14 +341,14 @@ def preview_triage(
         )
 
     started_iso = format_utc_timestamp(now_utc)
+    snapshot = store.load_reference_context_snapshot(
+        route.route_id,
+        now_utc=now_utc,
+        route_timezone=route.timezone,
+    )
     results: list[ItemPreviewResult] = []
     for item in items:
-        reference_context = store.build_reference_context(
-            route.route_id,
-            changed_items=[item],
-            now_utc=now_utc,
-            route_timezone=route.timezone,
-        )
+        reference_context = snapshot.assemble(changed_items=[item])
         digest_hash = compute_digest_hash(
             route_id=route.route_id,
             changed_items=[item],

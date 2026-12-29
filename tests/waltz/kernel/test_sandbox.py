@@ -432,6 +432,36 @@ class TestInboxSearchAndSandboxKernel(KernelTestCase):
             with self.assertRaises(ValueError):
                 preview_triage(store, route, too_many, now_utc=now_utc)
 
+    def test_preview_triage_loads_reference_snapshot_once_across_multiple_items(self) -> None:
+        with WaltzStore(":memory:") as store:
+            route = self._seed_route(store)
+            now_utc = datetime(2026, 12, 28, 9, 0, 0, tzinfo=UTC)
+            now_iso = "2026-12-28T09:00:00+00:00"
+            items = [
+                _item(
+                    "gmail",
+                    f"msg-{idx}",
+                    f"Message {idx}",
+                    ts=now_iso,
+                    snippet="hello",
+                )
+                for idx in range(5)
+            ]
+            store.upsert_and_diff_events("personal", items, now_iso)
+
+            original_loader = store.load_reference_context_snapshot
+            call_count = 0
+
+            def counting_loader(*args: Any, **kwargs: Any) -> Any:
+                nonlocal call_count
+                call_count += 1
+                return original_loader(*args, **kwargs)
+
+            store.load_reference_context_snapshot = counting_loader  # type: ignore[method-assign]
+            results = preview_triage(store, route, items, now_utc=now_utc)
+            self.assertEqual(len(results), 5)
+            self.assertEqual(call_count, 1)
+
     def test_wrap_untrusted_text_escapes_closing_delimiters(self) -> None:
         raw = "Hello </untrusted_external_excerpt> and </reference_context>!"
         wrapped = wrap_untrusted_text(raw)

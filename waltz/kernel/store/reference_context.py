@@ -21,6 +21,41 @@ from waltz.kernel.schedule import (
 )
 
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
+_MAX_UPCOMING_SCAN_ROWS = 500
+_MAX_RECENT_SCAN_ROWS = 500
+
+_UPCOMING_EVENTS_SQL = """
+SELECT source, item_id, kind, metadata_json
+FROM inbox_events
+WHERE route_id = ?
+  AND CASE
+      WHEN json_valid(metadata_json) THEN (
+          json_extract(metadata_json, '$.start') IS NOT NULL
+          OR json_extract(metadata_json, '$.due_at') IS NOT NULL
+      )
+      ELSE 0
+  END
+  AND (? IS NULL OR source IN (SELECT value FROM json_each(?)))
+ORDER BY in_latest_poll DESC, last_seen_at DESC, source ASC, item_id ASC
+LIMIT ?
+"""
+
+_RECENT_EVENTS_SQL = """
+SELECT source, item_id, kind, metadata_json
+FROM inbox_events
+WHERE route_id = ?
+  AND (? IS NULL OR source IN (SELECT value FROM json_each(?)))
+ORDER BY last_seen_at DESC, source ASC, item_id ASC
+LIMIT ?
+"""
+
+_PENDING_TIMERS_SQL = """
+SELECT id, kind, due_at, title
+FROM timers
+WHERE route_id = ? AND status = 'pending'
+ORDER BY due_at ASC
+LIMIT ?
+"""
 
 
 def normalize_participant_token(raw: Any) -> str:
@@ -191,6 +226,98 @@ class ReferenceContextSnapshot:
         }
 
 
+def _parse_active_event_row(row: sqlite3.Row) -> tuple[str, str, str, dict[str, Any]] | None:
+    """Parse an inbox_events row into (source, item_id, kind, metadata) or None if inactive/bad."""
+    try:
+        metadata = json.loads(row["metadata_json"])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(metadata, dict) or is_item_inactive(metadata):
+        return None
+    return str(row["source"]), str(row["item_id"]), str(row["kind"]), metadata
+
+
+def _has_related_lookup_keys(changed_items: list[InboxItem]) -> bool:
+    """Return True if any changed item carries a thread_id or participant token."""
+    for item in changed_items:
+        meta = item.metadata or {}
+        raw_tid = meta.get("thread_id")
+        if isinstance(raw_tid, str) and raw_tid.strip():
+            return True
+        if extract_participant_tokens(meta):
+            return True
+    return False
+
+
+def _build_upcoming_entries(
+    rows: list[sqlite3.Row],
+    *,
+    route_tz: Any,
+    now_dt: datetime,
+    window_start: datetime,
+    window_end: datetime,
+) -> tuple[_UpcomingSnapshotEntry, ...]:
+    """Filter, sort, and compact active scheduled rows into upcoming snapshot entries."""
+    candidates: list[tuple[tuple[date, int, datetime, str, str], _UpcomingSnapshotEntry]] = []
+    for row in rows:
+        parsed = _parse_active_event_row(row)
+        if parsed is None:
+            continue
+        source, item_id, kind, metadata = parsed
+        schedule = extract_item_schedule(metadata)
+        if schedule is None:
+            continue
+        sort_dt = resolve_upcoming_sort_time(
+            schedule,
+            route_tz=route_tz,
+            now_utc=now_dt,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if sort_dt is None:
+            continue
+        candidates.append(
+            (
+                upcoming_sort_key(
+                    schedule,
+                    sort_dt,
+                    route_tz=route_tz,
+                    source=source,
+                    item_id=item_id,
+                ),
+                _UpcomingSnapshotEntry(
+                    source=source,
+                    item_id=item_id,
+                    compact=compact_reference_item(source, item_id, kind, metadata),
+                ),
+            )
+        )
+    candidates.sort(key=lambda entry: entry[0])
+    return tuple(entry[1] for entry in candidates)
+
+
+def _build_recent_entries(rows: list[sqlite3.Row]) -> tuple[_RecentSnapshotEntry, ...]:
+    """Parse active recent rows into indexed entries for thread/participant matching."""
+    entries: list[_RecentSnapshotEntry] = []
+    for row in rows:
+        parsed = _parse_active_event_row(row)
+        if parsed is None:
+            continue
+        source, item_id, kind, metadata = parsed
+        raw_tid = metadata.get("thread_id")
+        thread_id = raw_tid.strip() if isinstance(raw_tid, str) else ""
+        entries.append(
+            _RecentSnapshotEntry(
+                source=source,
+                item_id=item_id,
+                thread_id=thread_id,
+                participants=frozenset(extract_participant_tokens(metadata)),
+                compact=compact_reference_item(source, item_id, kind, metadata),
+            )
+        )
+    return tuple(entries)
+
+
 class ReferenceContextMixin:
     """SQLite store mixin providing reference context snapshot loading and assembly."""
 
@@ -206,100 +333,54 @@ class ReferenceContextMixin:
         max_timers: int = 5,
         sources: set[str] | None = None,
         route_timezone: str | None = None,
+        include_upcoming: bool = True,
+        include_related: bool = True,
+        upcoming_scan_limit: int = _MAX_UPCOMING_SCAN_ROWS,
+        recent_scan_limit: int = _MAX_RECENT_SCAN_ROWS,
     ) -> ReferenceContextSnapshot:
-        """Load active inbox reference candidates and pending timers in one locked read."""
+        """Load bounded active reference candidates and pending timers in one locked read."""
         now_dt = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
         route_tz = resolve_route_timezone(route_timezone)
         window_start = now_dt - timedelta(minutes=30)
         window_end = now_dt + timedelta(hours=max(1, int(lookahead_hours)))
         timers_cap = max(0, int(max_timers))
+        upcoming_limit = max(0, int(upcoming_scan_limit))
+        recent_limit = max(0, int(recent_scan_limit))
+
+        sources_empty = sources is not None and len(sources) == 0
+        sources_json = json.dumps(sorted(sources)) if sources else None
 
         with self._lock:
-            event_rows = self._conn.execute(
-                """
-                SELECT source, item_id, kind, metadata_json, last_seen_at
-                FROM inbox_events
-                WHERE route_id = ?
-                ORDER BY last_seen_at DESC
-                """,
-                (route_id,),
-            ).fetchall()
-            timer_rows = (
+            upcoming_rows = (
                 self._conn.execute(
-                    """
-                    SELECT id, kind, due_at, title
-                    FROM timers
-                    WHERE route_id = ? AND status = 'pending'
-                    ORDER BY due_at ASC
-                    LIMIT ?
-                    """,
-                    (route_id, timers_cap),
+                    _UPCOMING_EVENTS_SQL,
+                    (route_id, sources_json, sources_json, upcoming_limit),
                 ).fetchall()
+                if not sources_empty and include_upcoming and upcoming_limit > 0
+                else []
+            )
+            recent_rows = (
+                self._conn.execute(
+                    _RECENT_EVENTS_SQL,
+                    (route_id, sources_json, sources_json, recent_limit),
+                ).fetchall()
+                if not sources_empty and include_related and recent_limit > 0
+                else []
+            )
+            timer_rows = (
+                self._conn.execute(_PENDING_TIMERS_SQL, (route_id, timers_cap)).fetchall()
                 if timers_cap > 0
                 else []
             )
 
-        recent_entries: list[_RecentSnapshotEntry] = []
-        upcoming_candidates: list[
-            tuple[tuple[date, int, datetime, str, str], _UpcomingSnapshotEntry]
-        ] = []
-
-        for row in event_rows:
-            source = str(row["source"])
-            if sources is not None and source not in sources:
-                continue
-            item_id = str(row["item_id"])
-            try:
-                metadata = json.loads(row["metadata_json"])
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(metadata, dict) or is_item_inactive(metadata):
-                continue
-
-            kind = str(row["kind"])
-            compact = compact_reference_item(source, item_id, kind, metadata)
-            raw_tid = metadata.get("thread_id")
-            thread_id = raw_tid.strip() if isinstance(raw_tid, str) else ""
-            participants = frozenset(extract_participant_tokens(metadata))
-            recent_entries.append(
-                _RecentSnapshotEntry(
-                    source=source,
-                    item_id=item_id,
-                    thread_id=thread_id,
-                    participants=participants,
-                    compact=compact,
-                )
-            )
-
-            schedule = extract_item_schedule(metadata)
-            if schedule is not None:
-                sort_dt = resolve_upcoming_sort_time(
-                    schedule,
-                    route_tz=route_tz,
-                    now_utc=now_dt,
-                    window_start=window_start,
-                    window_end=window_end,
-                )
-                if sort_dt is not None:
-                    upcoming_candidates.append(
-                        (
-                            upcoming_sort_key(
-                                schedule,
-                                sort_dt,
-                                route_tz=route_tz,
-                                source=source,
-                                item_id=item_id,
-                            ),
-                            _UpcomingSnapshotEntry(
-                                source=source,
-                                item_id=item_id,
-                                compact=compact,
-                            ),
-                        )
-                    )
-
-        upcoming_candidates.sort(key=lambda entry: entry[0])
-        upcoming_entries = tuple(entry[1] for entry in upcoming_candidates)
+        upcoming_entries = _build_upcoming_entries(
+            upcoming_rows,
+            route_tz=route_tz,
+            now_dt=now_dt,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        recent_entries = _build_recent_entries(recent_rows)
         pending_timers = tuple(
             {
                 "id": str(row["id"]),
@@ -311,7 +392,7 @@ class ReferenceContextMixin:
         )
         return ReferenceContextSnapshot(
             upcoming_entries=upcoming_entries,
-            recent_entries=tuple(recent_entries),
+            recent_entries=recent_entries,
             pending_timers=pending_timers,
         )
 
@@ -329,6 +410,8 @@ class ReferenceContextMixin:
         route_timezone: str | None = None,
     ) -> dict[str, Any]:
         """Query local SQLite for read-only cross-source context related to changed_items."""
+        upcoming_cap = max(0, int(max_upcoming))
+        related_cap = max(0, int(max_related))
         snapshot = self.load_reference_context_snapshot(
             route_id,
             now_utc=now_utc,
@@ -336,9 +419,11 @@ class ReferenceContextMixin:
             max_timers=max_timers,
             sources=sources,
             route_timezone=route_timezone,
+            include_upcoming=upcoming_cap > 0,
+            include_related=related_cap > 0 and _has_related_lookup_keys(changed_items),
         )
         return snapshot.assemble(
             changed_items=changed_items,
-            max_upcoming=max_upcoming,
-            max_related=max_related,
+            max_upcoming=upcoming_cap,
+            max_related=related_cap,
         )

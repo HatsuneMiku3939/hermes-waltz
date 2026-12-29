@@ -144,7 +144,32 @@ class _SchemaStoreMixin:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.executescript(_SCHEMA_SQL)
             self._migrate_schema()
+            self._ensure_indexes()
             self._conn.commit()
+
+    def _ensure_indexes(self) -> None:
+        """Create performance indexes that depend on migrated columns (e.g. in_latest_poll)."""
+        self._conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_inbox_events_route_last_seen
+            ON inbox_events (route_id, last_seen_at DESC, source ASC, item_id ASC)
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_inbox_events_route_scheduled
+            ON inbox_events (
+                route_id, in_latest_poll DESC, last_seen_at DESC, source ASC, item_id ASC
+            )
+            WHERE CASE
+                WHEN json_valid(metadata_json) THEN (
+                    json_extract(metadata_json, '$.start') IS NOT NULL
+                    OR json_extract(metadata_json, '$.due_at') IS NOT NULL
+                )
+                ELSE 0
+            END
+            """
+        )
 
     def _migrate_schema(self) -> None:
         columns = {

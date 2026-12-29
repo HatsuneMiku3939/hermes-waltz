@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from waltz.kernel.models import InboxItem, RouteConfig, compute_snapshot_hash
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
@@ -219,3 +221,87 @@ def test_snapshot_assemble_excludes_changed_keys_before_slicing_and_isolates_mut
         ctx_first["upcoming_items"][0]["participants"].append("mutated@example.com")
         ctx_second = snapshot.assemble(changed_items=[cal_items[1]], max_upcoming=10, max_related=5)
         assert "mutated@example.com" not in ctx_second["upcoming_items"][0]["participants"]
+
+
+def test_high_volume_emails_do_not_evict_older_upcoming_events_or_tasks() -> None:
+    now = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    old_seen_iso = format_utc_timestamp(now - timedelta(days=5))
+    recent_seen_iso = format_utc_timestamp(now)
+    with WaltzStore(":memory:") as store:
+        _seed_route(store, old_seen_iso)
+        old_cal = _make_item(
+            "googlecalendar",
+            "cal-old-seen",
+            "calendar_event",
+            {
+                "summary": "Board Review",
+                "start": format_utc_timestamp(now + timedelta(hours=2)),
+            },
+        )
+        old_task = _make_item(
+            "googletasks",
+            "task-old-seen",
+            "google_task",
+            {
+                "title": "Submit quarterly report",
+                "due_at": format_utc_timestamp(now + timedelta(hours=4)),
+            },
+        )
+        store.upsert_and_diff_events("personal", [old_cal, old_task], old_seen_iso)
+
+        # Flood inbox_events with >500 newer emails so a naive last_seen_at LIMIT 500 would evict.
+        emails = [
+            _make_item(
+                "gmail",
+                f"mail-{idx:04d}",
+                "email",
+                {"subject": f"Bulk notice {idx}", "sender": "bulk@example.com"},
+            )
+            for idx in range(520)
+        ]
+        store.upsert_and_diff_events("personal", emails, recent_seen_iso)
+
+        ctx = store.build_reference_context(
+            "personal",
+            changed_items=[emails[-1]],
+            now_utc=now,
+            lookahead_hours=12,
+            route_timezone="Asia/Tokyo",
+        )
+        upcoming_ids = [entry["item_id"] for entry in ctx["upcoming_items"]]
+        assert upcoming_ids == ["cal-old-seen", "task-old-seen"]
+
+
+def test_legacy_db_without_in_latest_poll_migrates_and_creates_reference_indexes(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE inbox_events (
+            route_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            snapshot_hash TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            revision INTEGER NOT NULL DEFAULT 1,
+            processed_revision INTEGER NOT NULL DEFAULT 0,
+            notified_revision INTEGER NOT NULL DEFAULT 0,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            reported_hash TEXT,
+            PRIMARY KEY (route_id, source, item_id)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with WaltzStore(db_path) as store:
+        indexes = {
+            row["name"] for row in store._conn.execute("PRAGMA index_list(inbox_events)").fetchall()
+        }
+        assert "idx_inbox_events_route_last_seen" in indexes
+        assert "idx_inbox_events_route_scheduled" in indexes
