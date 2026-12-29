@@ -18,7 +18,7 @@ The active Hermes chat session simulates triage decisions from `triage_context` 
 - [x] (2026-12-29 04:30Z) Authored active ExecPlan in `docs/exec-plans/active/triage-sandbox.md` and incorporated independent codebase review fixes.
 - [x] (2026-12-29 04:45Z) Milestone 1: Implemented read-only `list_recent_inbox_events` in `waltz/kernel/store/inbox.py`, module-level `synthesize_payload` in `waltz/kernel/payload.py`, pure `waltz/kernel/sandbox.py`, and L1 kernel tests (`tests/waltz/kernel/test_sandbox.py`).
 - [x] (2026-12-29 05:00Z) Milestone 2: Registered `waltz_list_inbox` and `waltz_preview_triage` in `waltz/hermes_adapter/tools.py`, `waltz/hermes_adapter/tool_schemas.py`, and `plugin.yaml`, and updated L1 adapter tests (`test_sandbox_tools.py`, `test_tool_schemas.py`, `test_plugin.py`) plus `compat/test_01_plugin_lifecycle.py` (7 -> 9 tools).
-- [ ] Milestone 3: Update `skills/hermes-waltz/SKILL.md` and `docs/testing/acceptance-criteria.md` (`TRG-AC-005`, `SEC-AC-005`), verify full L1/L2 checks, and archive this plan to `docs/exec-plans/completed/`.
+- [x] (2026-12-29 06:05Z) Milestone 3: Updated `skills/hermes-waltz/SKILL.md`, `docs/testing/acceptance-criteria.md` (`TRG-AC-005`, `SEC-AC-005`), and archived this plan to `docs/exec-plans/completed/2026-12-triage-sandbox.md`.
 
 ## Surprises & Discoveries
 
@@ -58,7 +58,14 @@ The active Hermes chat session simulates triage decisions from `triage_context` 
 
 ## Outcomes & Retrospective
 
-Not started yet. Update this section after each milestone lands and when the plan moves to `docs/exec-plans/completed/`.
+All three milestones are complete and verified:
+
+- Design and ExecPlan landed in PR #196 (`docs/prd/003-sources-triage-automation.md`, `docs/design/011-triage-sandbox.md`, `docs/exec-plans/active/triage-sandbox.md`).
+- Milestone 1 landed in PR #198 (`waltz/kernel/store/inbox.py`, `waltz/kernel/payload.py`, `waltz/kernel/sandbox.py`, `tests/waltz/kernel/test_sandbox.py`) with zero SQLite mutations and verified kernel layer isolation.
+- Milestone 2 landed in PR #199 (`waltz/hermes_adapter/tool_schemas.py`, `waltz/hermes_adapter/tools.py`, `plugin.yaml`, `tests/waltz/hermes_adapter/test_sandbox_tools.py`, `test_tool_schemas.py`, `test_plugin.py`, `compat/test_01_plugin_lifecycle.py`) with L1 and L2 Hermes Compat suites passing for all 9 registered tools.
+- Milestone 3 updated `skills/hermes-waltz/SKILL.md`, recorded `TRG-AC-005` and updated `SEC-AC-005` in `docs/testing/acceptance-criteria.md`, and archived this plan.
+
+Key lesson: shifting from a subprocess-executing sandbox to pure deterministic kernel previews (`waltz_list_inbox` + `waltz_preview_triage` returning single effective per-item outputs plus compact `diff`) cut complexity and eliminated `full`-mode external side-effect risks while preserving exact Stage 3/Stage 4 fidelity. Follow-up `MAX_SNIPPET_LENGTH` tuning remains tracked separately in GitHub issue #197.
 
 ## Context and Orientation
 
