@@ -27,7 +27,7 @@ Spawning `ctx.llm` or `hermes chat --oneshot -Q` inside a sandbox tool would dup
 - Provide a read-only chat tool (`waltz_list_inbox`) to inspect recent `inbox_events` and recent `runs` for a bound route so operators and agents can pick concrete replay targets.
 - Provide a deterministic, zero-LLM preview tool (`waltz_preview_triage`) that accepts synthetic items, stored `inbox_events` (`item_ids`), or a past `run_id`, plus optional unsaved `draft_settings`.
 - Validate `draft_settings` through the exact same validation pipeline as `waltz_configure` (`waltz/sources/validation/apply.py`) on an in-memory copy of `RouteConfig`.
-- Always evaluate **per item** and compare **Before vs. After** (when `draft_settings` is supplied) so rule matching and wake payload differences on individual items stay clear.
+- Always evaluate **per item** and return one effective preview (draft when `draft_settings` is supplied, otherwise saved settings) plus a lightweight `diff` against saved settings, avoiding duplicated full-text contexts in chat.
 - Reuse the kernel's production context composer (`waltz/kernel/triage.py`), reference context builder (`waltz/kernel/store/inbox.py`), and wake payload synthesizer (`waltz/kernel/payload.py`) so previews match real wake behavior byte-for-byte.
 - Guarantee zero mutations to Waltz SQLite tables (`inbox_events`, `outbox`, `triage_results`, `runs`, `timers`, `routes`), zero `ctx.inject_message` wake deliveries, zero LLM calls, and zero subprocesses.
 
@@ -125,18 +125,10 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
         "kind": "email",
         "title": "Flight JL004 schedule update"
       },
-      "before": {
-        "triage_context": "route=personal trigger=poll changed_items=1 sources=gmail\ntriage_instructions: ...\n<reference_context>...</reference_context>",
-        "matched_triage_rules": [],
-        "matched_auto_actions": [],
-        "wake_payload_preview": "..."
-      },
-      "after": {
-        "triage_context": "route=personal trigger=poll changed_items=1 sources=gmail\ntriage_instructions: ...\nSource-Scoped Triage Rules:\n- [Flight changes]: ...\nEnabled Pre-authorized Auto-Actions (...):\n- [Update travel calendar] ...\n<reference_context>...</reference_context>",
-        "matched_triage_rules": [{"id": "r-flight", "title": "Flight changes"}],
-        "matched_auto_actions": [{"id": "a-cal", "title": "Update travel calendar"}],
-        "wake_payload_preview": "..."
-      },
+      "triage_context": "route=personal trigger=poll changed_items=1 sources=gmail\ntriage_instructions: ...\nSource-Scoped Triage Rules:\n- [Flight changes]: ...\nEnabled Pre-authorized Auto-Actions (...):\n- [Update travel calendar] ...\n<reference_context>...</reference_context>",
+      "matched_triage_rules": [{"id": "r-flight", "title": "Flight changes"}],
+      "matched_auto_actions": [{"id": "a-cal", "title": "Update travel calendar"}],
+      "wake_payload_preview": "...",
       "diff": {
         "triage_context_changed": true,
         "wake_payload_changed": true,
@@ -150,7 +142,7 @@ Composes the exact Stage 3 `triage_context` (including `<reference_context>`) an
 }
 ```
 
-When `draft_settings` is omitted (`has_draft: false`), each entry returns `before` (current saved settings) with `after: null` and `diff: null`.
+When `draft_settings` is omitted (`has_draft: false`), `triage_context`, `matched_*`, and `wake_payload_preview` reflect the saved route settings and `diff` is `null`. Returning only the effective full text plus compact `diff` metadata avoids duplicating large `<reference_context>` and wake payload strings in chat context; callers that explicitly want the baseline full text can call `waltz_preview_triage` without `draft_settings`.
 
 ---
 
@@ -196,8 +188,8 @@ Define small frozen dataclasses and one entry point in `waltz/kernel/sandbox.py`
 - `preview_triage(...)`:
   1. Iterates over each resolved `InboxItem` independently.
   2. Builds `reference_context` via `store.build_reference_context(...)`.
-  3. Builds `before` (`RouteConfig`) and optional `after` (draft `RouteConfig`) `TriagePreviewSnapshot` objects using `_build_triage_context` and `_synthesize_payload`.
-  4. Computes `TriagePreviewDiff` when `draft_route` is provided.
+  3. Builds the effective `TriagePreviewSnapshot` (using `draft_route` when provided, otherwise the saved `RouteConfig`) via `_build_triage_context` and `_synthesize_payload`.
+  4. When `draft_route` is provided, also builds the baseline snapshot internally to compute `TriagePreviewDiff` without returning duplicate baseline full-text strings.
 
 No `FilterPort`, `DeliveryPort`, or `subprocess` dependency exists anywhere in `waltz/kernel/sandbox.py`.
 
@@ -221,9 +213,9 @@ No `FilterPort`, `DeliveryPort`, or `subprocess` dependency exists anywhere in `
 Document the two-step chat simulation loop in `skills/hermes-waltz/SKILL.md`:
 
 1. **Gather targets**: When the operator wants to add or edit `triage_instructions`, `triage_rules`, or `auto_actions`, call `waltz_list_inbox` to fetch recent stored events (or a specific `run_id`) for regression checking, and construct 1-3 `synthetic_items` matching the new scenario.
-2. **Preview exact kernel outputs**: Call `waltz_preview_triage` with `draft_settings`. The kernel validates the draft and returns per-item Before/After `triage_context` (including `<reference_context>`), matched rules, and `wake_payload_preview` in one call.
+2. **Preview exact kernel outputs**: Call `waltz_preview_triage` with `draft_settings`. The kernel validates the draft and returns each item's effective `triage_context` (including `<reference_context>`), matched rules, `wake_payload_preview`, and compact `diff` against saved settings in one call.
 3. **Simulate in chat**:
-   - Using `triage_context` (Before vs. After), simulate how triage would judge each item (`notify`, `urgency`, `remind_before`, planned housekeeping) and highlight any conflicts with existing rules.
+   - Using `triage_context` and `diff`, simulate how triage would judge each item (`notify`, `urgency`, `remind_before`, planned housekeeping) and highlight any conflicts with existing rules.
    - Using `wake_payload_preview`, simulate which existing or newly added `Pre-authorized Auto-Actions` would execute when the bound channel wakes.
 4. **Save on confirmation**: Only after the operator approves the simulated behavior, apply the draft via `waltz_configure`.
 
@@ -237,7 +229,7 @@ Following [Design 010 — Test Strategy, Pyramid, and Lightweight AC Mapping](01
 
 | AC ID | Req ID | Acceptance Criterion | Layer | Target Tests |
 | --- | --- | --- | --- | --- |
-| `TRG-AC-005` | `TRG-004` | `waltz_preview_triage` validates `draft_settings` (`triage_instructions`, `triage_rules`, `auto_actions`) with `waltz_configure` parity, composes per-item Before vs. After `triage_context` (including `<reference_context>`), matched rules, and `_synthesize_payload` `wake_payload_preview` over synthetic items, stored `inbox_events`, or `run_id` replays (capped at 10 items), with zero LLM/subprocess calls and zero mutations to SQLite or `DeliveryPort`. | L1 | `tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`, `tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py` |
+| `TRG-AC-005` | `TRG-004` | `waltz_preview_triage` validates `draft_settings` (`triage_instructions`, `triage_rules`, `auto_actions`) with `waltz_configure` parity, composes per-item effective `triage_context` (including `<reference_context>`), matched rules, `_synthesize_payload` `wake_payload_preview`, and compact `diff` against saved settings over synthetic items, stored `inbox_events`, or `run_id` replays (capped at 10 items), with zero LLM/subprocess calls and zero mutations to SQLite or `DeliveryPort`. | L1 | `tests/waltz/kernel/test_sandbox.py`, `tests/waltz/kernel/store/test_inbox.py`, `tests/waltz/hermes_adapter/test_tools.py`, `tests/waltz/hermes_adapter/test_tool_schemas.py` |
 
 ### L1 & L2 Verification Plan
 
