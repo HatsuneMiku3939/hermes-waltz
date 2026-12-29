@@ -12,7 +12,7 @@ waltz/
 │   ├── plugin.py            # Thin Composition Root: WaltzPluginRuntime wiring + register(ctx)
 │   ├── config.py            # Plugin config parsers, route normalization, source spec builder
 │   ├── context_guard.py     # Bound session key lookup and profile/storage ownership guards
-│   ├── tools.py             # Inbound Tool Adapter: 7 waltz_* tool schemas and handlers
+│   ├── tools.py             # Inbound Tool Adapter: 9 waltz_* tool schemas and handlers
 │   ├── scheduler_runner.py  # Inbound Scheduler Driver: async + daemon-thread loops, concurrency, pruning
 │   ├── connector_port.py    # Outbound Adapter: in-process read-only connector dispatch
 │   ├── mcp_port.py          # Outbound Adapter: plain MCP read-only tool dispatch

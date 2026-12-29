@@ -13,7 +13,7 @@ hermes-waltz/
 ├── waltz/
 │   ├── kernel/          # Pure Python stdlib + SQLite WAL (zero hermes_cli / gateway / fastapi imports)
 │   ├── sources/         # Read-only Inbox adapters (5 built-in connectors, phone, generic connector/mcp/plugin)
-│   └── hermes_adapter/  # Hermes PluginContext bridge, 7 tools, Two-Step Wake, light/full triage
+│   └── hermes_adapter/  # Hermes PluginContext bridge, 9 tools, Two-Step Wake, light/full triage
 ├── dashboard/           # FastAPI backend (/api/plugins/hermes-waltz/*) and classic dashboard UI
 ├── desktop/             # Zero-build single-file ESM Webapp sidebar plugin (desktop/plugin.js)
 ├── skills/hermes-waltz/ # Bundled operator skill (SKILL.md)

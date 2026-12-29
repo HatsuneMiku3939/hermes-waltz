@@ -97,7 +97,7 @@ PY
 )
 ```
 
-Expect validation and Doctor to pass, Doctor to report seven tools, and the final `Waltz smoke passed` line. Investigate a failure before running the integration suite. The registry probe uses Hermes' private Doctor test helper; if that helper changes, distinguish a broken probe from a plugin failure. A smoke pass is not a full-suite pass.
+Expect validation and Doctor to pass, Doctor to report nine tools, and the final `Waltz smoke passed` line. Investigate a failure before running the integration suite. The registry probe uses Hermes' private Doctor test helper; if that helper changes, distinguish a broken probe from a plugin failure. A smoke pass is not a full-suite pass.
 
 ## Run the integration suite
 
