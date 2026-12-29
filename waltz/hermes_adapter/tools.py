@@ -30,7 +30,7 @@ from waltz.hermes_adapter.tool_schemas import (
     _WALTZ_WAKE_NOW_SCHEMA,
 )
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.formatting import _extract_item_title
+from waltz.kernel.formatting import extract_item_title
 from waltz.kernel.lifecycle import extract_item_lifecycle
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
@@ -1010,7 +1010,7 @@ class _ToolsAdapterMixin:
                     kind=str(row["kind"]),
                     metadata=metadata,
                 )
-                raw_title = _extract_item_title(row_item)
+                raw_title = extract_item_title(row_item)
                 raw_snippet = str(metadata.get("snippet", "") or "")
                 raw_status = str(metadata.get("status", "") or "")
                 items_out.append(
@@ -1163,7 +1163,7 @@ class _ToolsAdapterMixin:
             )
             serialized_results: list[dict[str, Any]] = []
             for entry in preview_results:
-                raw_title = _extract_item_title(entry.item)
+                raw_title = extract_item_title(entry.item)
                 diff_dict: dict[str, Any] | None = None
                 if entry.diff is not None:
                     diff_dict = {

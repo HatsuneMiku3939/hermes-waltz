@@ -20,12 +20,12 @@ from waltz.kernel.briefing import (
     _sanitize_brief_upcoming_entry,
 )
 from waltz.kernel.formatting import (
-    _MAX_BRIEF_ERROR_CHARS,
-    _MAX_BRIEF_SOURCE_CHARS,
-    _UNTRUSTED_CLOSE,
-    _UNTRUSTED_OPEN,
-    _extract_linked_item_summary,
-    _sanitize_single_line,
+    MAX_BRIEF_ERROR_CHARS,
+    MAX_BRIEF_SOURCE_CHARS,
+    UNTRUSTED_CLOSE,
+    UNTRUSTED_OPEN,
+    extract_linked_item_summary,
+    sanitize_single_line,
 )
 from waltz.kernel.models import (
     InboxItem,
@@ -38,28 +38,28 @@ from waltz.kernel.models import (
     normalize_remind_before_map,
 )
 from waltz.kernel.store import WaltzStore, bound_followup_metadata
-from waltz.kernel.triage import _filter_source_scoped_rules
+from waltz.kernel.triage import filter_source_scoped_rules
 
 
 def _escape_untrusted_text(text: str) -> str:
     """Prevent external text from closing the untrusted excerpt envelope."""
-    return text.replace(_UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;")
+    return text.replace(UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;")
 
 
 def _wrap_untrusted_json(data: Any) -> str:
     """Serialize external data as compact JSON inside an untrusted excerpt marker."""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
-    return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{_UNTRUSTED_CLOSE}"
+    return f"{UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{UNTRUSTED_CLOSE}"
 
 
-def _summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
+def summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
     """Return a compact run-trace dict for a due timer."""
     entry: dict[str, Any] = {
         "id": timer.id,
         "title": timer.title,
         "due_at": timer.due_at,
     }
-    linked = _extract_linked_item_summary(timer)
+    linked = extract_linked_item_summary(timer)
     if linked is not None:
         entry["linked_item"] = linked
     return entry
@@ -78,7 +78,7 @@ def _wrap_untrusted_item(item: InboxItem) -> str:
         sort_keys=True,
         default=str,
     )
-    return f"{_UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{_UNTRUSTED_CLOSE}"
+    return f"{UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{UNTRUSTED_CLOSE}"
 
 
 def _partition_changed_items_for_payload(
@@ -279,38 +279,34 @@ def _deserialize_triggered_reminders(raw: Any) -> list[tuple[str, str, list[int]
     return result
 
 
-def _build_outbox_payload_data(
+def build_outbox_payload_data(
+    spec: PayloadSynthesisInput,
     *,
-    trigger: str,
-    started_iso: str,
     local_date: str,
     daily_brief_date: str | None,
-    changed_items: list[InboxItem],
-    due_timers: list[TimerRecord],
-    source_errors: list[SourceError],
-    triage_decision: TriageDecision | None,
     triggered_reminders: list[tuple[str, str, list[int]]],
-    is_brief: bool = False,
-    brief_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    effective_is_brief = (
+        (spec.trigger == "daily_brief") if spec.is_brief is None else bool(spec.is_brief)
+    )
     data: dict[str, Any] = {
-        "trigger": trigger,
-        "started_iso": started_iso,
+        "trigger": spec.trigger,
+        "started_iso": spec.started_iso,
         "local_date": local_date,
         "daily_brief_date": daily_brief_date,
-        "is_brief": bool(is_brief),
-        "changed_items": [_serialize_inbox_item(item) for item in changed_items],
-        "due_timers": [_serialize_timer_record(timer) for timer in due_timers],
-        "source_errors": [_serialize_source_error(err) for err in source_errors],
-        "triage_decision": _serialize_triage_decision(triage_decision),
+        "is_brief": effective_is_brief,
+        "changed_items": [_serialize_inbox_item(item) for item in spec.changed_items],
+        "due_timers": [_serialize_timer_record(timer) for timer in spec.due_timers],
+        "source_errors": [_serialize_source_error(err) for err in spec.source_errors],
+        "triage_decision": _serialize_triage_decision(spec.triage_decision),
         "triggered_reminders": _serialize_triggered_reminders(triggered_reminders),
     }
-    if brief_context is not None:
-        data["brief_context"] = brief_context
+    if spec.brief_context is not None:
+        data["brief_context"] = spec.brief_context
     return data
 
 
-def _unpack_outbox_payload_data(
+def unpack_outbox_payload_data(
     data: dict[str, Any],
 ) -> tuple[
     list[InboxItem],
@@ -382,7 +378,7 @@ def _format_instructions_and_auto_actions(
         for item in selected_items
         if item.source and item.source.strip()
     }
-    enabled_auto_actions = _filter_source_scoped_rules(raw_auto_actions, present_sources)
+    enabled_auto_actions = filter_source_scoped_rules(raw_auto_actions, present_sources)
     if enabled_auto_actions:
         lines.append(
             "Pre-authorized Auto-Actions (you may execute matching actions directly "
@@ -414,9 +410,9 @@ def _format_brief_context_lines(
     is_retry: bool,
 ) -> list[str]:
     lines: list[str] = ["brief_context:"]
-    snapshot_at = _sanitize_single_line(
+    snapshot_at = sanitize_single_line(
         brief_context.get("snapshot_at"), max_chars=64
-    ) or _sanitize_single_line(started_iso, max_chars=64)
+    ) or sanitize_single_line(started_iso, max_chars=64)
     if is_retry:
         lines.append(
             f"  snapshot_at: {snapshot_at} (outbox retry of prior snapshot, not newly polled)"
@@ -557,8 +553,8 @@ def _format_source_errors_lines(source_errors: list[SourceError]) -> list[str]:
         return []
     lines: list[str] = ["source_errors:"]
     for err in source_errors:
-        safe_src = _sanitize_single_line(err.source, max_chars=_MAX_BRIEF_SOURCE_CHARS) or "unknown"
-        safe_err = _sanitize_single_line(err.error, max_chars=_MAX_BRIEF_ERROR_CHARS)
+        safe_src = sanitize_single_line(err.source, max_chars=MAX_BRIEF_SOURCE_CHARS) or "unknown"
+        safe_err = sanitize_single_line(err.error, max_chars=MAX_BRIEF_ERROR_CHARS)
         lines.append(_wrap_untrusted_json({"source": safe_src, "error": safe_err}))
     return lines
 
@@ -622,6 +618,37 @@ def synthesize_payload(
     return payload, summary
 
 
+def compute_digest_hash(
+    *,
+    route_id: str,
+    trigger: str,
+    effective_force_brief: bool,
+    local_date: str,
+    changed_items: list[InboxItem],
+    due_timers: list[TimerRecord],
+) -> str:
+    """Compute a deterministic digest hash for wake deduplication."""
+    item_entries: list[list[str]] = []
+    for item in changed_items:
+        entry = [item.source, item.item_id]
+        if item.revision is not None:
+            entry.append(str(item.revision))
+        entry.append(item.snapshot_hash)
+        triggered = (item.metadata or {}).get("remind_before_triggered")
+        if triggered:
+            entry.append(f"remind:{triggered}")
+        item_entries.append(entry)
+    fields: dict[str, Any] = {
+        "route_id": route_id,
+        "items": sorted(item_entries),
+        "timers": sorted(timer.id for timer in due_timers),
+    }
+    if effective_force_brief:
+        fields["trigger"] = trigger
+        fields["local_date"] = local_date
+    return compute_snapshot_hash(fields)
+
+
 class _PayloadStageMixin:
     _store: WaltzStore
 
@@ -658,25 +685,14 @@ class _PayloadStageMixin:
         changed_items: list[InboxItem],
         due_timers: list[TimerRecord],
     ) -> str:
-        item_entries: list[list[str]] = []
-        for item in changed_items:
-            entry = [item.source, item.item_id]
-            if item.revision is not None:
-                entry.append(str(item.revision))
-            entry.append(item.snapshot_hash)
-            triggered = (item.metadata or {}).get("remind_before_triggered")
-            if triggered:
-                entry.append(f"remind:{triggered}")
-            item_entries.append(entry)
-        fields: dict[str, Any] = {
-            "route_id": route_id,
-            "items": sorted(item_entries),
-            "timers": sorted(timer.id for timer in due_timers),
-        }
-        if effective_force_brief:
-            fields["trigger"] = trigger
-            fields["local_date"] = local_date
-        return compute_snapshot_hash(fields)
+        return compute_digest_hash(
+            route_id=route_id,
+            trigger=trigger,
+            effective_force_brief=effective_force_brief,
+            local_date=local_date,
+            changed_items=changed_items,
+            due_timers=due_timers,
+        )
 
     def _synthesize_payload(
         self,

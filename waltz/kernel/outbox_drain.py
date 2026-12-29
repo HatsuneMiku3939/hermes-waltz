@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from waltz.kernel.briefing import _summarize_brief_context_counts
-from waltz.kernel.ingestion import _SourcePollOutcome
+from waltz.kernel.ingestion import SourcePollOutcome
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     OUTBOX_DEFAULT_TTL_SEC,
@@ -23,9 +23,9 @@ from waltz.kernel.models import (
 )
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
-    _build_outbox_payload_data,
-    _summarize_trace_timer,
-    _unpack_outbox_payload_data,
+    build_outbox_payload_data,
+    summarize_trace_timer,
+    unpack_outbox_payload_data,
 )
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 
@@ -46,7 +46,7 @@ def _build_outbox_drain_trace(
         "sources_polled": [],
         "fetched_count": 0,
         "items": [],
-        "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
+        "due_timers": [summarize_trace_timer(timer) for timer in due_timers],
         "triage": {
             "ran": False,
             "mode": triage_mode,
@@ -94,7 +94,7 @@ class _OutboxDrainMixin:
             started_dt: datetime,
             polled_items: list[InboxItem],
             source_errors: list[SourceError],
-            poll_outcomes: list[_SourcePollOutcome] | None = None,
+            poll_outcomes: list[SourcePollOutcome] | None = None,
         ) -> dict[str, Any]: ...
         @staticmethod
         def _compute_digest_hash(
@@ -191,7 +191,7 @@ class _OutboxDrainMixin:
         now_iso: str,
         triage_mode: str,
     ) -> WakeResult:
-        changed_items, due_timers, source_errors, triage_decision, _ = _unpack_outbox_payload_data(
+        changed_items, due_timers, source_errors, triage_decision, _ = unpack_outbox_payload_data(
             expired.payload_data
         )
         expired_trace = _build_outbox_drain_trace(
@@ -242,7 +242,7 @@ class _OutboxDrainMixin:
         raw_brief_context = data.get("brief_context")
         orig_brief_context = raw_brief_context if isinstance(raw_brief_context, dict) else None
         changed_items, due_timers, source_errors, triage_decision, triggered_reminders = (
-            _unpack_outbox_payload_data(data)
+            unpack_outbox_payload_data(data)
         )
         injected_auto_actions: list[dict[str, str]] = []
         selection_counts: dict[str, int] = {}
@@ -681,36 +681,30 @@ class _OutboxDrainMixin:
         )
         injected_auto_actions: list[dict[str, str]] = []
         selection_counts: dict[str, int] = {}
+        payload_spec = PayloadSynthesisInput(
+            route=route,
+            trigger=trigger,
+            started_iso=started_iso,
+            changed_items=changed_items,
+            due_timers=due_timers,
+            source_errors=source_errors,
+            triage_decision=triage_decision,
+            digest_hash=digest_hash,
+            is_brief=is_brief,
+            brief_context=brief_context,
+        )
         payload, summary = self._synthesize_payload(
-            PayloadSynthesisInput(
-                route=route,
-                trigger=trigger,
-                started_iso=started_iso,
-                changed_items=changed_items,
-                due_timers=due_timers,
-                source_errors=source_errors,
-                triage_decision=triage_decision,
-                digest_hash=digest_hash,
-                is_brief=is_brief,
-                brief_context=brief_context,
-            ),
+            payload_spec,
             injected_auto_actions_out=injected_auto_actions,
             selection_counts_out=selection_counts,
         )
         daily_brief_date = local_date if trigger == "daily_brief" else None
         timer_ids = [timer.id for timer in due_timers]
-        payload_data = _build_outbox_payload_data(
-            trigger=trigger,
-            started_iso=started_iso,
+        payload_data = build_outbox_payload_data(
+            payload_spec,
             local_date=local_date,
             daily_brief_date=daily_brief_date,
-            changed_items=changed_items,
-            due_timers=due_timers,
-            source_errors=source_errors,
-            triage_decision=triage_decision,
             triggered_reminders=triggered_reminders,
-            is_brief=is_brief,
-            brief_context=brief_context,
         )
         expires_dt = started_dt + timedelta(seconds=OUTBOX_DEFAULT_TTL_SEC)
         outbox_record = self._store.enqueue_outbox(

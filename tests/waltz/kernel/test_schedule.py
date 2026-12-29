@@ -354,11 +354,11 @@ def test_daily_brief_and_reference_context_surface_all_day_and_prevent_meeting_s
         poll_outcomes=[],
     )
     assert stale_ctx["upcoming_events"] == []
-    from waltz.kernel.ingestion import _SourcePollOutcome
+    from waltz.kernel.ingestion import SourcePollOutcome
 
     failed_outcomes = [
-        _SourcePollOutcome(source="googlecalendar", ok=False, truncated=False, lookahead_hours=24),
-        _SourcePollOutcome(source="custom_tasks", ok=False, truncated=False, lookahead_hours=None),
+        SourcePollOutcome(source="googlecalendar", ok=False, truncated=False, lookahead_hours=24),
+        SourcePollOutcome(source="custom_tasks", ok=False, truncated=False, lookahead_hours=None),
     ]
     stale_fallback_ctx = kernel._build_daily_brief_context(
         route,
