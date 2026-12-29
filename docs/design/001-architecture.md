@@ -12,11 +12,16 @@ waltz/
 │   ├── plugin.py            # Thin Composition Root: WaltzPluginRuntime wiring + register(ctx)
 │   ├── config.py            # Plugin config parsers, route normalization, source spec builder
 │   ├── context_guard.py     # Bound session key lookup and profile/storage ownership guards
-│   ├── tools.py             # Inbound Tool Adapter: 9 waltz_* tool schemas and handlers
+│   ├── tool_schemas.py      # Shared JSON tool schemas for waltz_* tools
+│   ├── tools_common.py      # Shared tool helpers (error_json, session/route lookup)
+│   ├── tools_config.py      # Configuration and binding tool handlers (waltz_bind, waltz_configure)
+│   ├── sandbox_tools.py     # Read-only sandbox tool handlers (waltz_list_inbox, waltz_preview_triage)
+│   ├── tools.py             # Inbound Tool Adapter: waltz_* tool registration and core handlers
 │   ├── scheduler_runner.py  # Inbound Scheduler Driver: async + daemon-thread loops, concurrency, pruning
 │   ├── connector_port.py    # Outbound Adapter: in-process read-only connector dispatch
 │   ├── mcp_port.py          # Outbound Adapter: plain MCP read-only tool dispatch
 │   ├── plugin_port.py       # Outbound Adapter: plugin read-only tool dispatch
+│   ├── triage_prompts.py    # Light and Full triage prompt templates and parsing helpers
 │   ├── filter_port.py       # Outbound Adapter: two-mode triage (light: ctx.llm + memory; full: hermes chat -Q)
 │   ├── delivery_port.py     # Outbound Adapter: proactive delivery via ctx.inject_message
 │   ├── db_path.py           # Active waltz.db path resolution shared between gateway and dashboard API
@@ -24,18 +29,25 @@ waltz/
 │   └── redaction.py         # Secret redaction for error/trace details
 ├── kernel/                  # Pure Python stdlib + SQLite WAL (zero hermes_cli / gateway / fastapi imports)
 │   ├── models.py            # Route settings, duration parsing, remind_before, scoped rules (triage_rules / auto_actions)
+│   ├── lifecycle.py         # Canonical item lifecycle normalization and active/inactive filtering
+│   ├── schedule.py          # Unified timed/all-day schedule parsing, HH:MM parsing, upcoming sort keys
+│   ├── formatting.py        # Shared untrusted excerpt delimiters, single-line sanitization, title/timer summaries
 │   ├── ports.py             # Protocols: SourceAdapter, DeliveryAdapter, FilterPort, Clock
+│   ├── wake_trace.py        # Run-trace assembly, wake-outcome recording, and triggered-reminder helpers
 │   ├── scheduler.py         # Per-route poll intervals, quiet hours, daily briefs, 1-shot follow-ups, manual wakes
-│   ├── ingestion.py         # Stage 2: source polling, vanished item synthesis, event time parsing
-│   ├── triage.py            # Stage 3: quiet gate, source-scoped rule filtering, triage context, FilterPort dispatch
+│   ├── ingestion.py         # Stage 2: source polling, vanished-item reconciliation, due-reminder evaluation, run_ingest_stage
+│   ├── triage.py            # Stage 3: quiet gate, source-scoped rule filtering, triage context, run_triage_stage
 │   ├── briefing.py          # Daily brief context collection, lookahead sorting, sanitization, coverage notes
 │   ├── payload.py           # Stage 4: outbox payload_data codec, untrusted escaping, compact/full wake rendering
-│   ├── engine.py            # Slim 5-stage wake pipeline orchestrator + per-route lock + Stage 5 delivery/commit
+│   ├── sandbox.py           # Pure read-only triage context and wake payload preview orchestrator
+│   ├── outbox_drain.py      # OutboxDeliverer collaborator: Stage 4/5 emission, backoff retries, expiry, render_payload
+│   ├── engine.py            # Thin 5-stage WaltzKernel orchestrator (zero mixins, per-route locks, source registry)
 │   └── store/               # Domain-scoped SQLite SSOT behind the WaltzStore facade
 │       ├── __init__.py      # WaltzStore facade + public helper re-exports
-│       ├── schema.py        # DDL, migrations, timestamp/JSON row helpers
+│       ├── schema.py        # DDL, migrations, indexes, timestamp/JSON row helpers
 │       ├── routes.py        # Route CRUD, seed state, daily brief date, manual wake queue, source poll state
-│       ├── inbox.py         # inbox_events upsert/diff, latest-poll tracking, remind_before, reference context
+│       ├── inbox.py         # inbox_events upsert/diff, latest-poll tracking, remind_before
+│       ├── reference_context.py # Bounded SQL reference-context queries (upcoming, related, timers)
 │       ├── followup_links.py# Follow-up metadata bounding and inbox item snapshot link resolution
 │       ├── timers.py        # 1-shot follow-up timer persistence
 │       ├── outbox.py        # Durable outbox queue, backoff retry, TTL expiry, atomic commit_delivery
@@ -87,7 +99,7 @@ Every wake trigger for a route — periodic poll, scheduled daily brief, 1-shot 
    - Scheduled daily briefs (`daily_brief`) and explicit user-scheduled 1-shot `followup` timers bypass the triage filter and proceed directly to Stage 4.
    - Ordinary Inbox changes and `remind_due` items pass through `FilterPort` with composed context (`triage_instructions` + source-matched `triage_rules` + compact summary of enabled source-matched `auto_actions`). Both `light` (`ctx.llm.complete_structured` + compact memory, no tools) and `full` (`hermes chat --oneshot -Q --in <workspace_dir>`, never `--yolo`, under the host Hermes approval policy, calling `waltz_record_triage`) record decisions into the SQLite `triage_results` ledger. Full Triage may perform optional idempotent background housekeeping when consistent with `triage_instructions`, but must never call `waltz_configure` or mutate `auto_actions`/`triage_rules`. If `notify` is `false`, the main session is not woken and the item hash is recorded as `triaged_silent` (while still persisting any `remind_before` offsets). Transient triage errors or timeouts record `TRIAGE_ERROR` and leave items uncommitted for clean retry.
 4. **Synthesize & Outbox Enqueue (Payload Packaging)**: Bundles triaged targets (`selected_item_ids` when present, with safe fallback to all changed items), due timers, and route state into structured `payload_data` persisted in the SQLite Durable Outbox (`outbox` table) and synthesizes the full `[hermes-waltz]` wake payload (with external text wrapped in `<untrusted_external_excerpt>`) to record trace diagnostics (`payload_preview`, `injected_auto_actions`, `selected_event_count`). `daily_brief` wakes include `brief_instructions` and exclude `auto_actions`; non-`daily_brief` wakes include source-matched enabled `auto_actions` (wake-coupled — no separate Action-only Wake path) as `Pre-authorized Auto-Actions` under the bound session's approval policy. `auto_actions` and `triage_rules` are operator-configured policy only and must never be mutated from untrusted external data.
-5. **Emit Pointer, Commit & Lazy Fetch (Two-Step Wake Delivery)**: Invokes `DeliveryAdapter` (`ctx.inject_message`) with a **compact two-line pointer trigger** referencing `outbox_id` (rather than the full multi-kilobyte payload) so Webapp and mobile chat transcripts stay readable. The pointer instructs the bound session to delegate via `delegate_task` to `waltz_get_wake_payload(outbox_id=<id>)` (with a direct-call fallback when `delegate_task` is unavailable). When `waltz_get_wake_payload` is invoked, `WaltzEngine.render_outbox_payload()` enforces fail-closed session key ownership matching via `get_session_env("HERMES_SESSION_KEY", "")` (inherited by `delegate_task` children through `contextvars.copy_context()`), rejects `expired` or missing rows, and dynamically re-synthesizes the full wake payload against the current `RouteConfig.settings`. Only after `accepted == True` from `DeliveryAdapter` does the kernel mark the outbox row `sent`, commit `reported_hash`/`notified_revision`, mark fired timers `done`, and consume fired `remind_before` offsets; refused deliveries remain `pending` for bounded exponential-backoff `outbox_retry`. Every run persists a structured `trace_json` snapshot inspectable via `/routes/{route_id}/runs/{run_id}` and the Webapp Run Trace Inspector.
+5. **Emit Pointer, Commit & Lazy Fetch (Two-Step Wake Delivery)**: Invokes `DeliveryAdapter` (`ctx.inject_message`) with a **compact two-line pointer trigger** referencing `outbox_id` (rather than the full multi-kilobyte payload) so Webapp and mobile chat transcripts stay readable. The pointer instructs the bound session to delegate via `delegate_task` to `waltz_get_wake_payload(outbox_id=<id>)` (with a direct-call fallback when `delegate_task` is unavailable). When `waltz_get_wake_payload` is invoked, `WaltzKernel.render_outbox_payload()` (delegated to `OutboxDeliverer.render_payload()`) enforces fail-closed session key ownership matching via `get_session_env("HERMES_SESSION_KEY", "")` (inherited by `delegate_task` children through `contextvars.copy_context()`), rejects `expired` or missing rows, and dynamically re-synthesizes the full wake payload against the current `RouteConfig.settings`. Only after `accepted == True` from `DeliveryAdapter` does the kernel mark the outbox row `sent`, commit `reported_hash`/`notified_revision`, mark fired timers `done`, and consume fired `remind_before` offsets; refused deliveries remain `pending` for bounded exponential-backoff `outbox_retry`. Every run persists a structured `trace_json` snapshot inspectable via `/routes/{route_id}/runs/{run_id}` and the Webapp Run Trace Inspector.
 
 ## Route Model (`Inbox -> Outbox`)
 

@@ -960,7 +960,7 @@ async def test_e2e_06_outbox_retry_revoked_auto_actions(
         )
 
         # Force initial delivery failure so outbox row stays status='pending' with next_retry_at.
-        delivery_adapter = e2e.runtime.kernel._delivery_adapter
+        delivery_adapter = e2e.runtime.delivery_adapter
         assert delivery_adapter is not None
         real_deliver = delivery_adapter.deliver
         fail_once = {"flag": True}

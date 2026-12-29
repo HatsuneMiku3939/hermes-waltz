@@ -40,7 +40,7 @@ Item status handling currently conflates deterministic kernel filtering with sou
 
 | Layer | Key | Audience | Values | Mutability / Ownership |
 | --- | --- | --- | --- | --- |
-| **Kernel Lifecycle** | `metadata["lifecycle"]` *(optional)* | Deterministic kernel filters (`briefing`, `store/inbox`, `wake_stages`, `ingestion`) | Closed enum: `"active"`, `"completed"`, `"cancelled"`, `"archived"`, `"deleted"` | Normalized by source adapters or kernel synthesis; inferred from `status` by kernel when absent |
+| **Kernel Lifecycle** | `metadata["lifecycle"]` *(optional)* | Deterministic kernel filters (`briefing`, `store/inbox`, `store/reference_context`, `ingestion`, `triage`) | Closed enum: `"active"`, `"completed"`, `"cancelled"`, `"archived"`, `"deleted"` | Normalized by source adapters or kernel synthesis; inferred from `status` by kernel when absent |
 | **Display / Domain Status** | `metadata["status"]` *(plus `state`, `state_type`, etc.)* | Triage LLM, `auto_actions`, Daily Brief prose, bound-channel agent | Source-native strings (for example `"confirmed"`, `"tentative"`, `"needsAction"`, `"In Review"`, `"검토 중"`) | Preserved verbatim from the upstream source (except kernel-synthesized `deleted`/`vanished` items) |
 
 ### Closed Lifecycle Enum (`ItemLifecycle`)
@@ -154,14 +154,14 @@ When an item transitions from `active` to an inactive lifecycle (`completed`, `c
 | **Triage `reference_context` (`upcoming_items` & `related_items`)** | `waltz/kernel/store/inbox.py` | Excluded via `is_item_inactive()` |
 | **Future active item queries (`list_active_future_items`)** | `waltz/kernel/store/inbox.py` | Excluded via `is_item_inactive()` |
 | **Vanished-item scan (`list_latest_poll_items`)** | `waltz/kernel/store/inbox.py` | Excluded via `is_item_inactive()` (already completed/archived items do not trigger redundant vanished refetches if they later leave the poll window) |
-| **`remind_before` evaluation (`_evaluate_due_reminders`)** | `waltz/kernel/wake_stages.py` | Excluded via `is_item_inactive()` (completing or archiving a task suppresses future lead-time alerts) |
-| **`remind_before` persistence (`_persist_triage_remind_before`)** | `waltz/kernel/wake_stages.py` | Guarded with `not is_item_inactive(matched.metadata)` so triage cannot attach new lead-time reminders to an already-inactive item |
+| **`remind_before` evaluation (`_evaluate_due_reminders`)** | `waltz/kernel/ingestion.py` | Excluded via `is_item_inactive()` (completing or archiving a task suppresses future lead-time alerts) |
+| **`remind_before` persistence (`_persist_triage_remind_before`)** | `waltz/kernel/triage.py` | Guarded with `not is_item_inactive(matched.metadata)` so triage cannot attach new lead-time reminders to an already-inactive item |
 | **Triage / `auto_actions` / Bound-channel payload** | `waltz/kernel/payload.py`, `waltz/kernel/triage.py` | Preserves raw `metadata["status"]` verbatim on changed items; does not strip display status |
 
 ### Cleanup and Compact Reference Parity
 
 - Remove `_INACTIVE_ITEM_STATUSES` and `_is_inactive_item_status()` from `waltz/kernel/store/inbox.py`; call `is_item_inactive()` from `waltz.kernel.lifecycle`.
-- Remove `_INACTIVE_ITEM_STATUSES` and `_is_inactive_item_metadata()` from `waltz/kernel/ingestion.py` and call `is_item_inactive()` from `waltz.kernel.lifecycle` in `briefing.py` and `wake_stages.py`.
+- Remove `_INACTIVE_ITEM_STATUSES` and `_is_inactive_item_metadata()` from `waltz/kernel/ingestion.py` and call `is_item_inactive()` from `waltz.kernel.lifecycle` in `briefing.py`, `ingestion.py`, and `triage.py`.
 - In `waltz/kernel/store/inbox.py` (`_compact_reference_item()`), copy bounded `status` (`[:80]`) and normalized `lifecycle` (when explicitly present in `metadata`) so stale cached fallback entries in `_collect_cached_fallback_upcoming()` preserve display `status` and respect explicit `lifecycle: "active"` overrides. `_sanitize_brief_upcoming_entry()` in `waltz/kernel/briefing.py` continues emitting `status` (not internal `lifecycle`) in the final Daily Brief output.
 
 ---

@@ -18,7 +18,7 @@ A contributor can verify the outcome by running `make check`, `pytest -rs`, `tes
 - [x] (2026-12-29 10:45Z) Authored self-contained ExecPlan at `docs/exec-plans/active/waltz-kernel-collaborators.md`.
 - [x] (2026-12-29 10:55Z) Milestone 1 (PR 1): Pinpoint safety-net tests, leaf symbol promotions (`schedule.parse_hhmm`, `models.parse_triggered_reminders`, `wake_trace` leaf consolidation), and removal of `_BriefingStageMixin` and `_PayloadStageMixin`.
 - [x] (2026-12-29 11:05Z) Milestone 2 (PR 2): Pinpoint safety-net tests, Stage 2 (`ingestion.py`) and Stage 3 (`triage.py`) domain consolidation, decomposition of `_run_triage_stage` below 120 LOC, and retirement of `waltz/kernel/wake_stages.py`.
-- [ ] Milestone 3 (PR 3): Pinpoint safety-net tests, extraction of `OutboxDeliverer` collaborator with unified `_attempt_outbox_delivery`, reduction of `WaltzKernel` to a thin orchestrator facade, and documentation drift updates across `docs/`.
+- [x] (2026-12-29 11:15Z) Milestone 3 (PR 3): Pinpoint safety-net tests, extraction of `OutboxDeliverer` collaborator with unified `_attempt_outbox_delivery`, reduction of `WaltzKernel` to a thin orchestrator facade (`__mro__ == (WaltzKernel, object)`), `compat/test_07_e2e_fake_llm.py` cleanup, documentation drift updates across `docs/`, and archiving of this ExecPlan.
 
 ## Surprises & Discoveries
 
@@ -51,7 +51,10 @@ A contributor can verify the outcome by running `make check`, `pytest -rs`, `tes
 
 ## Outcomes & Retrospective
 
-To be updated as each milestone merges and at plan completion.
+- **Milestone 1 (PR #213, `4597cb8`):** Promoted `schedule.parse_hhmm`, `models.parse_triggered_reminders`, and consolidated `wake_trace` helpers (`summarize_trace_timer`, `build_outbox_drain_trace`, `record_wake_outcome`, `mark_triggered_reminders`) to break reverse import edges; removed `_BriefingStageMixin` and `_PayloadStageMixin`, eliminating 10 private cross-module imports from `briefing.py` into `payload.py` and 6 `TYPE_CHECKING` stubs in `outbox_drain.py`.
+- **Milestone 2 (PR #214, `5ab9e4a`):** Consolidated Stage 2 ingestion into `waltz/kernel/ingestion.py` and Stage 3 triage (`TriageStageOutcome`, decomposed `run_triage_stage`) into `waltz/kernel/triage.py`, removed `_IngestionStageMixin`, `_TriageStageMixin`, and `_WakeStageMixin`, retired `waltz/kernel/wake_stages.py`, and merged `tests/waltz/kernel/test_wake_stages.py` into `tests/waltz/kernel/test_ingestion.py`.
+- **Milestone 3 (PR 3):** Extracted concrete `OutboxDeliverer` collaborator in `waltz/kernel/outbox_drain.py` with unified `_attempt_outbox_delivery` and shared `_unpack_stored_outbox_envelope`, reduced `WaltzKernel` to a pure orchestrator (`WaltzKernel.__mro__ == (WaltzKernel, object)`) with zero mixins and zero cross-mixin `TYPE_CHECKING` stubs, migrated `compat/test_07_e2e_fake_llm.py` to `e2e.runtime.delivery_adapter`, and updated `docs/design/001-architecture.md`, `009-item-lifecycle-and-status-contract.md`, `011-triage-sandbox.md`, `docs/prd/003-sources-triage-automation.md`, and `docs/testing/acceptance-criteria.md`.
+- **Retrospective:** Embedding pinpoint safety-net characterization tests as the first commit of each milestone PR made behavior parity straightforward to verify, and pre-checking function LOC limits caught two >120 LOC regressions (`_execute_delivery_stage` in M1 and `_run_wake` in M2) before merge.
 
 ## Context and Orientation
 
@@ -278,13 +281,13 @@ In `waltz/kernel/triage.py`:
 
 In `waltz/kernel/outbox_drain.py`:
 
-    def compute_outbox_retry_schedule(attempts: int, *, started_dt: datetime, expires_at: str) -> tuple[bool, int, str]: ...
+    def compute_outbox_retry_schedule(record: OutboxRecord, attempt_finished_dt: datetime) -> tuple[int, datetime, bool]: ...
 
     class OutboxDeliverer:
         def __init__(self, store: WaltzStore, *, delivery_adapter: DeliveryAdapter | None, clock: Clock) -> None: ...
-        def drain_pending_locked(self, route: RouteConfig, *, started_dt: datetime, started_iso: str) -> dict[str, Any]: ...
+        def drain_pending_locked(self, route: RouteConfig, now_dt: datetime, *, ignore_backoff: bool = False) -> list[WakeResult]: ...
         def handle_retry_only_wake(self, route: RouteConfig, *, started_dt: datetime, started_iso: str) -> WakeResult: ...
-        def execute_delivery_stage(self, route: RouteConfig, ingest: IngestStageResult, *, adapters: Sequence[SourceAdapter], trigger: str, started_dt: datetime, started_iso: str, effective_force_brief: bool, triage_decision: TriageDecision | None) -> WakeResult: ...
+        def execute_delivery_stage(self, route: RouteConfig, ingest: IngestStageResult, *, adapters: Sequence[SourceAdapter], trigger: str, started_dt: datetime, started_iso: str, local_date: str, effective_force_brief: bool, triage_decision: TriageDecision | None) -> WakeResult: ...
         def render_payload(self, outbox_id: int, *, route_id: str | None = None, session_key: str | None = None) -> dict[str, Any]: ...
 
 In `waltz/kernel/engine.py`:
