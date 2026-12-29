@@ -11,11 +11,11 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from waltz.hermes_adapter.config import _PRUNE_INTERVAL_SEC
+from waltz.hermes_adapter.config import PRUNE_INTERVAL_SEC
 from waltz.hermes_adapter.profile_scope import (
-    _import_hermes_constants,
-    _is_module_missing,
     bind_profile_scope,
+    import_hermes_constants,
+    is_module_missing,
 )
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import WakeResult
@@ -29,7 +29,7 @@ logger = logging.getLogger("waltz.hermes_adapter.plugin")
 def _resolve_estop_component(owner_home: Path) -> str:
     """Return a profile-scoped component name for ``agent.estop.check_paused``."""
     try:
-        hermes_constants = _import_hermes_constants()
+        hermes_constants = import_hermes_constants()
     except Exception:
         hermes_constants = None
     profile_name_for_home = getattr(hermes_constants, "profile_name_for_home", None)
@@ -53,7 +53,7 @@ def _is_hermes_paused(owner_home: Path) -> bool:
     try:
         from agent.estop import check_paused
     except ImportError as exc:
-        if _is_module_missing(exc, "agent.estop"):
+        if is_module_missing(exc, "agent.estop"):
             return False
         logger.warning(
             "Failed to import agent.estop.check_paused (%s); holding scheduler tick fail-safe",
@@ -140,13 +140,13 @@ class _SchedulerRunnerMixin:
             return None
 
     def _maybe_prune_history(self) -> None:
-        """Run throttled periodic history pruning at most once per _PRUNE_INTERVAL_SEC."""
+        """Run throttled periodic history pruning at most once per PRUNE_INTERVAL_SEC."""
         if self._retention_days <= 0:
             return
         now_mono = time.monotonic()
         if (
             self._last_prune_monotonic is not None
-            and (now_mono - self._last_prune_monotonic) < _PRUNE_INTERVAL_SEC
+            and (now_mono - self._last_prune_monotonic) < PRUNE_INTERVAL_SEC
         ):
             return
         self._last_prune_monotonic = now_mono

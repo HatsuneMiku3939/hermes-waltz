@@ -10,7 +10,11 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from waltz.hermes_adapter.profile_scope import resolve_hermes_home
+from waltz.hermes_adapter.profile_scope import (
+    import_hermes_constants,
+    is_module_missing,
+    resolve_hermes_home,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,33 +26,14 @@ def _resolve_hermes_home(hermes_home: Path | str | None = None) -> Path:
     return resolve_hermes_home(hermes_home)
 
 
-def _is_module_missing(exc: ImportError, expected_module: str) -> bool:
-    """Return True only when *exc* indicates *expected_module* itself is absent."""
-    if not isinstance(exc, ModuleNotFoundError) or not exc.name:
-        return False
-    parts = expected_module.split(".")
-    valid_names = {".".join(parts[:idx]) for idx in range(1, len(parts) + 1)}
-    return exc.name in valid_names
-
-
 def _import_hermes_plugin_storage() -> Any | None:
     try:
         import plugins.plugin_storage as plugin_storage
     except ImportError as exc:
-        if _is_module_missing(exc, "plugins.plugin_storage"):
+        if is_module_missing(exc, "plugins.plugin_storage"):
             return None
         raise
     return plugin_storage
-
-
-def _import_hermes_constants() -> Any | None:
-    try:
-        import hermes_constants
-    except ImportError as exc:
-        if _is_module_missing(exc, "hermes_constants"):
-            return None
-        raise
-    return hermes_constants
 
 
 def plugin_data_dir(hermes_home: Path | str | None = None) -> Path:
@@ -126,7 +111,7 @@ def _call_hermes_plugin_data_dir(
     except (OSError, RuntimeError, ValueError):
         pass
 
-    hermes_constants = _import_hermes_constants()
+    hermes_constants = import_hermes_constants()
     if hermes_constants is not None:
         set_override = getattr(hermes_constants, "set_hermes_home_override", None)
         reset_override = getattr(hermes_constants, "reset_hermes_home_override", None)

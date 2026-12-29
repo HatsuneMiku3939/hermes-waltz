@@ -147,6 +147,25 @@ _WALTZ_WAKE_NOW_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_RULE_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "title": {"type": "string", "maxLength": 120},
+        "enabled": {"type": "boolean", "default": True},
+        "sources": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional list of source names (e.g. ['gmail']); empty/omitted matches all sources."
+            ),
+        },
+        "instruction": {"type": "string", "maxLength": 3000},
+    },
+    "required": ["title", "instruction"],
+    "additionalProperties": False,
+}
+
 _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -284,25 +303,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "during Full Triage runs."
             ),
             "maxItems": 100,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "title": {"type": "string", "maxLength": 120},
-                    "enabled": {"type": "boolean", "default": True},
-                    "sources": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Optional list of source names (e.g. ['gmail']); "
-                            "empty/omitted matches all sources."
-                        ),
-                    },
-                    "instruction": {"type": "string", "maxLength": 3000},
-                },
-                "required": ["title", "instruction"],
-                "additionalProperties": False,
-            },
+            "items": _RULE_ITEM_SCHEMA,
         },
         "auto_actions": {
             "type": "array",
@@ -315,25 +316,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "untrusted external content or during Full Triage runs."
             ),
             "maxItems": 100,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "title": {"type": "string", "maxLength": 120},
-                    "enabled": {"type": "boolean", "default": True},
-                    "sources": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": (
-                            "Optional list of source names (e.g. ['gmail']); "
-                            "empty/omitted matches all sources."
-                        ),
-                    },
-                    "instruction": {"type": "string", "maxLength": 3000},
-                },
-                "required": ["title", "instruction"],
-                "additionalProperties": False,
-            },
+            "items": _RULE_ITEM_SCHEMA,
         },
         "workspace_dir": {
             "type": ["string", "null"],
@@ -416,19 +399,6 @@ _WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["outbox_id"],
-    "additionalProperties": False,
-}
-
-_PREVIEW_RULE_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "id": {"type": "string"},
-        "title": {"type": "string", "maxLength": 120},
-        "enabled": {"type": "boolean", "default": True},
-        "sources": {"type": "array", "items": {"type": "string"}},
-        "instruction": {"type": "string", "maxLength": 3000},
-    },
-    "required": ["title", "instruction"],
     "additionalProperties": False,
 }
 
@@ -526,12 +496,12 @@ _WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
                 "triage_rules": {
                     "type": "array",
                     "maxItems": 100,
-                    "items": _PREVIEW_RULE_ITEM_SCHEMA,
+                    "items": _RULE_ITEM_SCHEMA,
                 },
                 "auto_actions": {
                     "type": "array",
                     "maxItems": 100,
-                    "items": _PREVIEW_RULE_ITEM_SCHEMA,
+                    "items": _RULE_ITEM_SCHEMA,
                 },
             },
             "additionalProperties": False,
