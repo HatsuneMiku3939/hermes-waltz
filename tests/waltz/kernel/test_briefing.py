@@ -747,9 +747,9 @@ class TestKernelBriefing(KernelTestCase):
             },
         )
         # Reminder parsing must continue to ignore date-only start values.
-        from waltz.kernel.engine import _extract_future_event_time
+        from waltz.kernel.schedule import extract_remind_before_target
 
-        self.assertIsNone(_extract_future_event_time(today_all_day))
+        self.assertIsNone(extract_remind_before_target(today_all_day.metadata))
 
         cal_src = FakeSource(
             "googlecalendar",

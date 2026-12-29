@@ -331,7 +331,10 @@ def test_daily_brief_and_reference_context_surface_all_day_and_prevent_meeting_s
     assert ref_ctx["upcoming_items"][2]["all_day"] is True
 
     # Verify Daily Brief live upcoming preserves timed meetings and falls back evicted tasks.
-    brief_ctx = kernel._build_daily_brief_context(
+    from waltz.kernel.briefing import build_daily_brief_context
+
+    brief_ctx = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=[*meetings, *linear_tasks, custom_task],
@@ -346,7 +349,8 @@ def test_daily_brief_and_reference_context_surface_all_day_and_prevent_meeting_s
     assert len(active_inbox_ids) == 4
 
     # Verify stale cached fallback includes all-day items with all_day=True and location.
-    stale_ctx = kernel._build_daily_brief_context(
+    stale_ctx = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=[],
@@ -360,7 +364,8 @@ def test_daily_brief_and_reference_context_surface_all_day_and_prevent_meeting_s
         SourcePollOutcome(source="googlecalendar", ok=False, truncated=False, lookahead_hours=24),
         SourcePollOutcome(source="custom_tasks", ok=False, truncated=False, lookahead_hours=None),
     ]
-    stale_fallback_ctx = kernel._build_daily_brief_context(
+    stale_fallback_ctx = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=[],

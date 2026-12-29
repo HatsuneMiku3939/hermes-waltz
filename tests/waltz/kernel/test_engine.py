@@ -622,7 +622,9 @@ class TestWaltzKernel(KernelTestCase):
             )
 
             # Pre-populate outbox with the exact revision-1 digest hash.
-            expected_digest = WaltzKernel._compute_digest_hash(
+            from waltz.kernel.payload import compute_digest_hash
+
+            expected_digest = compute_digest_hash(
                 route_id="personal",
                 trigger="poll",
                 effective_force_brief=False,

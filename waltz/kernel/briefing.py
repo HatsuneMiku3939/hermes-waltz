@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -211,7 +212,7 @@ def _sanitize_brief_coverage_note(raw: Any) -> dict[str, Any] | None:
     return note or None
 
 
-def _summarize_brief_context_counts(brief_context: dict[str, Any]) -> dict[str, int]:
+def summarize_brief_context_counts(brief_context: dict[str, Any]) -> dict[str, int]:
     """Return compact observability counts for a Daily Brief context snapshot."""
     source_health = brief_context.get("source_health")
     degraded = (
@@ -408,11 +409,41 @@ def _build_brief_coverage_notes(
     return notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
 
 
+def sanitize_brief_sections_for_payload(brief_context: dict[str, Any]) -> dict[str, list[Any]]:
+    """Return bounded, sanitized Daily Brief sections ready for payload rendering."""
+    sections: dict[str, list[Any]] = {}
+    coverage_notes = brief_context.get("coverage_notes")
+    if isinstance(coverage_notes, list) and coverage_notes:
+        sanitized_notes = [
+            note
+            for raw_note in coverage_notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
+            if (note := _sanitize_brief_coverage_note(raw_note)) is not None
+        ]
+        if sanitized_notes:
+            sections["coverage_notes"] = sanitized_notes
+
+    dict_sections: tuple[tuple[str, int, Callable[[dict[str, Any]], dict[str, Any]]], ...] = (
+        ("source_health", _DAILY_BRIEF_MAX_SOURCES, _sanitize_brief_source_health_entry),
+        ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, _sanitize_brief_upcoming_entry),
+        ("active_inbox_items", _DAILY_BRIEF_MAX_INBOX, _sanitize_brief_inbox_entry),
+        ("pending_timers", _DAILY_BRIEF_MAX_TIMERS, _sanitize_brief_timer_entry),
+    )
+    for section_key, max_items, sanitizer in dict_sections:
+        raw_entries = brief_context.get(section_key)
+        if isinstance(raw_entries, list) and raw_entries:
+            sanitized = [
+                sanitizer(entry) for entry in raw_entries[:max_items] if isinstance(entry, dict)
+            ]
+            if sanitized:
+                sections[section_key] = sanitized
+    return sections
+
+
 def _resolve_brief_source_inputs(
     route: RouteConfig,
     source_errors: list[SourceError],
     poll_outcomes: list[SourcePollOutcome] | None,
-    registered_adapters: list[SourceAdapter],
+    registered_adapters: Sequence[SourceAdapter],
 ) -> tuple[list[str], dict[str, SourcePollOutcome], dict[str, str], set[str]]:
     """Resolve ordered source names, poll outcomes, sanitized errors, and failed sources."""
     outcomes_by_source: dict[str, SourcePollOutcome] = {
@@ -449,220 +480,217 @@ def _resolve_brief_source_inputs(
     return ordered_sources, outcomes_by_source, errors_by_source, failed_sources
 
 
-class _BriefingStageMixin:
-    _store: WaltzStore
-    _sources_by_route: dict[str, list[SourceAdapter]]
-
-    def _collect_cached_fallback_upcoming(
-        self,
-        route_id: str,
-        *,
-        route_timezone: str | None,
-        route_tz: ZoneInfo | timezone,
-        failed_sources: set[str],
-        source_states: dict[str, dict[str, Any]],
-        deduped_polled: dict[tuple[str, str], InboxItem],
-        upcoming_seen_keys: set[tuple[str, str]],
-        started_utc: datetime,
-        window_start: datetime,
-        window_end: datetime,
-    ) -> list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]]:
-        """Collect stale cached upcoming items for sources whose poll failed."""
-        if not failed_sources:
-            return []
-        cached_ref = self._store.build_reference_context(
-            route_id,
-            changed_items=[],
-            now_utc=started_utc,
-            lookahead_hours=_DAILY_BRIEF_UPCOMING_HOURS,
-            max_upcoming=_DAILY_BRIEF_MAX_UPCOMING,
-            max_related=0,
-            max_timers=0,
-            sources=failed_sources,
-            route_timezone=route_timezone,
-        )
-        fallback: list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]] = []
-        for cached_entry in cached_ref.get("upcoming_items", []):
-            if not isinstance(cached_entry, dict):
-                continue
-            src = str(cached_entry.get("source") or "")
-            item_id = str(cached_entry.get("item_id") or "")
-            if (
-                src not in failed_sources
-                or not item_id
-                or (src, item_id) in upcoming_seen_keys
-                or (src, item_id) in deduped_polled
-            ):
-                continue
-            if is_item_inactive(cached_entry):
-                continue
-            schedule = extract_item_schedule(cached_entry)
-            if schedule is None:
-                continue
-            sched_dt = resolve_upcoming_sort_time(
-                schedule,
-                route_tz=route_tz,
-                now_utc=started_utc,
-                window_start=window_start,
-                window_end=window_end,
-            )
-            if sched_dt is None:
-                continue
-            src_last_ok = (source_states.get(src) or {}).get("last_ok_at")
-            entry_payload = (
-                {**cached_entry, "all_day": True}
-                if isinstance(schedule, AllDaySchedule)
-                else cached_entry
-            )
-            stale_entry = _sanitize_brief_upcoming_entry(
-                entry_payload,
-                stale=True,
-                last_ok_at=src_last_ok if isinstance(src_last_ok, str) else None,
-            )
-            upcoming_seen_keys.add((src, item_id))
-            fallback.append(
-                (
-                    upcoming_sort_key(
-                        schedule,
-                        sched_dt,
-                        route_tz=route_tz,
-                        source=src,
-                        item_id=item_id,
-                    ),
-                    src,
-                    item_id,
-                    stale_entry,
-                )
-            )
-        return fallback
-
-    def _collect_brief_pending_timers(
-        self,
-        route_id: str,
-    ) -> tuple[list[dict[str, Any]], int, bool]:
-        """Load and sanitize bounded pending timers for the Daily Brief snapshot."""
-        all_pending_timers = self._store.list_timers(route_id, status="pending")
-        total = len(all_pending_timers)
-        timers = [
-            _sanitize_brief_timer_entry(
-                {
-                    "id": timer.id,
-                    "title": timer.title,
-                    "due_at": timer.due_at,
-                    **(
-                        {"linked_item": linked}
-                        if (linked := extract_linked_item_summary(timer)) is not None
-                        else {}
-                    ),
-                }
-            )
-            for timer in all_pending_timers[:_DAILY_BRIEF_MAX_TIMERS]
-        ]
-        return timers, total, total > _DAILY_BRIEF_MAX_TIMERS
-
-    def _build_daily_brief_context(
-        self,
-        route: RouteConfig,
-        started_dt: datetime,
-        polled_items: list[InboxItem],
-        source_errors: list[SourceError],
-        poll_outcomes: list[SourcePollOutcome] | None = None,
-    ) -> dict[str, Any]:
-        """Build a bounded, freshness-aware context snapshot for daily_brief / force_brief wakes."""
-        started_utc = (
-            started_dt.replace(tzinfo=UTC)
-            if started_dt.tzinfo is None
-            else started_dt.astimezone(UTC)
-        )
-        started_iso = format_utc_timestamp(started_utc)
-        route_tz = resolve_route_timezone(route.timezone)
-        window_start = started_utc - timedelta(minutes=_DAILY_BRIEF_PAST_GRACE_MINUTES)
-        window_end = started_utc + timedelta(hours=_DAILY_BRIEF_UPCOMING_HOURS)
-
-        ordered_sources, outcomes_by_source, errors_by_source, failed_sources = (
-            _resolve_brief_source_inputs(
-                route,
-                source_errors,
-                poll_outcomes,
-                self._sources_by_route.get(route.route_id, []),
-            )
-        )
-        source_states = self._store.get_source_states(route.route_id)
-        deduped_polled = {(item.source, item.item_id): item for item in polled_items}
-        polled_sources_with_items = {src for (src, _item_id) in deduped_polled}
-
-        upcoming_candidates, candidate_seen_keys = _collect_polled_upcoming_candidates(
-            deduped_polled,
+def _collect_cached_fallback_upcoming(
+    store: WaltzStore,
+    route_id: str,
+    *,
+    route_timezone: str | None,
+    route_tz: ZoneInfo | timezone,
+    failed_sources: set[str],
+    source_states: dict[str, dict[str, Any]],
+    deduped_polled: dict[tuple[str, str], InboxItem],
+    upcoming_seen_keys: set[tuple[str, str]],
+    started_utc: datetime,
+    window_start: datetime,
+    window_end: datetime,
+) -> list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]]:
+    """Collect stale cached upcoming items for sources whose poll failed."""
+    if not failed_sources:
+        return []
+    cached_ref = store.build_reference_context(
+        route_id,
+        changed_items=[],
+        now_utc=started_utc,
+        lookahead_hours=_DAILY_BRIEF_UPCOMING_HOURS,
+        max_upcoming=_DAILY_BRIEF_MAX_UPCOMING,
+        max_related=0,
+        max_timers=0,
+        sources=failed_sources,
+        route_timezone=route_timezone,
+    )
+    fallback: list[tuple[tuple[date, int, datetime, str, str], str, str, dict[str, Any]]] = []
+    for cached_entry in cached_ref.get("upcoming_items", []):
+        if not isinstance(cached_entry, dict):
+            continue
+        src = str(cached_entry.get("source") or "")
+        item_id = str(cached_entry.get("item_id") or "")
+        if (
+            src not in failed_sources
+            or not item_id
+            or (src, item_id) in upcoming_seen_keys
+            or (src, item_id) in deduped_polled
+        ):
+            continue
+        if is_item_inactive(cached_entry):
+            continue
+        schedule = extract_item_schedule(cached_entry)
+        if schedule is None:
+            continue
+        sched_dt = resolve_upcoming_sort_time(
+            schedule,
             route_tz=route_tz,
+            now_utc=started_utc,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if sched_dt is None:
+            continue
+        src_last_ok = (source_states.get(src) or {}).get("last_ok_at")
+        entry_payload = (
+            {**cached_entry, "all_day": True}
+            if isinstance(schedule, AllDaySchedule)
+            else cached_entry
+        )
+        stale_entry = _sanitize_brief_upcoming_entry(
+            entry_payload,
+            stale=True,
+            last_ok_at=src_last_ok if isinstance(src_last_ok, str) else None,
+        )
+        upcoming_seen_keys.add((src, item_id))
+        fallback.append(
+            (
+                upcoming_sort_key(
+                    schedule,
+                    sched_dt,
+                    route_tz=route_tz,
+                    source=src,
+                    item_id=item_id,
+                ),
+                src,
+                item_id,
+                stale_entry,
+            )
+        )
+    return fallback
+
+
+def _collect_brief_pending_timers(
+    store: WaltzStore,
+    route_id: str,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Load and sanitize bounded pending timers for the Daily Brief snapshot."""
+    all_pending_timers = store.list_timers(route_id, status="pending")
+    total = len(all_pending_timers)
+    timers = [
+        _sanitize_brief_timer_entry(
+            {
+                "id": timer.id,
+                "title": timer.title,
+                "due_at": timer.due_at,
+                **(
+                    {"linked_item": linked}
+                    if (linked := extract_linked_item_summary(timer)) is not None
+                    else {}
+                ),
+            }
+        )
+        for timer in all_pending_timers[:_DAILY_BRIEF_MAX_TIMERS]
+    ]
+    return timers, total, total > _DAILY_BRIEF_MAX_TIMERS
+
+
+def build_daily_brief_context(
+    store: WaltzStore,
+    route: RouteConfig,
+    now_utc: datetime,
+    *,
+    polled_items: list[InboxItem],
+    source_errors: list[SourceError],
+    poll_outcomes: list[SourcePollOutcome] | None = None,
+    configured_sources: Sequence[SourceAdapter] | None = None,
+) -> dict[str, Any]:
+    """Build a bounded, freshness-aware context snapshot for daily_brief / force_brief wakes."""
+    started_utc = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+    started_iso = format_utc_timestamp(started_utc)
+    route_tz = resolve_route_timezone(route.timezone)
+    window_start = started_utc - timedelta(minutes=_DAILY_BRIEF_PAST_GRACE_MINUTES)
+    window_end = started_utc + timedelta(hours=_DAILY_BRIEF_UPCOMING_HOURS)
+
+    ordered_sources, outcomes_by_source, errors_by_source, failed_sources = (
+        _resolve_brief_source_inputs(
+            route,
+            source_errors,
+            poll_outcomes,
+            configured_sources or (),
+        )
+    )
+    source_states = store.get_source_states(route.route_id)
+    deduped_polled = {(item.source, item.item_id): item for item in polled_items}
+    polled_sources_with_items = {src for (src, _item_id) in deduped_polled}
+
+    upcoming_candidates, candidate_seen_keys = _collect_polled_upcoming_candidates(
+        deduped_polled,
+        route_tz=route_tz,
+        started_utc=started_utc,
+        window_start=window_start,
+        window_end=window_end,
+    )
+    upcoming_candidates.extend(
+        _collect_cached_fallback_upcoming(
+            store,
+            route.route_id,
+            route_timezone=route.timezone,
+            route_tz=route_tz,
+            failed_sources=failed_sources,
+            source_states=source_states,
+            deduped_polled=deduped_polled,
+            upcoming_seen_keys=candidate_seen_keys,
             started_utc=started_utc,
             window_start=window_start,
             window_end=window_end,
         )
-        upcoming_candidates.extend(
-            self._collect_cached_fallback_upcoming(
-                route.route_id,
-                route_timezone=route.timezone,
-                route_tz=route_tz,
-                failed_sources=failed_sources,
-                source_states=source_states,
-                deduped_polled=deduped_polled,
-                upcoming_seen_keys=candidate_seen_keys,
-                started_utc=started_utc,
-                window_start=window_start,
-                window_end=window_end,
-            )
-        )
-        upcoming_candidates.sort(key=lambda entry: entry[0])
-        upcoming_total = len(upcoming_candidates)
-        upcoming_truncated = upcoming_total > _DAILY_BRIEF_MAX_UPCOMING
-        selected_upcoming = upcoming_candidates[:_DAILY_BRIEF_MAX_UPCOMING]
-        upcoming_events = [entry[3] for entry in selected_upcoming]
-        upcoming_seen_keys = {(entry[1], entry[2]) for entry in selected_upcoming}
+    )
+    upcoming_candidates.sort(key=lambda entry: entry[0])
+    upcoming_total = len(upcoming_candidates)
+    upcoming_truncated = upcoming_total > _DAILY_BRIEF_MAX_UPCOMING
+    selected_upcoming = upcoming_candidates[:_DAILY_BRIEF_MAX_UPCOMING]
+    upcoming_events = [entry[3] for entry in selected_upcoming]
+    upcoming_seen_keys = {(entry[1], entry[2]) for entry in selected_upcoming}
 
-        active_inbox_items, active_inbox_total, active_inbox_truncated = _collect_brief_inbox_items(
-            deduped_polled, upcoming_seen_keys
-        )
-        pending_timers, pending_timers_total, pending_timers_truncated = (
-            self._collect_brief_pending_timers(route.route_id)
-        )
-        source_health = _build_brief_source_health(
-            ordered_sources,
-            source_states=source_states,
-            outcomes_by_source=outcomes_by_source,
-            errors_by_source=errors_by_source,
-            failed_sources=failed_sources,
-            polled_sources_with_items=polled_sources_with_items,
-        )
-        coverage_notes = _build_brief_coverage_notes(
-            source_health,
-            section_caps=(
-                ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, upcoming_total, upcoming_truncated),
-                (
-                    "active_inbox_items",
-                    _DAILY_BRIEF_MAX_INBOX,
-                    active_inbox_total,
-                    active_inbox_truncated,
-                ),
-                (
-                    "pending_timers",
-                    _DAILY_BRIEF_MAX_TIMERS,
-                    pending_timers_total,
-                    pending_timers_truncated,
-                ),
+    active_inbox_items, active_inbox_total, active_inbox_truncated = _collect_brief_inbox_items(
+        deduped_polled, upcoming_seen_keys
+    )
+    pending_timers, pending_timers_total, pending_timers_truncated = _collect_brief_pending_timers(
+        store, route.route_id
+    )
+    source_health = _build_brief_source_health(
+        ordered_sources,
+        source_states=source_states,
+        outcomes_by_source=outcomes_by_source,
+        errors_by_source=errors_by_source,
+        failed_sources=failed_sources,
+        polled_sources_with_items=polled_sources_with_items,
+    )
+    coverage_notes = _build_brief_coverage_notes(
+        source_health,
+        section_caps=(
+            ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, upcoming_total, upcoming_truncated),
+            (
+                "active_inbox_items",
+                _DAILY_BRIEF_MAX_INBOX,
+                active_inbox_total,
+                active_inbox_truncated,
             ),
-        )
+            (
+                "pending_timers",
+                _DAILY_BRIEF_MAX_TIMERS,
+                pending_timers_total,
+                pending_timers_truncated,
+            ),
+        ),
+    )
 
-        return {
-            "snapshot_at": started_iso,
-            "upcoming_window_hours": _DAILY_BRIEF_UPCOMING_HOURS,
-            "upcoming_events": upcoming_events,
-            "active_inbox_items": active_inbox_items,
-            "pending_timers": pending_timers,
-            "source_health": source_health,
-            "coverage_notes": coverage_notes,
-            "truncated": {
-                "upcoming_events": upcoming_truncated,
-                "active_inbox_items": active_inbox_truncated,
-                "pending_timers": pending_timers_truncated,
-            },
-        }
+    return {
+        "snapshot_at": started_iso,
+        "upcoming_window_hours": _DAILY_BRIEF_UPCOMING_HOURS,
+        "upcoming_events": upcoming_events,
+        "active_inbox_items": active_inbox_items,
+        "pending_timers": pending_timers,
+        "source_health": source_health,
+        "coverage_notes": coverage_notes,
+        "truncated": {
+            "upcoming_events": upcoming_truncated,
+            "active_inbox_items": active_inbox_truncated,
+            "pending_timers": pending_timers_truncated,
+        },
+    }

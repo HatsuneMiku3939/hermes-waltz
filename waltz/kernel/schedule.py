@@ -28,6 +28,17 @@ class AllDaySchedule:
 ItemSchedule = TimedSchedule | AllDaySchedule
 
 
+def parse_hhmm(value: str) -> tuple[int, int]:
+    """Parse an HH:MM 24-hour clock string into (hour, minute), raising ValueError if invalid."""
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid HH:MM daily_brief_time: {value!r}")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Out-of-range HH:MM daily_brief_time: {value!r}")
+    return hour, minute
+
+
 def parse_aware_utc_iso(value: Any) -> datetime | None:
     """Parse a timezone-aware ISO-8601 datetime string into UTC, or return None."""
     if not isinstance(value, str):

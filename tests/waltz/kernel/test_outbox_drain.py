@@ -11,7 +11,8 @@ from waltz.kernel.models import (
     OutboxRecord,
     TimerRecord,
 )
-from waltz.kernel.outbox_drain import _build_outbox_drain_trace, _compute_outbox_retry_schedule
+from waltz.kernel.outbox_drain import _compute_outbox_retry_schedule
+from waltz.kernel.wake_trace import build_outbox_drain_trace
 
 
 def _make_outbox_record(
@@ -46,7 +47,7 @@ def test_build_outbox_drain_trace_structure() -> None:
         status="delivering",
         created_at="2026-12-20T08:00:00+00:00",
     )
-    trace = _build_outbox_drain_trace(
+    trace = build_outbox_drain_trace(
         triage_mode="full",
         due_timers=[timer],
         delivery_fields={"attempted": True, "delivered": True},

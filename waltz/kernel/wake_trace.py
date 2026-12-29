@@ -1,14 +1,111 @@
-"""Pure run-trace assembly helpers for WaltzKernel wake stages."""
+"""Run-trace assembly and wake-outcome recording helpers for WaltzKernel."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from waltz.kernel.formatting import extract_item_title
-from waltz.kernel.models import InboxItem, TimerRecord, format_duration_minutes
-from waltz.kernel.payload import summarize_trace_timer
+from waltz.kernel.formatting import extract_item_title, extract_linked_item_summary
+from waltz.kernel.models import (
+    InboxItem,
+    SourceError,
+    TimerRecord,
+    TriageDecision,
+    WakeResult,
+    format_duration_minutes,
+)
+from waltz.kernel.store import WaltzStore
 
 MAX_TRACE_ITEMS = 50
+
+
+def summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
+    """Return a compact run-trace dict for a due timer."""
+    entry: dict[str, Any] = {
+        "id": timer.id,
+        "title": timer.title,
+        "due_at": timer.due_at,
+    }
+    linked = extract_linked_item_summary(timer)
+    if linked is not None:
+        entry["linked_item"] = linked
+    return entry
+
+
+def build_outbox_drain_trace(
+    *,
+    triage_mode: str,
+    due_timers: list[TimerRecord],
+    delivery_fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Assemble the standard outbox_retry run trace envelope."""
+    return {
+        "sources_polled": [],
+        "fetched_count": 0,
+        "items": [],
+        "due_timers": [summarize_trace_timer(timer) for timer in due_timers],
+        "triage": {
+            "ran": False,
+            "mode": triage_mode,
+            "skipped_reason": "outbox_retry",
+            "notify": None,
+            "urgency": None,
+            "reason": None,
+            "selected_item_ids": [],
+        },
+        "delivery": delivery_fields,
+    }
+
+
+def record_wake_outcome(
+    store: WaltzStore,
+    route_id: str,
+    *,
+    trigger: str,
+    started_iso: str,
+    finished_iso: str,
+    decision: str,
+    changed_events: int,
+    due_timers: int,
+    delivered: bool,
+    source_errors: list[SourceError],
+    trace: dict[str, Any],
+    digest_hash: str | None = None,
+    triage_decision: TriageDecision | None = None,
+) -> WakeResult:
+    """Persist a run record to SQLite and return the corresponding WakeResult."""
+    store.record_run(
+        route_id,
+        trigger=trigger,
+        started_at=started_iso,
+        finished_at=finished_iso,
+        changed_events=changed_events,
+        due_timers=due_timers,
+        decision=decision,
+        source_errors=source_errors,
+        trace=trace,
+    )
+    return WakeResult(
+        route_id=route_id,
+        trigger=trigger,
+        decision=decision,
+        changed_events=changed_events,
+        due_timers=due_timers,
+        delivered=delivered,
+        digest_hash=digest_hash,
+        source_errors=tuple(source_errors),
+        triage_decision=triage_decision,
+    )
+
+
+def mark_triggered_reminders(
+    store: WaltzStore,
+    route_id: str,
+    triggered_reminders: list[tuple[str, str, list[int]]],
+) -> None:
+    """Record fired remind_before offsets for each triggered inbox item."""
+    for source, item_id, offsets in triggered_reminders:
+        for offset in offsets:
+            store.mark_item_reminded_offset(route_id, source, item_id, offset)
 
 
 def build_initial_wake_trace(

@@ -3,28 +3,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from waltz.kernel.briefing import (
-    _DAILY_BRIEF_MAX_COVERAGE_NOTES,
-    _DAILY_BRIEF_MAX_INBOX,
-    _DAILY_BRIEF_MAX_SOURCES,
-    _DAILY_BRIEF_MAX_TIMERS,
-    _DAILY_BRIEF_MAX_UPCOMING,
-    _sanitize_brief_coverage_note,
-    _sanitize_brief_inbox_entry,
-    _sanitize_brief_source_health_entry,
-    _sanitize_brief_timer_entry,
-    _sanitize_brief_upcoming_entry,
-)
+from waltz.kernel.briefing import sanitize_brief_sections_for_payload
 from waltz.kernel.formatting import (
     MAX_BRIEF_ERROR_CHARS,
     MAX_BRIEF_SOURCE_CHARS,
     UNTRUSTED_CLOSE,
     UNTRUSTED_OPEN,
-    extract_linked_item_summary,
     sanitize_single_line,
 )
 from waltz.kernel.models import (
@@ -36,6 +23,7 @@ from waltz.kernel.models import (
     compute_rule_content_hash,
     compute_snapshot_hash,
     normalize_remind_before_map,
+    parse_triggered_reminders,
 )
 from waltz.kernel.store import WaltzStore, bound_followup_metadata
 from waltz.kernel.triage import filter_source_scoped_rules
@@ -50,19 +38,6 @@ def _wrap_untrusted_json(data: Any) -> str:
     """Serialize external data as compact JSON inside an untrusted excerpt marker."""
     body = json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
     return f"{UNTRUSTED_OPEN}\n{_escape_untrusted_text(body)}\n{UNTRUSTED_CLOSE}"
-
-
-def summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]:
-    """Return a compact run-trace dict for a due timer."""
-    entry: dict[str, Any] = {
-        "id": timer.id,
-        "title": timer.title,
-        "due_at": timer.due_at,
-    }
-    linked = extract_linked_item_summary(timer)
-    if linked is not None:
-        entry["linked_item"] = linked
-    return entry
 
 
 def _wrap_untrusted_item(item: InboxItem) -> str:
@@ -261,24 +236,6 @@ def _serialize_triggered_reminders(
     return [[source, item_id, list(offsets)] for source, item_id, offsets in triggered_reminders]
 
 
-def _deserialize_triggered_reminders(raw: Any) -> list[tuple[str, str, list[int]]]:
-    if not isinstance(raw, list):
-        return []
-    result: list[tuple[str, str, list[int]]] = []
-    for entry in raw:
-        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
-            continue
-        source, item_id, offsets = entry
-        if not isinstance(source, str) or not isinstance(item_id, str):
-            continue
-        if not isinstance(offsets, list):
-            continue
-        clean_offsets = [o for o in offsets if isinstance(o, int) and not isinstance(o, bool)]
-        if clean_offsets:
-            result.append((source, item_id, clean_offsets))
-    return result
-
-
 def build_outbox_payload_data(
     spec: PayloadSynthesisInput,
     *,
@@ -334,7 +291,7 @@ def unpack_outbox_payload_data(
         else []
     )
     triage_decision = _deserialize_triage_decision(data.get("triage_decision"))
-    triggered_reminders = _deserialize_triggered_reminders(data.get("triggered_reminders"))
+    triggered_reminders = parse_triggered_reminders(data.get("triggered_reminders"))
     return changed_items, due_timers, source_errors, triage_decision, triggered_reminders
 
 
@@ -420,32 +377,18 @@ def _format_brief_context_lines(
     else:
         lines.append(f"  snapshot_at: {snapshot_at}")
 
-    coverage_notes = brief_context.get("coverage_notes")
-    if isinstance(coverage_notes, list) and coverage_notes:
-        sanitized_notes = [
-            note
-            for raw_note in coverage_notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
-            if (note := _sanitize_brief_coverage_note(raw_note)) is not None
-        ]
-        if sanitized_notes:
-            lines.append("  coverage_notes:")
-            lines.extend(_wrap_untrusted_json(note) for note in sanitized_notes)
-
-    dict_sections: tuple[tuple[str, int, Callable[[dict[str, Any]], dict[str, Any]]], ...] = (
-        ("source_health", _DAILY_BRIEF_MAX_SOURCES, _sanitize_brief_source_health_entry),
-        ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, _sanitize_brief_upcoming_entry),
-        ("active_inbox_items", _DAILY_BRIEF_MAX_INBOX, _sanitize_brief_inbox_entry),
-        ("pending_timers", _DAILY_BRIEF_MAX_TIMERS, _sanitize_brief_timer_entry),
-    )
-    for section_key, max_items, sanitizer in dict_sections:
-        raw_entries = brief_context.get(section_key)
-        if isinstance(raw_entries, list) and raw_entries:
-            sanitized = [
-                sanitizer(entry) for entry in raw_entries[:max_items] if isinstance(entry, dict)
-            ]
-            if sanitized:
-                lines.append(f"  {section_key}:")
-                lines.extend(_wrap_untrusted_json(entry) for entry in sanitized)
+    sanitized_sections = sanitize_brief_sections_for_payload(brief_context)
+    for section_key in (
+        "coverage_notes",
+        "source_health",
+        "upcoming_events",
+        "active_inbox_items",
+        "pending_timers",
+    ):
+        entries = sanitized_sections.get(section_key)
+        if entries:
+            lines.append(f"  {section_key}:")
+            lines.extend(_wrap_untrusted_json(entry) for entry in entries)
 
     return lines
 
@@ -649,61 +592,24 @@ def compute_digest_hash(
     return compute_snapshot_hash(fields)
 
 
-class _PayloadStageMixin:
-    _store: WaltzStore
-
-    @staticmethod
-    def _build_compact_wake_trigger(
-        *,
-        route_id: str,
-        trigger: str,
-        outbox_id: int,
-        urgency: str | None = None,
-        is_retry: bool = False,
-    ) -> str:
-        """Format the compact two-line pointer trigger delivered to the bound channel."""
-        header = f"[hermes-waltz] route={route_id} trigger={trigger} outbox_id={outbox_id}"
-        if isinstance(urgency, str) and urgency.strip():
-            header += f" urgency={urgency.strip()}"
-        if is_retry:
-            header += " retry=true"
-        instruction = (
-            "Delegate via `delegate_task` to call "
-            f"`waltz_get_wake_payload(outbox_id={outbox_id})`, "
-            "run matching auto-actions, and return a concise briefing "
-            "(fallback: call it directly if `delegate_task` is unavailable)."
-        )
-        return f"{header}\n{instruction}"
-
-    @staticmethod
-    def _compute_digest_hash(
-        *,
-        route_id: str,
-        trigger: str,
-        effective_force_brief: bool,
-        local_date: str,
-        changed_items: list[InboxItem],
-        due_timers: list[TimerRecord],
-    ) -> str:
-        return compute_digest_hash(
-            route_id=route_id,
-            trigger=trigger,
-            effective_force_brief=effective_force_brief,
-            local_date=local_date,
-            changed_items=changed_items,
-            due_timers=due_timers,
-        )
-
-    def _synthesize_payload(
-        self,
-        spec: PayloadSynthesisInput,
-        *,
-        injected_auto_actions_out: list[dict[str, str]] | None = None,
-        selection_counts_out: dict[str, int] | None = None,
-    ) -> tuple[str, str]:
-        return synthesize_payload(
-            spec,
-            store=self._store,
-            injected_auto_actions_out=injected_auto_actions_out,
-            selection_counts_out=selection_counts_out,
-        )
+def build_compact_wake_trigger(
+    *,
+    route_id: str,
+    trigger: str,
+    outbox_id: int,
+    urgency: str | None = None,
+    is_retry: bool = False,
+) -> str:
+    """Format the compact two-line pointer trigger delivered to the bound channel."""
+    header = f"[hermes-waltz] route={route_id} trigger={trigger} outbox_id={outbox_id}"
+    if isinstance(urgency, str) and urgency.strip():
+        header += f" urgency={urgency.strip()}"
+    if is_retry:
+        header += " retry=true"
+    instruction = (
+        "Delegate via `delegate_task` to call "
+        f"`waltz_get_wake_payload(outbox_id={outbox_id})`, "
+        "run matching auto-actions, and return a concise briefing "
+        "(fallback: call it directly if `delegate_task` is unavailable)."
+    )
+    return f"{header}\n{instruction}"

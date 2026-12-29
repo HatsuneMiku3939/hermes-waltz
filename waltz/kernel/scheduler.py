@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.ports import Clock, SystemClock
+from waltz.kernel.schedule import parse_hhmm
 from waltz.kernel.store import WaltzStore, parse_utc_timestamp
 
 
@@ -20,16 +21,6 @@ class ScheduledWake:
     force_brief: bool = False
 
 
-def _parse_hhmm(value: str) -> tuple[int, int]:
-    parts = value.strip().split(":")
-    if len(parts) != 2:
-        raise ValueError(f"Invalid HH:MM daily_brief_time: {value!r}")
-    hour, minute = int(parts[0]), int(parts[1])
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        raise ValueError(f"Out-of-range HH:MM daily_brief_time: {value!r}")
-    return hour, minute
-
-
 def _is_in_quiet_hours(local_now: datetime, quiet_hours: dict[str, object] | None) -> bool:
     if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
         return False
@@ -38,8 +29,8 @@ def _is_in_quiet_hours(local_now: datetime, quiet_hours: dict[str, object] | Non
     if not isinstance(raw_start, str) or not isinstance(raw_end, str):
         return False
     try:
-        start_h, start_m = _parse_hhmm(raw_start)
-        end_h, end_m = _parse_hhmm(raw_end)
+        start_h, start_m = parse_hhmm(raw_start)
+        end_h, end_m = parse_hhmm(raw_end)
     except ValueError:
         return False
 
@@ -113,7 +104,7 @@ class WaltzScheduler:
         if not brief_time:
             return False
 
-        target_hour, target_minute = _parse_hhmm(brief_time)
+        target_hour, target_minute = parse_hhmm(brief_time)
         tz = ZoneInfo(meta["timezone"] or "UTC")
         local_now = current.astimezone(tz)
         local_date = local_now.date().isoformat()

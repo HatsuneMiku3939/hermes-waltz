@@ -459,7 +459,9 @@ class TestKernelPayload(KernelTestCase):
             self.assertNotIn("Auto-RSVP standups", payload3)
 
     def test_compact_wake_trigger_format_variants(self) -> None:
-        base = WaltzKernel._build_compact_wake_trigger(
+        from waltz.kernel.payload import build_compact_wake_trigger
+
+        base = build_compact_wake_trigger(
             route_id="personal",
             trigger="poll",
             outbox_id=42,
@@ -473,7 +475,7 @@ class TestKernelPayload(KernelTestCase):
             "(fallback: call it directly if `delegate_task` is unavailable).",
         )
 
-        retry_brief = WaltzKernel._build_compact_wake_trigger(
+        retry_brief = build_compact_wake_trigger(
             route_id="work",
             trigger="daily_brief",
             outbox_id=7,
@@ -501,7 +503,7 @@ class TestKernelPayload(KernelTestCase):
             ),
         ]
         for urgency, is_retry, expected_header in cases:
-            rendered = WaltzKernel._build_compact_wake_trigger(
+            rendered = build_compact_wake_trigger(
                 route_id="r1",
                 trigger="poll",
                 outbox_id=9,
