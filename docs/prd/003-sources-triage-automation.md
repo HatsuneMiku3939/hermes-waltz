@@ -118,3 +118,25 @@ To keep bound channels clean and responsive across Discord, Webapp, and mobile a
    - `waltz_get_wake_payload` requires a non-empty calling session key resolved via `get_session_env("HERMES_SESSION_KEY", "")` (which Hermes inherits into `delegate_task` children via `contextvars.copy_context()`) matching the target outbox row's `route.session_key`. Calls from unbound contexts (Classic CLI, Full Triage subprocesses, cron jobs) or mismatched sessions are rejected fail-closed (`session_mismatch` / `session_key_required`).
    - Expired (`status == "expired"`) or missing/pruned `outbox_id` values are rejected.
    - On each valid read (read-only and idempotent), the kernel re-synthesizes the full wake payload from stored `payload_data` against the **current** `RouteConfig.settings`, preserving the invariant that disabled or revoked Auto-Actions are never executed even if revoked between injection and tool fetch.
+
+---
+
+## 6. [TRG-004] Triage Sandbox & Historical Replay
+
+Operators editing `triage_instructions`, `triage_rules`, or `auto_actions` need to verify two things before saving changes via `waltz_configure`: whether a new rule matches the intended event without waiting for a real Inbox poll, and whether the change conflicts with existing rules on recent events.
+
+### Chat-First Deterministic Preview Workflow
+
+Authoring synthetic test items, editing all three rule layers together, and walking through Before/After behavior fits natural-language chat better than a dense settings form. Instead of spawning separate LLM calls or `hermes chat` subprocesses inside Waltz, the kernel exposes two deterministic, read-only chat tools and lets the active Hermes chat session simulate triage and Auto-Action behavior directly on the exact kernel outputs (see [Design 011](../design/011-triage-sandbox.md)):
+
+1. **`waltz_list_inbox` (Read-Only Lookup & Search)**: Lists or searches recent stored `inbox_events` (optionally filtered by `source` and case-insensitive `query`) and optional recent `runs` summaries for a route so the operator or agent can pick concrete `item_id` or `run_id` replay targets without pulling unrelated inbox rows into chat context.
+2. **`waltz_preview_triage` (Deterministic Context & Wake Payload Preview)**: Evaluates up to `10` test items per call against the route's saved settings and optional unsaved `draft_settings` (`triage_instructions`, `triage_rules`, `auto_actions`) with zero LLM calls and zero subprocesses.
+   - **Supported Inputs**: Synthetic items constructed in chat (`synthetic_items`), stored items from SQLite `inbox_events` (`item_ids`), or the changed/reminder-due items captured in a prior run (`run_id`).
+   - **Validation Parity**: `draft_settings` passes the same route-settings validation pipeline as `waltz_configure` on an in-memory copy of `RouteConfig`, so any draft that passes preview is valid to save.
+   - **Per-Item Preview & Lightweight Diff**: Evaluates each item independently so matched rules and wake payloads never blur across unrelated items. Returns one effective preview per item (draft settings when `draft_settings` is supplied, otherwise saved settings) plus a compact `diff` against saved settings when a draft is provided, avoiding duplicate full-text payloads in chat context.
+   - **Exact Kernel Outputs**: For each item, returns the exact Stage 3 `triage_context` (including `triage_instructions`, source-matched `triage_rules`, enabled `auto_actions` summary, and `<reference_context>`), the matched rule lists, and the exact Stage 4 `wake_payload_preview` produced by `_synthesize_payload()` (showing which `Pre-authorized Auto-Actions` and wrapped event would reach the bound session if `notify` were `true`). The chat session uses `triage_context` to simulate triage judgment and `wake_payload_preview` to simulate existing and new Auto-Actions.
+
+### Sandbox Safety & Isolation Boundaries
+
+- **Zero Waltz State Mutation**: Preview calls never write to `inbox_events`, `outbox`, `triage_results`, `runs`, `timers`, or `routes`, and never call `ctx.inject_message`.
+- **Zero Subprocesses & Zero External Side Effects**: Because `waltz_preview_triage` runs pure Python and read-only SQLite queries without invoking `ctx.llm` or `hermes chat`, it cannot trigger external housekeeping actions, recursive subprocesses, or extra model API cost.
