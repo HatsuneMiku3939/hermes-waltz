@@ -563,6 +563,65 @@ def _format_source_errors_lines(source_errors: list[SourceError]) -> list[str]:
     return lines
 
 
+def synthesize_payload(
+    spec: PayloadSynthesisInput,
+    *,
+    store: WaltzStore | None = None,
+    injected_auto_actions_out: list[dict[str, str]] | None = None,
+    selection_counts_out: dict[str, int] | None = None,
+) -> tuple[str, str]:
+    """Synthesize a wake payload and summary from PayloadSynthesisInput."""
+    effective_is_brief = (
+        (spec.trigger == "daily_brief") if spec.is_brief is None else bool(spec.is_brief)
+    )
+    selected_items, unselected_items = _partition_changed_items_for_payload(
+        spec.changed_items,
+        spec.triage_decision,
+        is_brief=effective_is_brief,
+    )
+    if selection_counts_out is not None:
+        selection_counts_out["selected_event_count"] = len(selected_items)
+        selection_counts_out["unselected_event_count"] = len(unselected_items)
+
+    lines: list[str] = [
+        f"[hermes-waltz] route={spec.route.route_id} trigger={spec.trigger} "
+        f"at={spec.started_iso} digest={spec.digest_hash}",
+    ]
+    if spec.triage_decision is not None:
+        lines.append(
+            f"triage: urgency={spec.triage_decision.urgency} "
+            f"reason={spec.triage_decision.reason} hint={spec.triage_decision.brief_hint}"
+        )
+
+    lines.extend(
+        _format_instructions_and_auto_actions(
+            spec.route,
+            selected_items,
+            is_brief=effective_is_brief,
+            injected_auto_actions_out=injected_auto_actions_out,
+        )
+    )
+    if effective_is_brief and spec.brief_context is not None:
+        lines.extend(
+            _format_brief_context_lines(
+                spec.brief_context,
+                started_iso=spec.started_iso,
+                is_retry=spec.is_retry,
+            )
+        )
+    if spec.due_timers and store is not None:
+        lines.extend(_format_due_timers_lines(store, spec.route.route_id, spec.due_timers))
+    lines.extend(_format_changed_events_lines(selected_items))
+    lines.extend(_format_source_errors_lines(spec.source_errors))
+
+    payload = "\n".join(lines)
+    summary = (
+        f"trigger={spec.trigger} changed_events={len(selected_items)} "
+        f"due_timers={len(spec.due_timers)} source_errors={len(spec.source_errors)}"
+    )
+    return payload, summary
+
+
 class _PayloadStageMixin:
     _store: WaltzStore
 
@@ -626,51 +685,9 @@ class _PayloadStageMixin:
         injected_auto_actions_out: list[dict[str, str]] | None = None,
         selection_counts_out: dict[str, int] | None = None,
     ) -> tuple[str, str]:
-        effective_is_brief = (
-            (spec.trigger == "daily_brief") if spec.is_brief is None else bool(spec.is_brief)
+        return synthesize_payload(
+            spec,
+            store=self._store,
+            injected_auto_actions_out=injected_auto_actions_out,
+            selection_counts_out=selection_counts_out,
         )
-        selected_items, unselected_items = _partition_changed_items_for_payload(
-            spec.changed_items,
-            spec.triage_decision,
-            is_brief=effective_is_brief,
-        )
-        if selection_counts_out is not None:
-            selection_counts_out["selected_event_count"] = len(selected_items)
-            selection_counts_out["unselected_event_count"] = len(unselected_items)
-
-        lines: list[str] = [
-            f"[hermes-waltz] route={spec.route.route_id} trigger={spec.trigger} "
-            f"at={spec.started_iso} digest={spec.digest_hash}",
-        ]
-        if spec.triage_decision is not None:
-            lines.append(
-                f"triage: urgency={spec.triage_decision.urgency} "
-                f"reason={spec.triage_decision.reason} hint={spec.triage_decision.brief_hint}"
-            )
-
-        lines.extend(
-            _format_instructions_and_auto_actions(
-                spec.route,
-                selected_items,
-                is_brief=effective_is_brief,
-                injected_auto_actions_out=injected_auto_actions_out,
-            )
-        )
-        if effective_is_brief and spec.brief_context is not None:
-            lines.extend(
-                _format_brief_context_lines(
-                    spec.brief_context,
-                    started_iso=spec.started_iso,
-                    is_retry=spec.is_retry,
-                )
-            )
-        lines.extend(_format_due_timers_lines(self._store, spec.route.route_id, spec.due_timers))
-        lines.extend(_format_changed_events_lines(selected_items))
-        lines.extend(_format_source_errors_lines(spec.source_errors))
-
-        payload = "\n".join(lines)
-        summary = (
-            f"trigger={spec.trigger} changed_events={len(selected_items)} "
-            f"due_timers={len(spec.due_timers)} source_errors={len(spec.source_errors)}"
-        )
-        return payload, summary

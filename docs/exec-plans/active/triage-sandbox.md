@@ -16,7 +16,7 @@ The active Hermes chat session simulates triage decisions from `triage_context` 
 
 - [x] (2026-12-29 03:27Z) Authored PRD section `[TRG-004]` in `docs/prd/003-sources-triage-automation.md` and technical design in `docs/design/011-triage-sandbox.md`.
 - [x] (2026-12-29 04:30Z) Authored active ExecPlan in `docs/exec-plans/active/triage-sandbox.md` and incorporated independent codebase review fixes.
-- [ ] Milestone 1: Implement read-only `list_recent_inbox_events` in `waltz/kernel/store/inbox.py`, module-level `synthesize_payload` in `waltz/kernel/payload.py`, pure `waltz/kernel/sandbox.py`, and L1 kernel tests.
+- [x] (2026-12-29 04:45Z) Milestone 1: Implemented read-only `list_recent_inbox_events` in `waltz/kernel/store/inbox.py`, module-level `synthesize_payload` in `waltz/kernel/payload.py`, pure `waltz/kernel/sandbox.py`, and L1 kernel tests (`tests/waltz/kernel/test_sandbox.py`).
 - [ ] Milestone 2: Register `waltz_list_inbox` and `waltz_preview_triage` in `waltz/hermes_adapter/tools.py`, `waltz/hermes_adapter/tool_schemas.py`, and `plugin.yaml`, and update L1 adapter tests (`test_tools.py`, `test_tool_schemas.py`, `test_plugin.py`) plus `compat/test_01_plugin_lifecycle.py` (7 -> 9 tools) so every CI job stays green.
 - [ ] Milestone 3: Update `skills/hermes-waltz/SKILL.md` and `docs/testing/acceptance-criteria.md` (`TRG-AC-005`, `SEC-AC-005`), verify full L1/L2 checks, and archive this plan to `docs/exec-plans/completed/`.
 

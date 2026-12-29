@@ -27,6 +27,21 @@ from waltz.kernel.store.schema import parse_utc_timestamp
 _ANGLE_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
 
 
+def _item_matches_query(item_id: str, metadata: dict[str, Any], needle: str) -> bool:
+    """Return True if casefolded needle matches item_id or any text value in metadata."""
+    if needle in item_id.casefold():
+        return True
+    for value in metadata.values():
+        if isinstance(value, str):
+            if needle in value.casefold():
+                return True
+        elif isinstance(value, list):
+            for entry in value:
+                if isinstance(entry, str) and needle in entry.casefold():
+                    return True
+    return False
+
+
 def _normalize_participant_token(raw: Any) -> str:
     """Normalize a participant string to a lowercase email or identifier token."""
     if not isinstance(raw, str):
@@ -621,6 +636,82 @@ class _InboxStoreMixin:
             metadata=metadata,
             revision=int(row["revision"]),
         )
+
+    def list_recent_inbox_events(
+        self,
+        route_id: str,
+        *,
+        source: str | None = None,
+        query: str | None = None,
+        limit: int = 20,
+        max_scan: int = 2000,
+    ) -> list[dict[str, Any]]:
+        """List or search recent inbox_events for a route without mutating SQLite.
+
+        When `query` is non-empty, decodes `metadata_json` in Python and performs
+        case-insensitive (`casefold()`) substring matching so non-ASCII text stored
+        as ASCII-escaped JSON matches reliably without FTS5.
+        """
+        effective_limit = max(1, int(limit))
+        effective_max_scan = max(effective_limit, int(max_scan))
+        normalized_source = source.strip() if isinstance(source, str) else ""
+        normalized_query = query.strip().casefold() if isinstance(query, str) else ""
+        fetch_limit = effective_max_scan if normalized_query else effective_limit
+
+        with self._lock:
+            if normalized_source:
+                rows = self._conn.execute(
+                    """
+                    SELECT source, item_id, snapshot_hash, kind, metadata_json,
+                           last_seen_at, in_latest_poll, revision
+                    FROM inbox_events
+                    WHERE route_id = ? AND LOWER(source) = LOWER(?)
+                    ORDER BY last_seen_at DESC, source ASC, item_id ASC
+                    LIMIT ?
+                    """,
+                    (route_id, normalized_source, fetch_limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT source, item_id, snapshot_hash, kind, metadata_json,
+                           last_seen_at, in_latest_poll, revision
+                    FROM inbox_events
+                    WHERE route_id = ?
+                    ORDER BY last_seen_at DESC, source ASC, item_id ASC
+                    LIMIT ?
+                    """,
+                    (route_id, fetch_limit),
+                ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                raw_meta = json.loads(row["metadata_json"])
+            except json.JSONDecodeError:
+                raw_meta = {}
+            metadata = raw_meta if isinstance(raw_meta, dict) else {}
+            if normalized_query and not _item_matches_query(
+                str(row["item_id"]),
+                metadata,
+                normalized_query,
+            ):
+                continue
+            results.append(
+                {
+                    "source": str(row["source"]),
+                    "item_id": str(row["item_id"]),
+                    "snapshot_hash": str(row["snapshot_hash"]),
+                    "kind": str(row["kind"]),
+                    "metadata": metadata,
+                    "last_seen_at": str(row["last_seen_at"]),
+                    "in_latest_poll": bool(row["in_latest_poll"]),
+                    "revision": int(row["revision"]),
+                }
+            )
+            if len(results) >= effective_limit:
+                break
+        return results
 
     def mark_events_reported(self, route_id: str, items: list[InboxItem]) -> None:
         """Mark each item's current snapshot_hash and revision as reported."""
