@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,7 +15,7 @@ from waltz.hermes_adapter.config import (
 )
 from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 from waltz.hermes_adapter.filter_port import WALTZ_FULL_TRIAGE_ACTIVE_ENV
-from waltz.hermes_adapter.profile_scope import bind_profile_scope
+from waltz.hermes_adapter.sandbox_tools import SandboxToolsMixin
 from waltz.hermes_adapter.tool_schemas import (
     WALTZ_BIND_SCHEMA,
     WALTZ_CONFIGURE_SCHEMA,
@@ -29,31 +27,25 @@ from waltz.hermes_adapter.tool_schemas import (
     WALTZ_STATUS_SCHEMA,
     WALTZ_WAKE_NOW_SCHEMA,
 )
+from waltz.hermes_adapter.tools_common import (
+    error_json as _error_json,
+)
+from waltz.hermes_adapter.tools_common import (
+    json_dumps as _json_dumps,
+)
+from waltz.hermes_adapter.tools_common import (
+    wake_result_to_dict as _wake_result_to_dict,
+)
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.formatting import extract_item_title
-from waltz.kernel.lifecycle import extract_item_lifecycle
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
-    InboxItem,
     RouteConfig,
     TriageDecision,
-    WakeResult,
-    format_duration_minutes,
     normalize_remind_before_map,
     parse_duration_minutes,
 )
 from waltz.kernel.ports import Clock
-from waltz.kernel.sandbox import (
-    ALLOWED_DRAFT_SETTINGS_KEYS,
-    MAX_LIST_INBOX_LIMIT,
-    MAX_PREVIEW_ITEMS,
-    MAX_QUERY_CHARS,
-    build_synthetic_item,
-    preview_triage,
-    resolve_run_replay_items,
-    wrap_untrusted_text,
-)
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.sources.validation import (
     apply_route_update,
@@ -69,50 +61,13 @@ logger = logging.getLogger("waltz.hermes_adapter.plugin")
 _VALID_RECORD_TRIAGE_URGENCIES = frozenset({"low", "medium", "high"})
 
 
-def _json_dumps(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
-
-
-def _error_json(error: str, message: str, **extra: Any) -> str:
-    return _json_dumps({"ok": False, "error": error, "message": message, **extra})
-
-
 def _is_full_triage_active() -> bool:
     """Return True when running inside a Full Triage subprocess."""
     raw = os.environ.get(WALTZ_FULL_TRIAGE_ACTIVE_ENV, "").strip().lower()
     return raw not in ("", "0", "false", "no")
 
 
-def _wake_result_to_dict(result: WakeResult) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "route_id": result.route_id,
-        "trigger": result.trigger,
-        "decision": result.decision,
-        "changed_events": result.changed_events,
-        "due_timers": result.due_timers,
-        "delivered": result.delivered,
-        "digest_hash": result.digest_hash,
-        "source_errors": [
-            {"source": err.source, "error": err.error} for err in result.source_errors
-        ],
-    }
-    if result.triage_decision is not None:
-        triage_data: dict[str, Any] = {
-            "should_notify": result.triage_decision.should_notify,
-            "urgency": result.triage_decision.urgency,
-            "reason": result.triage_decision.reason,
-            "brief_hint": result.triage_decision.brief_hint,
-        }
-        if result.triage_decision.remind_before:
-            triage_data["remind_before"] = {
-                item_id: [format_duration_minutes(m) for m in offsets]
-                for item_id, offsets in result.triage_decision.remind_before.items()
-            }
-        data["triage_decision"] = triage_data
-    return data
-
-
-class _ToolsAdapterMixin:
+class _ToolsAdapterMixin(SandboxToolsMixin):
     ctx: Any
     store: WaltzStore
     kernel: WaltzKernel
@@ -864,337 +819,3 @@ class _ToolsAdapterMixin:
         """Tool handler for waltz_get_wake_payload."""
         del kwargs
         return _json_dumps(self._handle_get_wake_payload(args))
-
-    def _profile_scope_cm(self) -> Any:
-        owner_home = getattr(self, "_owner_home", None)
-        if isinstance(owner_home, Path):
-            return bind_profile_scope(owner_home)
-        return nullcontext()
-
-    def _resolve_route_for_read(self, raw_route_id: Any) -> tuple[RouteConfig | None, str | None]:
-        """Resolve an explicit route_id or infer the single route bound to the calling session."""
-        if raw_route_id is not None and not isinstance(raw_route_id, str):
-            return None, _error_json("INVALID_ARGUMENT", "'route_id' must be a string.")
-        explicit = raw_route_id.strip() if isinstance(raw_route_id, str) else ""
-        if explicit:
-            route = self.store.get_route(explicit)
-            if route is None:
-                return None, _error_json(
-                    "UNKNOWN_ROUTE",
-                    f"Route '{explicit}' is not bound. Run waltz_bind first.",
-                )
-            return route, None
-
-        caller_session_key = resolve_bound_session_key()
-        if not caller_session_key:
-            return None, _error_json(
-                "SESSION_KEY_REQUIRED",
-                "Could not determine calling session key; pass 'route_id' explicitly.",
-            )
-        matching = [
-            route for route in self.store.list_routes() if route.session_key == caller_session_key
-        ]
-        if not matching:
-            return None, _error_json(
-                "UNKNOWN_ROUTE",
-                "No Waltz route is bound to the current session; pass 'route_id' explicitly.",
-            )
-        if len(matching) > 1:
-            ids = ", ".join(sorted(r.route_id for r in matching))
-            return None, _error_json(
-                "AMBIGUOUS_ROUTE",
-                f"Multiple routes ({ids}) share the current session; pass 'route_id' explicitly.",
-            )
-        return matching[0], None
-
-    @staticmethod
-    def _extract_item_timestamp(metadata: dict[str, Any]) -> str:
-        for key in ("timestamp", "start", "due_at", "updated"):
-            val = metadata.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-        return ""
-
-    @staticmethod
-    def _prepare_draft_settings_for_preview(
-        raw_draft: Any,
-    ) -> tuple[dict[str, Any] | None, str | None]:
-        """Validate draft_settings allowlist and assign deterministic preview-only rule IDs."""
-        if raw_draft is None:
-            return None, None
-        if not isinstance(raw_draft, dict):
-            return None, _error_json("INVALID_ARGUMENT", "'draft_settings' must be an object.")
-        if not raw_draft:
-            return None, None
-
-        disallowed = sorted(set(raw_draft.keys()) - ALLOWED_DRAFT_SETTINGS_KEYS)
-        if disallowed:
-            allowed = ", ".join(sorted(ALLOWED_DRAFT_SETTINGS_KEYS))
-            return None, _error_json(
-                "INVALID_ARGUMENT",
-                f"Unsupported draft_settings key(s): {', '.join(disallowed)}. "
-                f"Allowed keys: {allowed}.",
-            )
-
-        prepared: dict[str, Any] = {}
-        for key, value in raw_draft.items():
-            if key in ("triage_rules", "auto_actions") and isinstance(value, list):
-                prefix = "draft-rule" if key == "triage_rules" else "draft-action"
-                normalized_list: list[Any] = []
-                for idx, entry in enumerate(value, start=1):
-                    if isinstance(entry, dict):
-                        copied = dict(entry)
-                        raw_id = copied.get("id")
-                        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
-                            copied["id"] = f"{prefix}-{idx}"
-                        normalized_list.append(copied)
-                    else:
-                        normalized_list.append(entry)
-                prepared[key] = normalized_list
-            else:
-                prepared[key] = value
-        return prepared, None
-
-    def handle_list_inbox(self, args: dict[str, Any], **kwargs: Any) -> str:
-        """Tool handler for waltz_list_inbox (read-only lookup and Unicode search)."""
-        del kwargs
-        with self._profile_scope_cm():
-            route, err = self._resolve_route_for_read(args.get("route_id"))
-            if err is not None or route is None:
-                return err or _error_json("UNKNOWN_ROUTE", "Route not found.")
-
-            raw_source = args.get("source")
-            if raw_source is not None and not isinstance(raw_source, str):
-                return _error_json("INVALID_ARGUMENT", "'source' must be a string.")
-            source_filter = raw_source.strip() if isinstance(raw_source, str) else ""
-
-            raw_query = args.get("query")
-            if raw_query is not None and not isinstance(raw_query, str):
-                return _error_json("INVALID_ARGUMENT", "'query' must be a string.")
-            query_str = raw_query.strip() if isinstance(raw_query, str) else ""
-            if len(query_str) > MAX_QUERY_CHARS:
-                return _error_json(
-                    "INVALID_ARGUMENT",
-                    f"'query' must be at most {MAX_QUERY_CHARS} characters.",
-                )
-
-            raw_limit = args.get("limit", 20)
-            if (
-                isinstance(raw_limit, bool)
-                or not isinstance(raw_limit, int)
-                or raw_limit < 1
-                or raw_limit > MAX_LIST_INBOX_LIMIT
-            ):
-                return _error_json(
-                    "INVALID_ARGUMENT",
-                    f"'limit' must be an integer between 1 and {MAX_LIST_INBOX_LIMIT}.",
-                )
-
-            raw_include_runs = args.get("include_runs", False)
-            if not isinstance(raw_include_runs, bool):
-                return _error_json("INVALID_ARGUMENT", "'include_runs' must be a boolean.")
-
-            rows = self.store.list_recent_inbox_events(
-                route.route_id,
-                source=source_filter or None,
-                query=query_str or None,
-                limit=raw_limit,
-            )
-            items_out: list[dict[str, Any]] = []
-            for row in rows:
-                metadata = row["metadata"] if isinstance(row.get("metadata"), dict) else {}
-                row_item = InboxItem(
-                    source=str(row["source"]),
-                    item_id=str(row["item_id"]),
-                    snapshot_hash=str(row.get("snapshot_hash", "")),
-                    kind=str(row["kind"]),
-                    metadata=metadata,
-                )
-                raw_title = extract_item_title(row_item)
-                raw_snippet = str(metadata.get("snippet", "") or "")
-                raw_status = str(metadata.get("status", "") or "")
-                items_out.append(
-                    {
-                        "source": row["source"],
-                        "item_id": row["item_id"],
-                        "kind": row["kind"],
-                        "title": wrap_untrusted_text(raw_title) if raw_title else "",
-                        "timestamp": self._extract_item_timestamp(metadata),
-                        "snippet": wrap_untrusted_text(raw_snippet) if raw_snippet else "",
-                        "status": wrap_untrusted_text(raw_status) if raw_status else "",
-                        "lifecycle": extract_item_lifecycle(metadata),
-                        "last_seen_at": row["last_seen_at"],
-                        "in_latest_poll": row["in_latest_poll"],
-                    }
-                )
-
-            recent_runs: list[dict[str, Any]] = []
-            if raw_include_runs:
-                runs, _total = self.store.list_runs(route.route_id, limit=10)
-                for run in runs:
-                    recent_runs.append(
-                        {
-                            "run_id": run["id"],
-                            "started_at": run["started_at"],
-                            "trigger": run.get("trigger", ""),
-                            "decision": run["decision"],
-                            "changed_count": run.get("changed_events", 0),
-                        }
-                    )
-
-            return _json_dumps(
-                {
-                    "ok": True,
-                    "route_id": route.route_id,
-                    "items": items_out,
-                    "recent_runs": recent_runs,
-                }
-            )
-
-    def handle_preview_triage(self, args: dict[str, Any], **kwargs: Any) -> str:
-        """Tool handler for waltz_preview_triage (deterministic, zero-LLM preview)."""
-        del kwargs
-        with self._profile_scope_cm():
-            route, err = self._resolve_route_for_read(args.get("route_id"))
-            if err is not None or route is None:
-                return err or _error_json("UNKNOWN_ROUTE", "Route not found.")
-
-            resolved_items: list[InboxItem] = []
-
-            # 1. Stored item_ids
-            raw_item_ids = args.get("item_ids")
-            if raw_item_ids is not None:
-                if not isinstance(raw_item_ids, list):
-                    return _error_json("INVALID_ARGUMENT", "'item_ids' must be a list.")
-                missing_keys: list[str] = []
-                for idx, entry in enumerate(raw_item_ids):
-                    if not isinstance(entry, dict):
-                        return _error_json(
-                            "INVALID_ARGUMENT",
-                            f"item_ids[{idx}] must be an object with 'source' and 'item_id'.",
-                        )
-                    src = entry.get("source")
-                    iid = entry.get("item_id")
-                    if (
-                        not isinstance(src, str)
-                        or not src.strip()
-                        or not isinstance(iid, str)
-                        or not iid.strip()
-                    ):
-                        return _error_json(
-                            "INVALID_ARGUMENT",
-                            f"item_ids[{idx}] requires non-empty string 'source' and 'item_id'.",
-                        )
-                    found = self.store.get_inbox_event(route.route_id, src.strip(), iid.strip())
-                    if found is None:
-                        missing_keys.append(f"{src.strip()}:{iid.strip()}")
-                    else:
-                        resolved_items.append(found)
-                if missing_keys:
-                    return _error_json(
-                        "NOT_FOUND",
-                        f"Stored inbox item(s) not found: {', '.join(missing_keys)}.",
-                        missing_items=missing_keys,
-                    )
-
-            # 2. Historical run_id replay
-            raw_run_id = args.get("run_id")
-            if raw_run_id is not None:
-                if (
-                    isinstance(raw_run_id, bool)
-                    or not isinstance(raw_run_id, int)
-                    or raw_run_id < 1
-                ):
-                    return _error_json("INVALID_ARGUMENT", "'run_id' must be a positive integer.")
-                try:
-                    resolved_items.extend(
-                        resolve_run_replay_items(self.store, route.route_id, raw_run_id)
-                    )
-                except KeyError as exc:
-                    return _error_json("NOT_FOUND", str(exc))
-
-            # 3. Synthetic items
-            raw_synthetic = args.get("synthetic_items")
-            if raw_synthetic is not None:
-                if not isinstance(raw_synthetic, list):
-                    return _error_json("INVALID_ARGUMENT", "'synthetic_items' must be a list.")
-                for idx, raw_item in enumerate(raw_synthetic, start=1):
-                    try:
-                        resolved_items.append(build_synthetic_item(raw_item, idx))
-                    except ValueError as exc:
-                        return _error_json("INVALID_ARGUMENT", str(exc))
-
-            if not resolved_items:
-                return _error_json(
-                    "INVALID_ARGUMENT",
-                    "No previewable items resolved; provide at least one item via "
-                    "'item_ids', 'run_id', or 'synthetic_items'.",
-                )
-            if len(resolved_items) > MAX_PREVIEW_ITEMS:
-                return _error_json(
-                    "INVALID_ARGUMENT",
-                    f"Too many items ({len(resolved_items)}); maximum is {MAX_PREVIEW_ITEMS}.",
-                )
-
-            prepared_draft, draft_err = self._prepare_draft_settings_for_preview(
-                args.get("draft_settings")
-            )
-            if draft_err is not None:
-                return draft_err
-
-            draft_route: RouteConfig | None = None
-            if prepared_draft is not None:
-                try:
-                    draft_route = apply_route_update(
-                        route,
-                        prepared_draft,
-                        self.registry.available_types(),
-                        merge_source_configs=True,
-                    )
-                except ValueError as exc:
-                    return _error_json("INVALID_ARGUMENT", str(exc))
-
-            preview_results = preview_triage(
-                self.store,
-                route,
-                resolved_items,
-                now_utc=self.clock.now_utc(),
-                draft_route=draft_route,
-            )
-            serialized_results: list[dict[str, Any]] = []
-            for entry in preview_results:
-                raw_title = extract_item_title(entry.item)
-                diff_dict: dict[str, Any] | None = None
-                if entry.diff is not None:
-                    diff_dict = {
-                        "triage_context_changed": entry.diff.triage_context_changed,
-                        "wake_payload_changed": entry.diff.wake_payload_changed,
-                        "added_triage_rules": entry.diff.added_triage_rules,
-                        "removed_triage_rules": entry.diff.removed_triage_rules,
-                        "added_auto_actions": entry.diff.added_auto_actions,
-                        "removed_auto_actions": entry.diff.removed_auto_actions,
-                    }
-                serialized_results.append(
-                    {
-                        "item": {
-                            "source": entry.item.source,
-                            "item_id": entry.item.item_id,
-                            "kind": entry.item.kind,
-                            "title": wrap_untrusted_text(raw_title) if raw_title else "",
-                        },
-                        "triage_context": entry.preview.triage_context,
-                        "matched_triage_rules": entry.preview.matched_triage_rules,
-                        "matched_auto_actions": entry.preview.matched_auto_actions,
-                        "wake_payload_preview": entry.preview.wake_payload_preview,
-                        "diff": diff_dict,
-                    }
-                )
-
-            return _json_dumps(
-                {
-                    "ok": True,
-                    "route_id": route.route_id,
-                    "has_draft": draft_route is not None,
-                    "results": serialized_results,
-                }
-            )
