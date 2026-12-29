@@ -931,7 +931,7 @@ class TestAdapterTools(unittest.TestCase):
                 self.assertEqual(unknown["available_routes"], [])
 
                 with mock.patch(
-                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools_config.resolve_bound_session_key",
                     return_value="",
                 ):
                     no_session = json.loads(
