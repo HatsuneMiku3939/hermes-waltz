@@ -140,7 +140,7 @@ Waltz validates read-only tool names at save time and before every poll. Externa
 
 ---
 
-## Registered Tools (7)
+## Registered Tools (9)
 
 | Tool | Purpose |
 | --- | --- |
@@ -151,6 +151,8 @@ Waltz validates read-only tool names at save time and before every poll. Externa
 | `waltz_wake_now` | Trigger an immediate poll or forced daily brief (`force_brief: true`) |
 | `waltz_record_triage` | Internal tool called by `full` triage runs to persist structured decisions to SQLite |
 | `waltz_get_wake_payload` | Internal tool called by the bound session to read full wake payloads from a compact outbox pointer |
+| `waltz_list_inbox` | Read-only lookup and search over recent stored inbox events and run summaries for a bound route |
+| `waltz_preview_triage` | Read-only, zero-LLM preview of triage context, matched rules, and wake payload diff for draft settings |
 
 ---
 
