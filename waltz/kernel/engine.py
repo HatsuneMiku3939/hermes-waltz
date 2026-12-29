@@ -22,7 +22,7 @@ from waltz.kernel.outbox_drain import _OutboxDrainMixin
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
     _PayloadStageMixin,
-    _unpack_outbox_payload_data,
+    unpack_outbox_payload_data,
 )
 from waltz.kernel.ports import (
     Clock,
@@ -271,7 +271,7 @@ class WaltzKernel(
         raw_brief_context = data.get("brief_context")
         orig_brief_context = raw_brief_context if isinstance(raw_brief_context, dict) else None
         changed_items, due_timers, source_errors, triage_decision, _triggered_reminders = (
-            _unpack_outbox_payload_data(data)
+            unpack_outbox_payload_data(data)
         )
 
         injected_auto_actions: list[dict[str, str]] = []

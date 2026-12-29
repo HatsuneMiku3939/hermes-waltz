@@ -19,7 +19,7 @@ _REMIND_BEFORE_GRACE_MINUTES = -5.0
 
 
 @dataclass(frozen=True)
-class _SourcePollOutcome:
+class SourcePollOutcome:
     """Per-source poll result metadata used for source_state and vanished-item checks."""
 
     source: str
@@ -31,7 +31,7 @@ class _SourcePollOutcome:
     error: str = ""
 
 
-def _synthesize_deleted_item(stored: InboxItem, deleted_at_iso: str) -> InboxItem:
+def synthesize_deleted_item(stored: InboxItem, deleted_at_iso: str) -> InboxItem:
     """Synthesize a deleted InboxItem snapshot from a previously stored item."""
     meta = dict(stored.metadata)
     meta["status"] = "deleted"
@@ -46,7 +46,7 @@ def _synthesize_deleted_item(stored: InboxItem, deleted_at_iso: str) -> InboxIte
     )
 
 
-def _synthesize_vanished_item(
+def synthesize_vanished_item(
     stored: InboxItem,
     vanished_at_iso: str,
     *,
@@ -79,11 +79,11 @@ class _IngestionStageMixin:
     def _poll_sources_with_meta(
         self,
         route_id: str,
-    ) -> tuple[list[InboxItem], list[SourceError], list[_SourcePollOutcome]]:
+    ) -> tuple[list[InboxItem], list[SourceError], list[SourcePollOutcome]]:
         adapters = self._sources_by_route.get(route_id, [])
         collected: list[InboxItem] = []
         errors: list[SourceError] = []
-        outcomes: list[_SourcePollOutcome] = []
+        outcomes: list[SourcePollOutcome] = []
 
         for adapter in adapters:
             source_name = getattr(adapter, "name", type(adapter).__name__)
@@ -108,7 +108,7 @@ class _IngestionStageMixin:
                 err_msg = f"{type(exc).__name__}: {exc}"
                 errors.append(SourceError(source=source_name, error=err_msg))
                 outcomes.append(
-                    _SourcePollOutcome(
+                    SourcePollOutcome(
                         source=source_name,
                         ok=False,
                         truncated=False,
@@ -126,7 +126,7 @@ class _IngestionStageMixin:
             if items:
                 collected.extend(items)
             outcomes.append(
-                _SourcePollOutcome(
+                SourcePollOutcome(
                     source=source_name,
                     ok=not bool(err),
                     truncated=truncated,

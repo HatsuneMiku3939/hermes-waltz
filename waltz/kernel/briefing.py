@@ -7,14 +7,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from waltz.kernel.formatting import (
-    _MAX_BRIEF_ERROR_CHARS,
-    _MAX_BRIEF_ID_CHARS,
-    _MAX_BRIEF_SOURCE_CHARS,
-    _extract_item_title,
-    _extract_linked_item_summary,
-    _sanitize_single_line,
+    MAX_BRIEF_ERROR_CHARS,
+    MAX_BRIEF_ID_CHARS,
+    MAX_BRIEF_SOURCE_CHARS,
+    extract_item_title,
+    extract_linked_item_summary,
+    sanitize_single_line,
 )
-from waltz.kernel.ingestion import _SourcePollOutcome
+from waltz.kernel.ingestion import SourcePollOutcome
 from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import InboxItem, RouteConfig, SourceError
 from waltz.kernel.ports import SourceAdapter
@@ -53,16 +53,16 @@ def _sanitize_brief_upcoming_entry(
 ) -> dict[str, Any]:
     """Return a strictly bounded upcoming event dict for Daily Brief context."""
     entry: dict[str, Any] = {
-        "source": _sanitize_single_line(raw.get("source"), max_chars=_MAX_BRIEF_SOURCE_CHARS),
-        "item_id": _sanitize_single_line(raw.get("item_id"), max_chars=_MAX_BRIEF_ID_CHARS),
-        "kind": _sanitize_single_line(raw.get("kind"), max_chars=_MAX_BRIEF_SOURCE_CHARS),
-        "title": _sanitize_single_line(raw.get("title"), max_chars=160),
+        "source": sanitize_single_line(raw.get("source"), max_chars=MAX_BRIEF_SOURCE_CHARS),
+        "item_id": sanitize_single_line(raw.get("item_id"), max_chars=MAX_BRIEF_ID_CHARS),
+        "kind": sanitize_single_line(raw.get("kind"), max_chars=MAX_BRIEF_SOURCE_CHARS),
+        "title": sanitize_single_line(raw.get("title"), max_chars=160),
     }
     for key in ("start", "end", "due_at", "status"):
-        val = _sanitize_single_line(raw.get(key), max_chars=80)
+        val = sanitize_single_line(raw.get(key), max_chars=80)
         if val:
             entry[key] = val
-    location = _sanitize_single_line(raw.get("location"), max_chars=120)
+    location = sanitize_single_line(raw.get("location"), max_chars=120)
     if location:
         entry["location"] = location
     if raw.get("all_day") is True:
@@ -71,7 +71,7 @@ def _sanitize_brief_upcoming_entry(
     if is_stale:
         entry["stale"] = True
         entry["freshness"] = "last_known_cached"
-        effective_last_ok = _sanitize_single_line(
+        effective_last_ok = sanitize_single_line(
             last_ok_at if last_ok_at is not None else raw.get("last_ok_at"),
             max_chars=64,
         )
@@ -94,7 +94,7 @@ def _compact_brief_upcoming_item(
             "source": item.source,
             "item_id": item.item_id,
             "kind": item.kind,
-            "title": _extract_item_title(item),
+            "title": extract_item_title(item),
             "start": meta.get("start"),
             "end": meta.get("end"),
             "due_at": meta.get("due_at"),
@@ -110,13 +110,13 @@ def _compact_brief_upcoming_item(
 def _sanitize_brief_inbox_entry(raw: dict[str, Any]) -> dict[str, Any]:
     """Return a strictly bounded active inbox dict for Daily Brief context."""
     return {
-        "source": _sanitize_single_line(raw.get("source"), max_chars=_MAX_BRIEF_SOURCE_CHARS),
-        "item_id": _sanitize_single_line(raw.get("item_id"), max_chars=_MAX_BRIEF_ID_CHARS),
-        "kind": _sanitize_single_line(raw.get("kind"), max_chars=_MAX_BRIEF_SOURCE_CHARS),
-        "title": _sanitize_single_line(raw.get("title"), max_chars=160),
-        "sender": _sanitize_single_line(raw.get("sender"), max_chars=120),
-        "timestamp": _sanitize_single_line(raw.get("timestamp"), max_chars=80),
-        "snippet": _sanitize_single_line(raw.get("snippet"), max_chars=200),
+        "source": sanitize_single_line(raw.get("source"), max_chars=MAX_BRIEF_SOURCE_CHARS),
+        "item_id": sanitize_single_line(raw.get("item_id"), max_chars=MAX_BRIEF_ID_CHARS),
+        "kind": sanitize_single_line(raw.get("kind"), max_chars=MAX_BRIEF_SOURCE_CHARS),
+        "title": sanitize_single_line(raw.get("title"), max_chars=160),
+        "sender": sanitize_single_line(raw.get("sender"), max_chars=120),
+        "timestamp": sanitize_single_line(raw.get("timestamp"), max_chars=80),
+        "snippet": sanitize_single_line(raw.get("snippet"), max_chars=200),
     }
 
 
@@ -128,7 +128,7 @@ def _compact_brief_inbox_item(item: InboxItem) -> dict[str, Any]:
             "source": item.source,
             "item_id": item.item_id,
             "kind": item.kind,
-            "title": _extract_item_title(item),
+            "title": extract_item_title(item),
             "sender": meta.get("sender") or meta.get("organizer"),
             "timestamp": meta.get("timestamp") or meta.get("start") or meta.get("due_at"),
             "snippet": meta.get("snippet") or meta.get("summary"),
@@ -139,21 +139,21 @@ def _compact_brief_inbox_item(item: InboxItem) -> dict[str, Any]:
 def _sanitize_brief_timer_entry(raw: dict[str, Any]) -> dict[str, Any]:
     """Return a strictly bounded pending timer dict for Daily Brief context."""
     entry: dict[str, Any] = {
-        "id": _sanitize_single_line(raw.get("id"), max_chars=_MAX_BRIEF_ID_CHARS),
-        "title": _sanitize_single_line(raw.get("title"), max_chars=160),
-        "due_at": _sanitize_single_line(raw.get("due_at"), max_chars=64),
+        "id": sanitize_single_line(raw.get("id"), max_chars=MAX_BRIEF_ID_CHARS),
+        "title": sanitize_single_line(raw.get("title"), max_chars=160),
+        "due_at": sanitize_single_line(raw.get("due_at"), max_chars=64),
     }
     raw_linked = raw.get("linked_item")
     if isinstance(raw_linked, dict):
-        src = _sanitize_single_line(raw_linked.get("source"), max_chars=_MAX_BRIEF_SOURCE_CHARS)
-        iid = _sanitize_single_line(raw_linked.get("item_id"), max_chars=_MAX_BRIEF_ID_CHARS)
+        src = sanitize_single_line(raw_linked.get("source"), max_chars=MAX_BRIEF_SOURCE_CHARS)
+        iid = sanitize_single_line(raw_linked.get("item_id"), max_chars=MAX_BRIEF_ID_CHARS)
         if src and iid:
             linked: dict[str, Any] = {
                 "source": src,
                 "item_id": iid,
                 "found": bool(raw_linked.get("found")),
             }
-            linked_title = _sanitize_single_line(raw_linked.get("title"), max_chars=160)
+            linked_title = sanitize_single_line(raw_linked.get("title"), max_chars=160)
             if linked_title:
                 linked["title"] = linked_title
             entry["linked_item"] = linked
@@ -162,11 +162,11 @@ def _sanitize_brief_timer_entry(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _sanitize_brief_source_health_entry(raw: dict[str, Any]) -> dict[str, Any]:
     """Return a strictly bounded source health dict for Daily Brief context."""
-    raw_status = _sanitize_single_line(raw.get("status"), max_chars=32).lower()
+    raw_status = sanitize_single_line(raw.get("status"), max_chars=32).lower()
     status = raw_status if raw_status in _VALID_BRIEF_SOURCE_STATUSES else "unknown"
-    last_ok = _sanitize_single_line(raw.get("last_ok_at"), max_chars=64)
+    last_ok = sanitize_single_line(raw.get("last_ok_at"), max_chars=64)
     entry: dict[str, Any] = {
-        "source": _sanitize_single_line(raw.get("source"), max_chars=_MAX_BRIEF_SOURCE_CHARS)
+        "source": sanitize_single_line(raw.get("source"), max_chars=MAX_BRIEF_SOURCE_CHARS)
         or "unknown",
         "status": status,
         "last_ok_at": last_ok or None,
@@ -178,7 +178,7 @@ def _sanitize_brief_source_health_entry(raw: dict[str, Any]) -> dict[str, Any]:
     lh = _normalize_lookahead_hours(raw.get("lookahead_hours"))
     if lh is not None:
         entry["lookahead_hours"] = lh
-    err = _sanitize_single_line(raw.get("error"), max_chars=_MAX_BRIEF_ERROR_CHARS)
+    err = sanitize_single_line(raw.get("error"), max_chars=MAX_BRIEF_ERROR_CHARS)
     if err:
         entry["error"] = err
     return entry
@@ -187,18 +187,18 @@ def _sanitize_brief_source_health_entry(raw: dict[str, Any]) -> dict[str, Any]:
 def _sanitize_brief_coverage_note(raw: Any) -> dict[str, Any] | None:
     """Return a strictly bounded structured coverage note dict, or None if empty."""
     if isinstance(raw, str):
-        detail = _sanitize_single_line(raw, max_chars=240)
+        detail = sanitize_single_line(raw, max_chars=240)
         return {"detail": detail} if detail else None
     if not isinstance(raw, dict):
         return None
     note: dict[str, Any] = {}
     for key, limit in (
         ("code", 48),
-        ("source", _MAX_BRIEF_SOURCE_CHARS),
+        ("source", MAX_BRIEF_SOURCE_CHARS),
         ("section", 48),
         ("detail", 240),
     ):
-        val = _sanitize_single_line(raw.get(key), max_chars=limit)
+        val = sanitize_single_line(raw.get(key), max_chars=limit)
         if val:
             note[key] = val
     for num_key in ("shown", "total", "brief_window_hours"):
@@ -305,7 +305,7 @@ def _build_brief_source_health(
     ordered_sources: list[str],
     *,
     source_states: dict[str, dict[str, Any]],
-    outcomes_by_source: dict[str, _SourcePollOutcome],
+    outcomes_by_source: dict[str, SourcePollOutcome],
     errors_by_source: dict[str, str],
     failed_sources: set[str],
     polled_sources_with_items: set[str],
@@ -335,8 +335,8 @@ def _build_brief_source_health(
         if src_outcome is not None and src_outcome.lookahead_hours is not None:
             raw_entry["lookahead_hours"] = src_outcome.lookahead_hours
         if is_error:
-            raw_entry["error"] = err_text or _sanitize_single_line(
-                state.get("last_error"), max_chars=_MAX_BRIEF_ERROR_CHARS
+            raw_entry["error"] = err_text or sanitize_single_line(
+                state.get("last_error"), max_chars=MAX_BRIEF_ERROR_CHARS
             )
         source_health.append(_sanitize_brief_source_health_entry(raw_entry))
     return source_health
@@ -411,22 +411,22 @@ def _build_brief_coverage_notes(
 def _resolve_brief_source_inputs(
     route: RouteConfig,
     source_errors: list[SourceError],
-    poll_outcomes: list[_SourcePollOutcome] | None,
+    poll_outcomes: list[SourcePollOutcome] | None,
     registered_adapters: list[SourceAdapter],
-) -> tuple[list[str], dict[str, _SourcePollOutcome], dict[str, str], set[str]]:
+) -> tuple[list[str], dict[str, SourcePollOutcome], dict[str, str], set[str]]:
     """Resolve ordered source names, poll outcomes, sanitized errors, and failed sources."""
-    outcomes_by_source: dict[str, _SourcePollOutcome] = {
+    outcomes_by_source: dict[str, SourcePollOutcome] = {
         outcome.source: outcome for outcome in (poll_outcomes or [])
     }
     errors_by_source: dict[str, str] = {}
     for err in source_errors:
-        errors_by_source[err.source] = _sanitize_single_line(
-            err.error, max_chars=_MAX_BRIEF_ERROR_CHARS
+        errors_by_source[err.source] = sanitize_single_line(
+            err.error, max_chars=MAX_BRIEF_ERROR_CHARS
         )
     for src_name, outcome in outcomes_by_source.items():
         if not outcome.ok and src_name not in errors_by_source:
-            errors_by_source[src_name] = _sanitize_single_line(
-                outcome.error, max_chars=_MAX_BRIEF_ERROR_CHARS
+            errors_by_source[src_name] = sanitize_single_line(
+                outcome.error, max_chars=MAX_BRIEF_ERROR_CHARS
             )
 
     raw_source_order = (
@@ -551,7 +551,7 @@ class _BriefingStageMixin:
                     "due_at": timer.due_at,
                     **(
                         {"linked_item": linked}
-                        if (linked := _extract_linked_item_summary(timer)) is not None
+                        if (linked := extract_linked_item_summary(timer)) is not None
                         else {}
                     ),
                 }
@@ -566,7 +566,7 @@ class _BriefingStageMixin:
         started_dt: datetime,
         polled_items: list[InboxItem],
         source_errors: list[SourceError],
-        poll_outcomes: list[_SourcePollOutcome] | None = None,
+        poll_outcomes: list[SourcePollOutcome] | None = None,
     ) -> dict[str, Any]:
         """Build a bounded, freshness-aware context snapshot for daily_brief / force_brief wakes."""
         started_utc = (

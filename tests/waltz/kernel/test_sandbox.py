@@ -9,7 +9,7 @@ from typing import Any
 
 from tests.waltz.kernel._fakes import KernelTestCase
 from waltz.kernel.models import InboxItem, RouteConfig, TriageDecision, compute_snapshot_hash
-from waltz.kernel.payload import _build_outbox_payload_data
+from waltz.kernel.payload import PayloadSynthesisInput, build_outbox_payload_data
 from waltz.kernel.sandbox import (
     MAX_PREVIEW_ITEMS,
     build_synthetic_item,
@@ -217,7 +217,7 @@ class TestInboxSearchAndSandboxKernel(KernelTestCase):
 
     def test_resolve_run_replay_items_falls_back_to_outbox_for_retry_runs(self) -> None:
         with WaltzStore(":memory:") as store:
-            self._seed_route(store)
+            route = self._seed_route(store)
             item = _item(
                 "gmail",
                 "msg-retry",
@@ -225,20 +225,24 @@ class TestInboxSearchAndSandboxKernel(KernelTestCase):
                 ts="2026-12-28T09:00:00Z",
                 snippet="Due today",
             )
-            payload_data = _build_outbox_payload_data(
-                trigger="poll",
-                started_iso="2026-12-28T09:00:00Z",
-                changed_items=[item],
-                due_timers=[],
-                source_errors=[],
-                triage_decision=TriageDecision(
-                    should_notify=True,
-                    urgency="high",
-                    reason="urgent",
-                    selected_item_ids=("msg-retry",),
+            payload_data = build_outbox_payload_data(
+                PayloadSynthesisInput(
+                    route=route,
+                    trigger="poll",
+                    started_iso="2026-12-28T09:00:00Z",
+                    changed_items=[item],
+                    due_timers=[],
+                    source_errors=[],
+                    triage_decision=TriageDecision(
+                        should_notify=True,
+                        urgency="high",
+                        reason="urgent",
+                        selected_item_ids=("msg-retry",),
+                    ),
+                    digest_hash="deadbeef",
+                    is_brief=False,
+                    brief_context=None,
                 ),
-                is_brief=False,
-                brief_context=None,
                 triggered_reminders=[],
                 local_date="2026-12-28",
                 daily_brief_date=None,

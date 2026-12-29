@@ -7,19 +7,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from waltz.kernel.formatting import _UNTRUSTED_CLOSE, _UNTRUSTED_OPEN
+from waltz.kernel.formatting import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
 from waltz.kernel.models import InboxItem, RouteConfig, TriageDecision, compute_snapshot_hash
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
-    _PayloadStageMixin,
-    _unpack_outbox_payload_data,
+    compute_digest_hash,
     synthesize_payload,
+    unpack_outbox_payload_data,
 )
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 from waltz.kernel.triage import (
-    _REFERENCE_CLOSE,
-    _filter_source_scoped_rules,
-    _TriageStageMixin,
+    REFERENCE_CLOSE,
+    build_triage_context,
+    filter_source_scoped_rules,
 )
 
 MAX_PREVIEW_ITEMS = 10
@@ -69,10 +69,10 @@ class ItemPreviewResult:
 
 def wrap_untrusted_text(text: str) -> str:
     """Wrap untrusted external text in <untrusted_external_excerpt> with tag escaping."""
-    escaped = text.replace(_UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;").replace(
-        _REFERENCE_CLOSE, "&lt;/reference_context&gt;"
+    escaped = text.replace(UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;").replace(
+        REFERENCE_CLOSE, "&lt;/reference_context&gt;"
     )
-    return f"{_UNTRUSTED_OPEN}{escaped}{_UNTRUSTED_CLOSE}"
+    return f"{UNTRUSTED_OPEN}{escaped}{UNTRUSTED_CLOSE}"
 
 
 def _extract_rule_summaries(rules: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
@@ -185,7 +185,7 @@ def resolve_run_replay_items(
         if isinstance(outbox_id, int) and not isinstance(outbox_id, bool):
             outbox_row = store.get_outbox_by_id(outbox_id)
             if outbox_row is not None and outbox_row.route_id == route_id:
-                changed_items, _, _, _, _ = _unpack_outbox_payload_data(outbox_row.payload_data)
+                changed_items, _, _, _, _ = unpack_outbox_payload_data(outbox_row.payload_data)
                 for outbox_item in changed_items:
                     stored = store.get_inbox_event(
                         route_id, outbox_item.source, outbox_item.item_id
@@ -263,15 +263,15 @@ def _build_item_snapshot(
     """Build deterministic Stage 3 triage_context and Stage 4 wake_payload_preview for one item."""
     changed_items = [item]
     present_sources = {item.source.strip().lower()} if item.source.strip() else set()
-    matched_triage = _filter_source_scoped_rules(
+    matched_triage = filter_source_scoped_rules(
         route.settings.get("triage_rules", []),
         present_sources,
     )
-    matched_actions = _filter_source_scoped_rules(
+    matched_actions = filter_source_scoped_rules(
         route.settings.get("auto_actions", []),
         present_sources,
     )
-    triage_context = _TriageStageMixin._build_triage_context(
+    triage_context = build_triage_context(
         route,
         "poll",
         changed_items,
@@ -349,7 +349,7 @@ def preview_triage(
             now_utc=now_utc,
             route_timezone=route.timezone,
         )
-        digest_hash = _PayloadStageMixin._compute_digest_hash(
+        digest_hash = compute_digest_hash(
             route_id=route.route_id,
             changed_items=[item],
             due_timers=[],

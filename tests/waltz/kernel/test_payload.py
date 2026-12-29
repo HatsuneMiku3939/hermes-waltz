@@ -14,7 +14,7 @@ from tests.waltz.kernel._fakes import (
     _make_item,
 )
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.ingestion import _synthesize_deleted_item, _synthesize_vanished_item
+from waltz.kernel.ingestion import synthesize_deleted_item, synthesize_vanished_item
 from waltz.kernel.models import (
     OUTBOX_DEFAULT_TTL_SEC,
     OUTBOX_INITIAL_BACKOFF_SEC,
@@ -27,12 +27,13 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
 )
 from waltz.kernel.payload import (
-    _build_outbox_payload_data,
+    PayloadSynthesisInput,
     _escape_untrusted_text,
-    _unpack_outbox_payload_data,
+    build_outbox_payload_data,
+    unpack_outbox_payload_data,
 )
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
-from waltz.kernel.triage import _filter_source_scoped_rules
+from waltz.kernel.triage import filter_source_scoped_rules
 
 
 class TestPayloadCodecAndHelpersContract(unittest.TestCase):
@@ -72,20 +73,48 @@ class TestPayloadCodecAndHelpersContract(unittest.TestCase):
             selected_item_ids=("msg-1",),
             remind_before={"msg-1": [15]},
         )
-        raw = _build_outbox_payload_data(
-            trigger="poll",
-            started_iso="2026-12-19T12:00:00+00:00",
+        route = RouteConfig(
+            route_id="personal",
+            session_key="discord:1",
+            timezone="UTC",
+            sources=("gmail", "googlecalendar"),
+        )
+        raw = build_outbox_payload_data(
+            PayloadSynthesisInput(
+                route=route,
+                trigger="poll",
+                started_iso="2026-12-19T12:00:00+00:00",
+                changed_items=[item],
+                due_timers=[timer],
+                source_errors=[err],
+                triage_decision=decision,
+                digest_hash="deadbeef",
+                brief_context=None,
+            ),
             local_date="2026-12-19",
             daily_brief_date=None,
-            changed_items=[item],
-            due_timers=[timer],
-            source_errors=[err],
-            triage_decision=decision,
             triggered_reminders=[("gmail", "msg-1", [15])],
-            brief_context=None,
         )
-        items, timers, errors, unpacked_decision, reminders = _unpack_outbox_payload_data(raw)
+        items, timers, errors, unpacked_decision, reminders = unpack_outbox_payload_data(raw)
         self.assertEqual(raw["trigger"], "poll")
+        self.assertFalse(raw["is_brief"])
+        brief_raw = build_outbox_payload_data(
+            PayloadSynthesisInput(
+                route=route,
+                trigger="daily_brief",
+                started_iso="2026-12-19T12:00:00+00:00",
+                changed_items=[],
+                due_timers=[],
+                source_errors=[],
+                triage_decision=None,
+                digest_hash="briefhash",
+                is_brief=None,
+            ),
+            local_date="2026-12-19",
+            daily_brief_date="2026-12-19",
+            triggered_reminders=[],
+        )
+        self.assertTrue(brief_raw["is_brief"])
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].item_id, "msg-1")
         self.assertEqual(items[0].revision, 2)
@@ -105,12 +134,12 @@ class TestPayloadCodecAndHelpersContract(unittest.TestCase):
             metadata={"title": "Standup", "start": "2026-12-20T09:00:00Z"},
         )
         now_iso = "2026-12-19T12:00:00+00:00"
-        deleted = _synthesize_deleted_item(base, now_iso)
+        deleted = synthesize_deleted_item(base, now_iso)
         self.assertEqual(deleted.metadata["status"], "deleted")
         self.assertEqual(deleted.metadata["deleted_at"], now_iso)
         self.assertNotEqual(deleted.snapshot_hash, base.snapshot_hash)
 
-        vanished = _synthesize_vanished_item(base, now_iso, refetch_error="refetch_cap_exceeded")
+        vanished = synthesize_vanished_item(base, now_iso, refetch_error="refetch_cap_exceeded")
         self.assertEqual(vanished.metadata["status"], "vanished")
         self.assertEqual(vanished.metadata["vanished_at"], now_iso)
         self.assertEqual(vanished.metadata["refetch_error"], "refetch_cap_exceeded")
@@ -129,7 +158,7 @@ class TestPayloadCodecAndHelpersContract(unittest.TestCase):
             },
             {"id": "r4", "enabled": True, "title": "T4", "sources": [], "instruction": "d"},
         ]
-        matched = _filter_source_scoped_rules(rules, {"gmail"})
+        matched = filter_source_scoped_rules(rules, {"gmail"})
         self.assertEqual([r["id"] for r in matched], ["r1", "r4"])
 
 

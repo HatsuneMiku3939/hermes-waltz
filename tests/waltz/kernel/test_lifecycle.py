@@ -8,9 +8,9 @@ from typing import Any
 
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.ingestion import (
-    _SourcePollOutcome,
-    _synthesize_deleted_item,
-    _synthesize_vanished_item,
+    SourcePollOutcome,
+    synthesize_deleted_item,
+    synthesize_vanished_item,
 )
 from waltz.kernel.lifecycle import (
     extract_item_lifecycle,
@@ -131,12 +131,12 @@ def test_synthesized_deleted_and_vanished_items_set_deleted_lifecycle() -> None:
     stored = _make_item(
         "googletasks", "t1", "google_task", {"title": "Task", "status": "needsAction"}
     )
-    deleted = _synthesize_deleted_item(stored, "2026-12-21T10:00:00+00:00")
+    deleted = synthesize_deleted_item(stored, "2026-12-21T10:00:00+00:00")
     assert deleted.metadata["status"] == "deleted"
     assert deleted.metadata["lifecycle"] == "deleted"
     assert is_item_inactive(deleted.metadata) is True
 
-    vanished = _synthesize_vanished_item(stored, "2026-12-21T10:00:00+00:00")
+    vanished = synthesize_vanished_item(stored, "2026-12-21T10:00:00+00:00")
     assert vanished.metadata["status"] == "vanished"
     assert vanished.metadata["lifecycle"] == "deleted"
     assert is_item_inactive(vanished.metadata) is True
@@ -287,10 +287,10 @@ def test_store_and_briefing_exclude_completed_and_archived_and_preserve_stale_st
         polled_items=[],
         source_errors=[],
         poll_outcomes=[
-            _SourcePollOutcome("googlecalendar", ok=False, truncated=False, lookahead_hours=24),
-            _SourcePollOutcome("googletasks", ok=False, truncated=False, lookahead_hours=None),
-            _SourcePollOutcome("linear", ok=False, truncated=False, lookahead_hours=None),
-            _SourcePollOutcome("notion", ok=False, truncated=False, lookahead_hours=None),
+            SourcePollOutcome("googlecalendar", ok=False, truncated=False, lookahead_hours=24),
+            SourcePollOutcome("googletasks", ok=False, truncated=False, lookahead_hours=None),
+            SourcePollOutcome("linear", ok=False, truncated=False, lookahead_hours=None),
+            SourcePollOutcome("notion", ok=False, truncated=False, lookahead_hours=None),
         ],
     )
     stale_by_id = {e["item_id"]: e for e in stale_brief["upcoming_events"]}

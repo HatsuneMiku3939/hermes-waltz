@@ -7,12 +7,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from waltz.kernel.formatting import _extract_item_title
+from waltz.kernel.formatting import extract_item_title
 from waltz.kernel.ingestion import (
     _REMIND_BEFORE_GRACE_MINUTES,
-    _SourcePollOutcome,
-    _synthesize_deleted_item,
-    _synthesize_vanished_item,
+    SourcePollOutcome,
+    synthesize_deleted_item,
+    synthesize_vanished_item,
 )
 from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import (
@@ -28,7 +28,7 @@ from waltz.kernel.models import (
     format_duration_minutes,
     normalize_remind_before_map,
 )
-from waltz.kernel.payload import _deserialize_triggered_reminders, _summarize_trace_timer
+from waltz.kernel.payload import _deserialize_triggered_reminders, summarize_trace_timer
 from waltz.kernel.ports import FilterPort, SourceAdapter
 from waltz.kernel.schedule import (
     extract_item_schedule,
@@ -46,7 +46,7 @@ _MAX_TRACE_ITEMS = 50
 @dataclass
 class _IngestStageResult:
     polled_items: list[InboxItem]
-    poll_outcomes: list[_SourcePollOutcome]
+    poll_outcomes: list[SourcePollOutcome]
     changed_items: list[InboxItem]
     due_timers: list[TimerRecord]
     source_errors: list[SourceError]
@@ -65,7 +65,7 @@ def _build_vanished_refetch_fallback(
     """Build unified SourceError, synthesized vanished items, and diagnostic entry on refetch failure."""
     source_error = SourceError(source=source, error=err_msg)
     synthesized = [
-        _synthesize_vanished_item(stored, started_iso, refetch_error=err_msg)
+        synthesize_vanished_item(stored, started_iso, refetch_error=err_msg)
         for stored in candidates
     ]
     diagnostic: dict[str, Any] = {
@@ -111,7 +111,7 @@ def _build_initial_wake_trace(
             "source": item.source,
             "item_id": item.item_id,
             "kind": item.kind,
-            "title": _extract_item_title(item),
+            "title": extract_item_title(item),
             "status": (
                 "seeded" if seed else item_statuses.get((item.source, item.item_id), "unchanged")
             ),
@@ -128,7 +128,7 @@ def _build_initial_wake_trace(
         "sources_polled": sources_polled,
         "fetched_count": len(polled_items),
         "items": trace_items,
-        "due_timers": [_summarize_trace_timer(timer) for timer in due_timers],
+        "due_timers": [summarize_trace_timer(timer) for timer in due_timers],
         "triage": triage_trace,
         **({"vanished_refetch": vanished_diagnostics} if vanished_diagnostics else {}),
         "delivery": {
@@ -163,7 +163,7 @@ def _apply_refetch_result(
     for del_id in refetch_result.deleted_ids:
         deleted_item = candidates_by_id.get(del_id)
         if deleted_item is not None and del_id not in accounted_ids:
-            polled_items.append(_synthesize_deleted_item(deleted_item, started_iso))
+            polled_items.append(synthesize_deleted_item(deleted_item, started_iso))
             accounted_ids.add(del_id)
             deleted_count += 1
 
@@ -173,7 +173,7 @@ def _apply_refetch_result(
     for item_id in missing_ids:
         stored = candidates_by_id[item_id]
         polled_items.append(
-            _synthesize_vanished_item(stored, started_iso, refetch_error=refetch_err)
+            synthesize_vanished_item(stored, started_iso, refetch_error=refetch_err)
         )
         vanished_count += 1
 
@@ -244,7 +244,7 @@ class _WakeStageMixin:
         def _poll_sources_with_meta(
             self,
             route_id: str,
-        ) -> tuple[list[InboxItem], list[SourceError], list[_SourcePollOutcome]]: ...
+        ) -> tuple[list[InboxItem], list[SourceError], list[SourcePollOutcome]]: ...
         @staticmethod
         def _build_triage_context(
             route: RouteConfig,
@@ -331,7 +331,7 @@ class _WakeStageMixin:
         route_timezone: str | None = None,
         started_dt: datetime,
         started_iso: str,
-        poll_outcomes: list[_SourcePollOutcome],
+        poll_outcomes: list[SourcePollOutcome],
         adapters_by_name: dict[str, SourceAdapter],
         direct_polled_ids_by_source: dict[str, set[str]],
         polled_items: list[InboxItem],
@@ -365,7 +365,7 @@ class _WakeStageMixin:
             if len(candidates) > outcome.max_refetch_per_poll or not callable(refetch_fn):
                 capped = len(candidates) > outcome.max_refetch_per_poll
                 for stored in candidates:
-                    polled_items.append(_synthesize_vanished_item(stored, started_iso))
+                    polled_items.append(synthesize_vanished_item(stored, started_iso))
                 vanished_diagnostics[outcome.source] = {
                     "candidates": len(candidates),
                     "cap": outcome.max_refetch_per_poll,

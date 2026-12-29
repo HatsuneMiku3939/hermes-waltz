@@ -6,7 +6,7 @@ import inspect
 import json
 from typing import Any
 
-from waltz.kernel.formatting import _UNTRUSTED_CLOSE, _sanitize_single_line
+from waltz.kernel.formatting import UNTRUSTED_CLOSE, sanitize_single_line
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_TIMEOUT_SEC,
     InboxItem,
@@ -15,8 +15,8 @@ from waltz.kernel.models import (
 )
 from waltz.kernel.ports import FilterPort
 
-_REFERENCE_OPEN = "<reference_context>"
-_REFERENCE_CLOSE = "</reference_context>"
+REFERENCE_OPEN = "<reference_context>"
+REFERENCE_CLOSE = "</reference_context>"
 _MAX_REFERENCE_CONTEXT_CHARS = 2000
 _MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS = 200
 _MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS = 2000
@@ -43,19 +43,19 @@ def _format_reference_context(
         separators=(",", ":"),
         default=str,
     )
-    safe_body = raw_body.replace(_REFERENCE_CLOSE, "&lt;/reference_context&gt;").replace(
-        _UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;"
+    safe_body = raw_body.replace(REFERENCE_CLOSE, "&lt;/reference_context&gt;").replace(
+        UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;"
     )
-    overhead = len(_REFERENCE_OPEN) + len(_REFERENCE_CLOSE) + 2
+    overhead = len(REFERENCE_OPEN) + len(REFERENCE_CLOSE) + 2
     inner_cap = max(0, max_chars - overhead)
     if len(safe_body) > inner_cap:
         safe_body = (
             safe_body[: inner_cap - 3].rstrip() + "..." if inner_cap > 3 else safe_body[:inner_cap]
         )
-    return f"{_REFERENCE_OPEN}\n{safe_body}\n{_REFERENCE_CLOSE}"
+    return f"{REFERENCE_OPEN}\n{safe_body}\n{REFERENCE_CLOSE}"
 
 
-def _filter_source_scoped_rules(
+def filter_source_scoped_rules(
     raw_rules: Any,
     present_sources: set[str],
 ) -> list[dict[str, Any]]:
@@ -103,8 +103,8 @@ def _format_triage_auto_actions_section(
     total_len = len(header)
     omitted = 0
     for idx, action in enumerate(matched_actions):
-        rule_id = _sanitize_single_line(action.get("id"), max_chars=64)
-        title = _sanitize_single_line(action.get("title"), max_chars=120)
+        rule_id = sanitize_single_line(action.get("id"), max_chars=64)
+        title = sanitize_single_line(action.get("title"), max_chars=120)
         raw_sources = action.get("sources")
         sources = (
             [src.strip().lower() for src in raw_sources if isinstance(src, str) and src.strip()]
@@ -112,7 +112,7 @@ def _format_triage_auto_actions_section(
             else []
         )
         sources_label = ", ".join(sources) if sources else "all sources"
-        preview = _sanitize_single_line(
+        preview = sanitize_single_line(
             action.get("instruction"),
             max_chars=_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS,
         )
@@ -141,11 +141,11 @@ def _compose_triage_context(
     present_sources = {
         item.source.strip().lower() for item in changed_items if item.source and item.source.strip()
     }
-    matched_rules = _filter_source_scoped_rules(
+    matched_rules = filter_source_scoped_rules(
         route_settings.get("triage_rules", []),
         present_sources,
     )
-    matched_auto_actions = _filter_source_scoped_rules(
+    matched_auto_actions = filter_source_scoped_rules(
         route_settings.get("auto_actions", []),
         present_sources,
     )
@@ -197,6 +197,29 @@ def _call_filter_triage(
     return filter_port.triage(route_id, items, context_summary, **kwargs)
 
 
+def build_triage_context(
+    route: RouteConfig,
+    trigger: str,
+    changed_items: list[InboxItem],
+    reference_context: dict[str, Any] | None = None,
+) -> str:
+    """Build Stage 3 triage context summary for a route and changed items."""
+    sources = sorted({item.source for item in changed_items})
+    base = (
+        f"route={route.route_id} trigger={trigger} "
+        f"changed_items={len(changed_items)} sources={','.join(sources)}"
+    )
+    parts = [base]
+    composed = _compose_triage_context(route.settings, changed_items)
+    if composed:
+        parts.append(composed)
+    if reference_context:
+        formatted_ref = _format_reference_context(reference_context)
+        if formatted_ref:
+            parts.append(formatted_ref)
+    return "\n".join(parts)
+
+
 class _TriageStageMixin:
     @staticmethod
     def _build_triage_context(
@@ -205,17 +228,9 @@ class _TriageStageMixin:
         changed_items: list[InboxItem],
         reference_context: dict[str, Any] | None = None,
     ) -> str:
-        sources = sorted({item.source for item in changed_items})
-        base = (
-            f"route={route.route_id} trigger={trigger} "
-            f"changed_items={len(changed_items)} sources={','.join(sources)}"
+        return build_triage_context(
+            route,
+            trigger,
+            changed_items,
+            reference_context=reference_context,
         )
-        parts = [base]
-        composed = _compose_triage_context(route.settings, changed_items)
-        if composed:
-            parts.append(composed)
-        if reference_context:
-            formatted_ref = _format_reference_context(reference_context)
-            if formatted_ref:
-                parts.append(formatted_ref)
-        return "\n".join(parts)
