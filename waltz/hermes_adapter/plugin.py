@@ -11,13 +11,13 @@ from typing import Any
 from waltz.hermes_adapter.config import (
     _DEFAULT_MAX_CONCURRENT_ROUTES,
     _DEFAULT_RETENTION_DAYS,
-    _build_source_specs,
     _normalize_routes_config,
-    _parse_default_triage_timeout_sec,
     _parse_hermes_bin,
     _parse_max_concurrent_routes,
     _parse_retention_days,
     _source_config_signature,
+    build_source_specs,
+    parse_default_triage_timeout_sec,
 )
 from waltz.hermes_adapter.connector_port import HermesConnectorAdapter
 from waltz.hermes_adapter.context_guard import (
@@ -133,7 +133,7 @@ class WaltzPluginRuntime(
         self.registry = registry or SourceRegistry()
 
         hermes_bin = _parse_hermes_bin(ctx.get_config("hermes_bin", "hermes"))
-        default_triage_timeout_sec = _parse_default_triage_timeout_sec(
+        default_triage_timeout_sec = parse_default_triage_timeout_sec(
             ctx.get_config("default_triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC)
         )
         llm = getattr(ctx, "llm", None)
@@ -188,7 +188,7 @@ class WaltzPluginRuntime(
         for route in self.store.list_routes():
             source_configs = route.settings.get("source_configs")
             custom_sources = route.settings.get("custom_sources")
-            specs = _build_source_specs(route.sources, source_configs)
+            specs = build_source_specs(route.sources, source_configs)
             try:
                 self._configure_route_sources(
                     route.route_id,
@@ -299,7 +299,7 @@ class WaltzPluginRuntime(
         signature = _source_config_signature(route.sources, source_configs, custom_sources)
         if self._configured_source_signatures.get(route_id) == signature:
             return
-        specs = _build_source_specs(route.sources, source_configs)
+        specs = build_source_specs(route.sources, source_configs)
         try:
             self._configure_route_sources(
                 route_id,

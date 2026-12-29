@@ -14,7 +14,7 @@ from waltz.hermes_adapter.db_path import (
 logger = logging.getLogger("waltz.hermes_adapter.plugin")
 
 
-def _resolve_bound_session_key() -> str | None:
+def resolve_bound_session_key() -> str | None:
     try:
         from gateway.session_context import get_session_env
     except Exception:

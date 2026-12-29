@@ -754,9 +754,9 @@ class TestAdapterTools(unittest.TestCase):
                 self.assertIn("waltz_get_wake_payload(outbox_id=1)", injected)
                 self.assertNotIn("Delegated Alert", injected)
 
-                # 1. Direct bound session call via patched _resolve_bound_session_key.
+                # 1. Direct bound session call via patched resolve_bound_session_key.
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:channel:555",
                 ):
                     direct_resp = json.loads(
@@ -839,7 +839,7 @@ class TestAdapterTools(unittest.TestCase):
 
                 # Unbound context fails closed even if caller injects session_key in args.
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value=None,
                 ):
                     unbound = json.loads(
@@ -851,7 +851,7 @@ class TestAdapterTools(unittest.TestCase):
 
                 # Different bound session fails closed even if caller passes owner session_key.
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:channel:attacker",
                 ):
                     mismatch = json.loads(
@@ -863,7 +863,7 @@ class TestAdapterTools(unittest.TestCase):
 
                 # Non-string route_id rejected cleanly.
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:channel:owner",
                 ):
                     bad_route = json.loads(handler({"outbox_id": 1, "route_id": 42}))
@@ -887,7 +887,7 @@ class TestAdapterTools(unittest.TestCase):
                 runtime.kernel.drain_pending_outbox("personal")
 
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:channel:owner",
                 ):
                     expired = json.loads(handler({"outbox_id": expired_id}))
@@ -931,7 +931,7 @@ class TestAdapterTools(unittest.TestCase):
                 self.assertEqual(unknown["available_routes"], [])
 
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="",
                 ):
                     no_session = json.loads(

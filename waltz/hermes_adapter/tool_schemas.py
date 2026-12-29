@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-_WALTZ_BIND_SCHEMA: dict[str, Any] = {
+WALTZ_BIND_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -67,7 +67,7 @@ _WALTZ_BIND_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_STATUS_SCHEMA: dict[str, Any] = {
+WALTZ_STATUS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -78,7 +78,7 @@ _WALTZ_STATUS_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
+WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -130,7 +130,7 @@ _WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_WAKE_NOW_SCHEMA: dict[str, Any] = {
+WALTZ_WAKE_NOW_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -166,7 +166,7 @@ _RULE_ITEM_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
+WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -330,7 +330,7 @@ _WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
+WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "triage_token": {
@@ -381,7 +381,7 @@ _WALTZ_RECORD_TRIAGE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
+WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "outbox_id": {
@@ -402,7 +402,7 @@ _WALTZ_GET_WAKE_PAYLOAD_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_LIST_INBOX_SCHEMA: dict[str, Any] = {
+WALTZ_LIST_INBOX_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {
@@ -440,7 +440,7 @@ _WALTZ_LIST_INBOX_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
+WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "route_id": {

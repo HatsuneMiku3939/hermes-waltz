@@ -16,14 +16,14 @@ from waltz.hermes_adapter import (
     WaltzPluginRuntime,
 )
 from waltz.hermes_adapter.config import (
-    _build_source_specs,
     _normalize_routes_config,
-    _parse_default_triage_mode,
-    _parse_default_triage_timeout_sec,
     _parse_hermes_bin,
     _parse_max_concurrent_routes,
     _parse_retention_days,
     _source_config_signature,
+    build_source_specs,
+    parse_default_triage_mode,
+    parse_default_triage_timeout_sec,
 )
 
 
@@ -31,13 +31,13 @@ class TestAdapterConfigContract(unittest.TestCase):
     def test_parsers_handle_defaults_and_clamping(self) -> None:
         self.assertEqual(_parse_hermes_bin(None), "hermes")
         self.assertEqual(_parse_hermes_bin("  /usr/bin/hermes  "), "/usr/bin/hermes")
-        self.assertEqual(_parse_default_triage_mode(None), "light")
-        self.assertEqual(_parse_default_triage_mode("FULL"), "full")
-        self.assertEqual(_parse_default_triage_mode("invalid"), "light")
-        self.assertEqual(_parse_default_triage_timeout_sec(None), 300)
-        self.assertEqual(_parse_default_triage_timeout_sec(True), 300)
-        self.assertEqual(_parse_default_triage_timeout_sec(5), 10)
-        self.assertEqual(_parse_default_triage_timeout_sec(99999), 1800)
+        self.assertEqual(parse_default_triage_mode(None), "light")
+        self.assertEqual(parse_default_triage_mode("FULL"), "full")
+        self.assertEqual(parse_default_triage_mode("invalid"), "light")
+        self.assertEqual(parse_default_triage_timeout_sec(None), 300)
+        self.assertEqual(parse_default_triage_timeout_sec(True), 300)
+        self.assertEqual(parse_default_triage_timeout_sec(5), 10)
+        self.assertEqual(parse_default_triage_timeout_sec(99999), 1800)
         self.assertEqual(_parse_max_concurrent_routes(None), 4)
         self.assertEqual(_parse_max_concurrent_routes(0), 1)
         self.assertEqual(_parse_max_concurrent_routes(99), 16)
@@ -51,7 +51,7 @@ class TestAdapterConfigContract(unittest.TestCase):
             _normalize_routes_config({" personal ": {"x": 1}, "bad": "not-a-dict"}),
             {"personal": {"x": 1}},
         )
-        specs = _build_source_specs(
+        specs = build_source_specs(
             ["gmail", "googlecalendar"],
             {"gmail": {"query": "in:inbox"}},
         )

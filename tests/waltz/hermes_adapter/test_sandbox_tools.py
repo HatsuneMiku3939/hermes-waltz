@@ -148,7 +148,7 @@ class TestSandboxAdapterTools(unittest.TestCase):
             try:
                 # No session key -> SESSION_KEY_REQUIRED
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key", return_value=""
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key", return_value=""
                 ):
                     missing = json.loads(ctx.tools["waltz_list_inbox"]["handler"]({}))
                 self.assertFalse(missing["ok"])
@@ -156,7 +156,7 @@ class TestSandboxAdapterTools(unittest.TestCase):
 
                 # Matching bound session key -> resolves "personal"
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:dm:100",
                 ):
                     ok_resp = json.loads(ctx.tools["waltz_list_inbox"]["handler"]({}))
@@ -173,7 +173,7 @@ class TestSandboxAdapterTools(unittest.TestCase):
                     }
                 )
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:dm:100",
                 ):
                     amb = json.loads(ctx.tools["waltz_list_inbox"]["handler"]({}))
