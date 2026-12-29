@@ -376,7 +376,10 @@ def test_gcal_linear_notion_all_day_flags_and_end_to_end_la_timezone(tmp_path: P
     for item_id in ("gc-1", "tl-1/gt-1", "lin-1", "not-allday", "rem-1"):
         assert ref_by_id[item_id]["all_day"] is True
 
-    brief_ctx = kernel._build_daily_brief_context(
+    from waltz.kernel.briefing import build_daily_brief_context
+
+    brief_ctx = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=polled_items,

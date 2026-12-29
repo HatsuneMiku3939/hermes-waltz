@@ -27,19 +27,24 @@ from waltz.kernel.models import (
     WakeResult,
     format_duration_minutes,
     normalize_remind_before_map,
+    parse_triggered_reminders,
 )
-from waltz.kernel.payload import _deserialize_triggered_reminders
 from waltz.kernel.ports import FilterPort, SourceAdapter
 from waltz.kernel.schedule import (
     extract_item_schedule,
     extract_remind_before_target,
     is_schedule_elapsed,
+    parse_hhmm,
     resolve_route_timezone,
 )
-from waltz.kernel.scheduler import _parse_hhmm
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
 from waltz.kernel.triage import _call_filter_triage
-from waltz.kernel.wake_trace import build_initial_wake_trace, build_triage_ran_trace
+from waltz.kernel.wake_trace import (
+    build_initial_wake_trace,
+    build_triage_ran_trace,
+    mark_triggered_reminders,
+    record_wake_outcome,
+)
 
 
 @dataclass
@@ -72,50 +77,6 @@ class _WakeStageMixin:
             changed_items: list[InboxItem],
             reference_context: dict[str, Any] | None = None,
         ) -> str: ...
-        def _mark_triggered_reminders(
-            self,
-            route_id: str,
-            triggered_reminders: list[tuple[str, str, list[int]]],
-        ) -> None: ...
-
-    def _record_wake_outcome(
-        self,
-        route_id: str,
-        *,
-        trigger: str,
-        started_iso: str,
-        finished_iso: str,
-        decision: str,
-        changed_events: int,
-        due_timers: int,
-        delivered: bool,
-        source_errors: list[SourceError],
-        trace: dict[str, Any],
-        digest_hash: str | None = None,
-        triage_decision: TriageDecision | None = None,
-    ) -> WakeResult:
-        self._store.record_run(
-            route_id,
-            trigger=trigger,
-            started_at=started_iso,
-            finished_at=finished_iso,
-            changed_events=changed_events,
-            due_timers=due_timers,
-            decision=decision,
-            source_errors=source_errors,
-            trace=trace,
-        )
-        return WakeResult(
-            route_id=route_id,
-            trigger=trigger,
-            decision=decision,
-            changed_events=changed_events,
-            due_timers=due_timers,
-            delivered=delivered,
-            digest_hash=digest_hash,
-            source_errors=tuple(source_errors),
-            triage_decision=triage_decision,
-        )
 
     def _load_seed_timestamps(
         self,
@@ -248,7 +209,7 @@ class _WakeStageMixin:
         remind_due_meta: dict[tuple[str, str], dict[str, Any]] = {}
         pending_reminder_offsets: dict[tuple[str, str], set[int]] = {}
         for pending_rec in self._store.list_outbox(route_id, status="pending"):
-            for rem_src, rem_item_id, rem_offsets in _deserialize_triggered_reminders(
+            for rem_src, rem_item_id, rem_offsets in parse_triggered_reminders(
                 pending_rec.payload_data.get("triggered_reminders")
             ):
                 pending_reminder_offsets.setdefault((rem_src, rem_item_id), set()).update(
@@ -418,7 +379,8 @@ class _WakeStageMixin:
         if drained_outbox:
             return drained_outbox[-1]
         trace["triage"]["skipped_reason"] = "no_changes"
-        return self._record_wake_outcome(
+        return record_wake_outcome(
+            self._store,
             route_id,
             trigger=trigger,
             started_iso=started_iso,
@@ -446,7 +408,7 @@ class _WakeStageMixin:
         self._store.mark_seeded(route_id, finished_iso)
         if route.daily_brief_time:
             try:
-                target_hour, target_minute = _parse_hhmm(route.daily_brief_time)
+                target_hour, target_minute = parse_hhmm(route.daily_brief_time)
             except ValueError:
                 target_hour, target_minute = -1, -1
             if target_hour >= 0:
@@ -458,7 +420,8 @@ class _WakeStageMixin:
                         finished_iso,
                     )
         ingest.trace["triage"]["skipped_reason"] = "seed"
-        return self._record_wake_outcome(
+        return record_wake_outcome(
+            self._store,
             route_id,
             trigger=trigger,
             started_iso=started_iso,
@@ -574,7 +537,8 @@ class _WakeStageMixin:
                 ref_ctx_counts=ref_ctx_counts,
                 workspace_dir=workspace_dir,
             )
-            return None, self._record_wake_outcome(
+            return None, record_wake_outcome(
+                self._store,
                 route_id,
                 trigger=trigger,
                 started_iso=started_iso,
@@ -614,8 +578,9 @@ class _WakeStageMixin:
         )
         if not triage_decision.should_notify:
             self._store.mark_events_triaged_silent(route_id, changed_items)
-            self._mark_triggered_reminders(route_id, ingest.triggered_reminders)
-            return triage_decision, self._record_wake_outcome(
+            mark_triggered_reminders(self._store, route_id, ingest.triggered_reminders)
+            return triage_decision, record_wake_outcome(
+                self._store,
                 route_id,
                 trigger=trigger,
                 started_iso=started_iso,

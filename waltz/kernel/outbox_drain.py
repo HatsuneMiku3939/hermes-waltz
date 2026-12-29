@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from waltz.kernel.briefing import _summarize_brief_context_counts
-from waltz.kernel.ingestion import SourcePollOutcome
+from waltz.kernel.briefing import (
+    build_daily_brief_context,
+    summarize_brief_context_counts,
+)
 from waltz.kernel.models import (
     DEFAULT_TRIAGE_MODE,
     OUTBOX_DEFAULT_TTL_SEC,
@@ -23,41 +25,24 @@ from waltz.kernel.models import (
 )
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
+    build_compact_wake_trigger,
     build_outbox_payload_data,
-    summarize_trace_timer,
+    compute_digest_hash,
+    synthesize_payload,
     unpack_outbox_payload_data,
 )
+from waltz.kernel.ports import SourceAdapter
 from waltz.kernel.store import WaltzStore, format_utc_timestamp, parse_utc_timestamp
+from waltz.kernel.wake_trace import (
+    build_outbox_drain_trace,
+    mark_triggered_reminders,
+    record_wake_outcome,
+)
 
 if TYPE_CHECKING:
     from waltz.kernel.wake_stages import _IngestStageResult
 
 _MAX_PAYLOAD_PREVIEW_CHARS = 600
-
-
-def _build_outbox_drain_trace(
-    *,
-    triage_mode: str,
-    due_timers: list[TimerRecord],
-    delivery_fields: dict[str, Any],
-) -> dict[str, Any]:
-    """Assemble the standard outbox_retry run trace envelope."""
-    return {
-        "sources_polled": [],
-        "fetched_count": 0,
-        "items": [],
-        "due_timers": [summarize_trace_timer(timer) for timer in due_timers],
-        "triage": {
-            "ran": False,
-            "mode": triage_mode,
-            "skipped_reason": "outbox_retry",
-            "notify": None,
-            "urgency": None,
-            "reason": None,
-            "selected_item_ids": [],
-        },
-        "delivery": delivery_fields,
-    }
 
 
 def _compute_outbox_retry_schedule(
@@ -84,66 +69,12 @@ def _compute_outbox_retry_schedule(
 
 class _OutboxDrainMixin:
     _store: WaltzStore
+    _sources_by_route: dict[str, list[SourceAdapter]]
 
     if TYPE_CHECKING:
 
         def _now_utc(self) -> datetime: ...
-        def _build_daily_brief_context(
-            self,
-            route: RouteConfig,
-            started_dt: datetime,
-            polled_items: list[InboxItem],
-            source_errors: list[SourceError],
-            poll_outcomes: list[SourcePollOutcome] | None = None,
-        ) -> dict[str, Any]: ...
-        @staticmethod
-        def _compute_digest_hash(
-            *,
-            route_id: str,
-            trigger: str,
-            effective_force_brief: bool,
-            local_date: str,
-            changed_items: list[InboxItem],
-            due_timers: list[TimerRecord],
-        ) -> str: ...
-        def _record_wake_outcome(
-            self,
-            route_id: str,
-            *,
-            trigger: str,
-            started_iso: str,
-            finished_iso: str,
-            decision: str,
-            changed_events: int,
-            due_timers: int,
-            delivered: bool,
-            source_errors: list[SourceError],
-            trace: dict[str, Any],
-            digest_hash: str | None = None,
-            triage_decision: TriageDecision | None = None,
-        ) -> WakeResult: ...
-        def _synthesize_payload(
-            self,
-            spec: PayloadSynthesisInput,
-            *,
-            injected_auto_actions_out: list[dict[str, str]] | None = None,
-            selection_counts_out: dict[str, int] | None = None,
-        ) -> tuple[str, str]: ...
-        @staticmethod
-        def _build_compact_wake_trigger(
-            *,
-            route_id: str,
-            trigger: str,
-            outbox_id: int,
-            urgency: str | None = None,
-            is_retry: bool = False,
-        ) -> str: ...
         def _deliver_with_error(self, session_key: str, payload: str) -> tuple[bool, str]: ...
-        def _mark_triggered_reminders(
-            self,
-            route_id: str,
-            triggered_reminders: list[tuple[str, str, list[int]]],
-        ) -> None: ...
 
     def _record_outbox_drain_outcome(
         self,
@@ -194,7 +125,7 @@ class _OutboxDrainMixin:
         changed_items, due_timers, source_errors, triage_decision, _ = unpack_outbox_payload_data(
             expired.payload_data
         )
-        expired_trace = _build_outbox_drain_trace(
+        expired_trace = build_outbox_drain_trace(
             triage_mode=triage_mode,
             due_timers=due_timers,
             delivery_fields={
@@ -246,7 +177,7 @@ class _OutboxDrainMixin:
         )
         injected_auto_actions: list[dict[str, str]] = []
         selection_counts: dict[str, int] = {}
-        payload, _summary = self._synthesize_payload(
+        payload, _summary = synthesize_payload(
             PayloadSynthesisInput(
                 route=route,
                 trigger=orig_trigger,
@@ -260,10 +191,11 @@ class _OutboxDrainMixin:
                 brief_context=orig_brief_context,
                 is_retry=True,
             ),
+            store=self._store,
             injected_auto_actions_out=injected_auto_actions,
             selection_counts_out=selection_counts,
         )
-        trigger_text = self._build_compact_wake_trigger(
+        trigger_text = build_compact_wake_trigger(
             route_id=route.route_id,
             trigger=orig_trigger,
             outbox_id=record.id,
@@ -276,7 +208,7 @@ class _OutboxDrainMixin:
         attempt_finished_iso = format_utc_timestamp(attempt_finished_dt)
         timer_ids = [timer.id for timer in due_timers]
         brief_counts_extra: dict[str, Any] = (
-            {"brief_context_counts": _summarize_brief_context_counts(orig_brief_context)}
+            {"brief_context_counts": summarize_brief_context_counts(orig_brief_context)}
             if orig_brief_context is not None
             else {}
         )
@@ -290,8 +222,8 @@ class _OutboxDrainMixin:
                 now_iso=attempt_finished_iso,
                 daily_brief_date=daily_brief_date,
             )
-            self._mark_triggered_reminders(route.route_id, triggered_reminders)
-            sent_trace = _build_outbox_drain_trace(
+            mark_triggered_reminders(self._store, route.route_id, triggered_reminders)
+            sent_trace = build_outbox_drain_trace(
                 triage_mode=triage_mode,
                 due_timers=due_timers,
                 delivery_fields={
@@ -375,7 +307,7 @@ class _OutboxDrainMixin:
             timer_ids=timer_ids,
         )
         decision = "OUTBOX_EXPIRED" if final_status == "expired" else "DELIVERY_FAILED"
-        retry_trace = _build_outbox_drain_trace(
+        retry_trace = build_outbox_drain_trace(
             triage_mode=triage_mode,
             due_timers=due_timers,
             delivery_fields={
@@ -452,7 +384,8 @@ class _OutboxDrainMixin:
         triage_mode = str(
             route.settings.get("triage_mode", DEFAULT_TRIAGE_MODE) or DEFAULT_TRIAGE_MODE
         )
-        return self._record_wake_outcome(
+        return record_wake_outcome(
+            self._store,
             route.route_id,
             trigger="outbox_retry",
             started_iso=started_iso,
@@ -510,7 +443,7 @@ class _OutboxDrainMixin:
         source_errors = ingest.source_errors
         triggered_reminders = ingest.triggered_reminders
         trace = ingest.trace
-        trigger_text = self._build_compact_wake_trigger(
+        trigger_text = build_compact_wake_trigger(
             route_id=route_id,
             trigger=trigger,
             outbox_id=outbox_record.id,
@@ -533,7 +466,7 @@ class _OutboxDrainMixin:
             "outbox_id": outbox_record.id,
         }
         if brief_context is not None:
-            trace["delivery"]["brief_context_counts"] = _summarize_brief_context_counts(
+            trace["delivery"]["brief_context_counts"] = summarize_brief_context_counts(
                 brief_context
             )
 
@@ -546,10 +479,11 @@ class _OutboxDrainMixin:
                 now_iso=finished_iso,
                 daily_brief_date=daily_brief_date,
             )
-            self._mark_triggered_reminders(route_id, triggered_reminders)
+            mark_triggered_reminders(self._store, route_id, triggered_reminders)
             trace["delivery"]["outbox_status"] = "sent"
             trace["delivery"]["attempts"] = 1
-            return self._record_wake_outcome(
+            return record_wake_outcome(
+                self._store,
                 route_id,
                 trigger=trigger,
                 started_iso=started_iso,
@@ -582,7 +516,8 @@ class _OutboxDrainMixin:
         trace["delivery"]["next_retry_at"] = (
             None if exhausted else format_utc_timestamp(next_retry_dt)
         )
-        return self._record_wake_outcome(
+        return record_wake_outcome(
+            self._store,
             route_id,
             trigger=trigger,
             started_iso=started_iso,
@@ -608,7 +543,8 @@ class _OutboxDrainMixin:
         triage_decision: TriageDecision | None,
     ) -> WakeResult:
         ingest.trace["delivery"]["digest_hash"] = digest_hash
-        return self._record_wake_outcome(
+        return record_wake_outcome(
+            self._store,
             route_id,
             trigger=trigger,
             started_iso=started_iso,
@@ -636,13 +572,11 @@ class _OutboxDrainMixin:
         triage_decision: TriageDecision | None,
     ) -> WakeResult:
         route_id = route.route_id
-        changed_items, due_timers, source_errors, triggered_reminders = (
-            ingest.changed_items,
-            ingest.due_timers,
-            ingest.source_errors,
-            ingest.triggered_reminders,
-        )
-        digest_hash = self._compute_digest_hash(
+        changed_items = ingest.changed_items
+        due_timers = ingest.due_timers
+        source_errors = ingest.source_errors
+        triggered_reminders = ingest.triggered_reminders
+        digest_hash = compute_digest_hash(
             route_id=route_id,
             trigger=trigger,
             effective_force_brief=effective_force_brief,
@@ -657,7 +591,7 @@ class _OutboxDrainMixin:
                 triggered_reminders
                 and self._store.get_outbox_status(route_id, digest_hash) != "pending"
             ):
-                self._mark_triggered_reminders(route_id, triggered_reminders)
+                mark_triggered_reminders(self._store, route_id, triggered_reminders)
             return self._record_duplicate_digest(
                 route_id,
                 ingest,
@@ -667,16 +601,17 @@ class _OutboxDrainMixin:
                 triage_decision=triage_decision,
             )
 
-        is_brief = effective_force_brief
         brief_context = (
-            self._build_daily_brief_context(
+            build_daily_brief_context(
+                self._store,
                 route,
                 started_dt,
-                ingest.polled_items,
-                source_errors,
+                polled_items=ingest.polled_items,
+                source_errors=source_errors,
                 poll_outcomes=ingest.poll_outcomes,
+                configured_sources=self._sources_by_route.get(route.route_id, ()),
             )
-            if is_brief
+            if effective_force_brief
             else None
         )
         injected_auto_actions: list[dict[str, str]] = []
@@ -690,28 +625,28 @@ class _OutboxDrainMixin:
             source_errors=source_errors,
             triage_decision=triage_decision,
             digest_hash=digest_hash,
-            is_brief=is_brief,
+            is_brief=effective_force_brief,
             brief_context=brief_context,
         )
-        payload, summary = self._synthesize_payload(
+        payload, summary = synthesize_payload(
             payload_spec,
+            store=self._store,
             injected_auto_actions_out=injected_auto_actions,
             selection_counts_out=selection_counts,
         )
         daily_brief_date = local_date if trigger == "daily_brief" else None
         timer_ids = [timer.id for timer in due_timers]
-        payload_data = build_outbox_payload_data(
-            payload_spec,
-            local_date=local_date,
-            daily_brief_date=daily_brief_date,
-            triggered_reminders=triggered_reminders,
-        )
         expires_dt = started_dt + timedelta(seconds=OUTBOX_DEFAULT_TTL_SEC)
         outbox_record = self._store.enqueue_outbox(
             route_id,
             digest_hash=digest_hash,
             summary=summary,
-            payload_data=payload_data,
+            payload_data=build_outbox_payload_data(
+                payload_spec,
+                local_date=local_date,
+                daily_brief_date=daily_brief_date,
+                triggered_reminders=triggered_reminders,
+            ),
             now_iso=started_iso,
             expires_at=format_utc_timestamp(expires_dt),
             items=changed_items,

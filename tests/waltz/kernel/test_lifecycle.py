@@ -270,7 +270,10 @@ def test_store_and_briefing_exclude_completed_and_archived_and_preserve_stale_st
     assert ref_by_id["not-override"]["lifecycle"] == "active"
 
     # Live Daily Brief excludes completed/archived from both upcoming and active_inbox_items.
-    brief = kernel._build_daily_brief_context(
+    from waltz.kernel.briefing import build_daily_brief_context
+
+    brief = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=all_items,
@@ -281,7 +284,8 @@ def test_store_and_briefing_exclude_completed_and_archived_and_preserve_stale_st
 
     # Stale cached fallback preserves display status and honors explicit lifecycle="active",
     # without leaking internal lifecycle into final sanitized brief output.
-    stale_brief = kernel._build_daily_brief_context(
+    stale_brief = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=[],

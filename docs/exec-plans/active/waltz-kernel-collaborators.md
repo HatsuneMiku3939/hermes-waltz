@@ -16,7 +16,7 @@ A contributor can verify the outcome by running `make check`, `pytest -rs`, `tes
 
 - [x] (2026-12-29 10:45Z) Completed independent architectural audit of `WaltzKernel`, all six mixins, import DAG constraints, external callers, and private test seams on `master` (`607b15a`).
 - [x] (2026-12-29 10:45Z) Authored self-contained ExecPlan at `docs/exec-plans/active/waltz-kernel-collaborators.md`.
-- [ ] Milestone 1 (PR 1): Pinpoint safety-net tests, leaf symbol promotions (`schedule.parse_hhmm`, `models.parse_triggered_reminders`, `wake_trace` leaf consolidation), and removal of `_BriefingStageMixin` and `_PayloadStageMixin`.
+- [x] (2026-12-29 10:55Z) Milestone 1 (PR 1): Pinpoint safety-net tests, leaf symbol promotions (`schedule.parse_hhmm`, `models.parse_triggered_reminders`, `wake_trace` leaf consolidation), and removal of `_BriefingStageMixin` and `_PayloadStageMixin`.
 - [ ] Milestone 2 (PR 2): Pinpoint safety-net tests, Stage 2 (`ingestion.py`) and Stage 3 (`triage.py`) domain consolidation, decomposition of `_run_triage_stage` below 120 LOC, and retirement of `waltz/kernel/wake_stages.py`.
 - [ ] Milestone 3 (PR 3): Pinpoint safety-net tests, extraction of `OutboxDeliverer` collaborator with unified `_attempt_outbox_delivery`, reduction of `WaltzKernel` to a thin orchestrator facade, and documentation drift updates across `docs/`.
 
@@ -247,7 +247,7 @@ In `waltz/kernel/wake_trace.py`:
     def summarize_trace_timer(timer: TimerRecord) -> dict[str, Any]: ...
     def build_outbox_drain_trace(*, triage_mode: str, due_timers: list[TimerRecord], delivery_fields: dict[str, Any]) -> dict[str, Any]: ...
     def record_wake_outcome(store: WaltzStore, ...) -> WakeResult: ...
-    def mark_triggered_reminders(store: WaltzStore, route_id: str, triggered_reminders: list[tuple[str, str, list[int]]], now_iso: str) -> None: ...
+    def mark_triggered_reminders(store: WaltzStore, route_id: str, triggered_reminders: list[tuple[str, str, list[int]]]) -> None: ...
 
 In `waltz/kernel/briefing.py`:
 

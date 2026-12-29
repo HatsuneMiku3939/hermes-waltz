@@ -8,10 +8,6 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from waltz.kernel.briefing import _BriefingStageMixin
-from waltz.kernel.ingestion import (
-    _extract_future_event_time as _extract_future_event_time,
-)
 from waltz.kernel.ingestion import _IngestionStageMixin
 from waltz.kernel.models import (
     RouteConfig,
@@ -21,7 +17,7 @@ from waltz.kernel.models import (
 from waltz.kernel.outbox_drain import _OutboxDrainMixin
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
-    _PayloadStageMixin,
+    synthesize_payload,
     unpack_outbox_payload_data,
 )
 from waltz.kernel.ports import (
@@ -45,8 +41,6 @@ logger = logging.getLogger(__name__)
 class WaltzKernel(
     _IngestionStageMixin,
     _TriageStageMixin,
-    _BriefingStageMixin,
-    _PayloadStageMixin,
     _OutboxDrainMixin,
     _WakeStageMixin,
 ):
@@ -275,7 +269,7 @@ class WaltzKernel(
         )
 
         injected_auto_actions: list[dict[str, str]] = []
-        payload, _summary = self._synthesize_payload(
+        payload, _summary = synthesize_payload(
             PayloadSynthesisInput(
                 route=route,
                 trigger=orig_trigger,
@@ -289,6 +283,7 @@ class WaltzKernel(
                 brief_context=orig_brief_context,
                 is_retry=(record.attempts > 1),
             ),
+            store=self._store,
             injected_auto_actions_out=injected_auto_actions,
         )
         return {
@@ -436,15 +431,6 @@ class WaltzKernel(
             )
         finally:
             lock.release()
-
-    def _mark_triggered_reminders(
-        self,
-        route_id: str,
-        triggered_reminders: list[tuple[str, str, list[int]]],
-    ) -> None:
-        for source, item_id, offsets in triggered_reminders:
-            for offset in offsets:
-                self._store.mark_item_reminded_offset(route_id, source, item_id, offset)
 
     def _deliver_with_error(self, session_key: str, payload: str) -> tuple[bool, str]:
         if self._delivery_adapter is None:

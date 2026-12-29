@@ -132,6 +132,25 @@ def normalize_remind_before_map(raw: Any) -> dict[str, list[int]]:
     return normalized
 
 
+def parse_triggered_reminders(raw: Any) -> list[tuple[str, str, list[int]]]:
+    """Parse serialized [[source, item_id, [offsets...]], ...] triggered reminder tuples."""
+    if not isinstance(raw, list):
+        return []
+    result: list[tuple[str, str, list[int]]] = []
+    for entry in raw:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            continue
+        source, item_id, offsets = entry
+        if not isinstance(source, str) or not isinstance(item_id, str):
+            continue
+        if not isinstance(offsets, list):
+            continue
+        clean_offsets = [o for o in offsets if isinstance(o, int) and not isinstance(o, bool)]
+        if clean_offsets:
+            result.append((source, item_id, clean_offsets))
+    return result
+
+
 def compute_snapshot_hash(stable_fields: dict[str, Any]) -> str:
     """Return a 16-char lowercase SHA-256 hex digest over canonical JSON."""
     canonical = json.dumps(

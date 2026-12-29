@@ -459,7 +459,9 @@ class TestKernelPayload(KernelTestCase):
             self.assertNotIn("Auto-RSVP standups", payload3)
 
     def test_compact_wake_trigger_format_variants(self) -> None:
-        base = WaltzKernel._build_compact_wake_trigger(
+        from waltz.kernel.payload import build_compact_wake_trigger
+
+        base = build_compact_wake_trigger(
             route_id="personal",
             trigger="poll",
             outbox_id=42,
@@ -473,7 +475,7 @@ class TestKernelPayload(KernelTestCase):
             "(fallback: call it directly if `delegate_task` is unavailable).",
         )
 
-        retry_brief = WaltzKernel._build_compact_wake_trigger(
+        retry_brief = build_compact_wake_trigger(
             route_id="work",
             trigger="daily_brief",
             outbox_id=7,
@@ -487,6 +489,28 @@ class TestKernelPayload(KernelTestCase):
             "run matching auto-actions, and return a concise briefing "
             "(fallback: call it directly if `delegate_task` is unavailable).",
         )
+
+        # Cover remaining (urgency, is_retry) combinations: None/False, None/True,
+        # blank/False, and present/True.
+        cases = [
+            (None, False, "[hermes-waltz] route=r1 trigger=poll outbox_id=9"),
+            (None, True, "[hermes-waltz] route=r1 trigger=poll outbox_id=9 retry=true"),
+            ("   ", False, "[hermes-waltz] route=r1 trigger=poll outbox_id=9"),
+            (
+                " high ",
+                True,
+                "[hermes-waltz] route=r1 trigger=poll outbox_id=9 urgency=high retry=true",
+            ),
+        ]
+        for urgency, is_retry, expected_header in cases:
+            rendered = build_compact_wake_trigger(
+                route_id="r1",
+                trigger="poll",
+                outbox_id=9,
+                urgency=urgency,
+                is_retry=is_retry,
+            )
+            self.assertEqual(rendered.splitlines()[0], expected_header)
 
     def test_render_outbox_payload_idempotent_and_dynamic_resynthesis(self) -> None:
         clock = FakeClock(datetime(2026, 12, 17, 9, 0, 0, tzinfo=UTC))

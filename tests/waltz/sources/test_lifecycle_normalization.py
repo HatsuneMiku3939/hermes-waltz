@@ -551,7 +551,10 @@ def test_notion_and_custom_mcp_lifecycle_map_end_to_end_filtering(tmp_path: Path
     )
     assert {e["item_id"] for e in ref_ctx["upcoming_items"]} == {"n-active", "gh-2"}
 
-    brief = kernel._build_daily_brief_context(
+    from waltz.kernel.briefing import build_daily_brief_context
+
+    brief = build_daily_brief_context(
+        store,
         route,
         now,
         polled_items=[*notion_items, *mcp_items],
