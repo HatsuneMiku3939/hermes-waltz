@@ -184,7 +184,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                 self.assertIsNotNone(match)
                 assert match is not None
                 with mock.patch(
-                    "waltz.hermes_adapter.tools._resolve_bound_session_key",
+                    "waltz.hermes_adapter.tools.resolve_bound_session_key",
                     return_value="discord:dm:42",
                 ):
                     fetched = json.loads(

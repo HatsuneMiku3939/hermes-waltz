@@ -11,23 +11,23 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from waltz.hermes_adapter.config import (
-    _build_source_specs,
-    _parse_default_triage_mode,
-    _parse_default_triage_timeout_sec,
+    build_source_specs,
+    parse_default_triage_mode,
+    parse_default_triage_timeout_sec,
 )
-from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 from waltz.hermes_adapter.filter_port import WALTZ_FULL_TRIAGE_ACTIVE_ENV
 from waltz.hermes_adapter.profile_scope import bind_profile_scope
 from waltz.hermes_adapter.tool_schemas import (
-    _WALTZ_BIND_SCHEMA,
-    _WALTZ_CONFIGURE_SCHEMA,
-    _WALTZ_FOLLOWUP_SCHEMA,
-    _WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
-    _WALTZ_LIST_INBOX_SCHEMA,
-    _WALTZ_PREVIEW_TRIAGE_SCHEMA,
-    _WALTZ_RECORD_TRIAGE_SCHEMA,
-    _WALTZ_STATUS_SCHEMA,
-    _WALTZ_WAKE_NOW_SCHEMA,
+    WALTZ_BIND_SCHEMA,
+    WALTZ_CONFIGURE_SCHEMA,
+    WALTZ_FOLLOWUP_SCHEMA,
+    WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
+    WALTZ_LIST_INBOX_SCHEMA,
+    WALTZ_PREVIEW_TRIAGE_SCHEMA,
+    WALTZ_RECORD_TRIAGE_SCHEMA,
+    WALTZ_STATUS_SCHEMA,
+    WALTZ_WAKE_NOW_SCHEMA,
 )
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.formatting import extract_item_title
@@ -139,7 +139,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_bind",
             toolset="waltz",
-            schema=_WALTZ_BIND_SCHEMA,
+            schema=WALTZ_BIND_SCHEMA,
             handler=self.handle_bind,
             description=(
                 "Bind a new Waltz route or cleanly re-bind an existing route to the current chat "
@@ -152,7 +152,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_status",
             toolset="waltz",
-            schema=_WALTZ_STATUS_SCHEMA,
+            schema=WALTZ_STATUS_SCHEMA,
             handler=self.handle_status,
             description=(
                 "Inspect durable Waltz SQLite state (active timers, recent runs, "
@@ -163,7 +163,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_followup",
             toolset="waltz",
-            schema=_WALTZ_FOLLOWUP_SCHEMA,
+            schema=WALTZ_FOLLOWUP_SCHEMA,
             handler=self.handle_followup,
             description="Schedule a one-shot follow-up reminder timer on a Waltz route.",
             emoji="⏰",
@@ -171,7 +171,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_wake_now",
             toolset="waltz",
-            schema=_WALTZ_WAKE_NOW_SCHEMA,
+            schema=WALTZ_WAKE_NOW_SCHEMA,
             handler=self.handle_wake_now,
             description="Run an immediate manual wake cycle for a bound Waltz route.",
             emoji="🔔",
@@ -179,7 +179,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_configure",
             toolset="waltz",
-            schema=_WALTZ_CONFIGURE_SCHEMA,
+            schema=WALTZ_CONFIGURE_SCHEMA,
             handler=self.handle_configure,
             description=(
                 "Update settings for an existing bound Waltz route (sources, poll interval, "
@@ -194,7 +194,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_record_triage",
             toolset="waltz",
-            schema=_WALTZ_RECORD_TRIAGE_SCHEMA,
+            schema=WALTZ_RECORD_TRIAGE_SCHEMA,
             handler=self.handle_record_triage,
             description=(
                 "Record a structured triage decision into Waltz SQLite state for a given "
@@ -205,7 +205,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_get_wake_payload",
             toolset="waltz",
-            schema=_WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
+            schema=WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
             handler=self.handle_get_wake_payload,
             description=(
                 "Fetch the full dynamically re-synthesized wake payload for a compact "
@@ -217,7 +217,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_list_inbox",
             toolset="waltz",
-            schema=_WALTZ_LIST_INBOX_SCHEMA,
+            schema=WALTZ_LIST_INBOX_SCHEMA,
             handler=self.handle_list_inbox,
             description=(
                 "Read-only lookup and Unicode substring search over recent stored inbox_events "
@@ -229,7 +229,7 @@ class _ToolsAdapterMixin:
         self.ctx.register_tool(
             name="waltz_preview_triage",
             toolset="waltz",
-            schema=_WALTZ_PREVIEW_TRIAGE_SCHEMA,
+            schema=WALTZ_PREVIEW_TRIAGE_SCHEMA,
             handler=self.handle_preview_triage,
             description=(
                 "Read-only, zero-LLM deterministic preview of per-item Stage 3 triage_context "
@@ -288,7 +288,7 @@ class _ToolsAdapterMixin:
         session_key = (
             explicit_session.strip()
             if isinstance(explicit_session, str) and explicit_session.strip()
-            else _resolve_bound_session_key()
+            else resolve_bound_session_key()
         )
         if not session_key:
             return (
@@ -392,7 +392,7 @@ class _ToolsAdapterMixin:
                     self.ctx.get_config("default_triage_mode", DEFAULT_TRIAGE_MODE),
                 ),
             )
-            existing_settings["triage_mode"] = _parse_default_triage_mode(raw_triage_mode)
+            existing_settings["triage_mode"] = parse_default_triage_mode(raw_triage_mode)
 
             raw_triage_timeout = args.get(
                 "triage_timeout_sec",
@@ -401,7 +401,7 @@ class _ToolsAdapterMixin:
                     self.ctx.get_config("default_triage_timeout_sec", DEFAULT_TRIAGE_TIMEOUT_SEC),
                 ),
             )
-            existing_settings["triage_timeout_sec"] = _parse_default_triage_timeout_sec(
+            existing_settings["triage_timeout_sec"] = parse_default_triage_timeout_sec(
                 raw_triage_timeout
             )
 
@@ -452,7 +452,7 @@ class _ToolsAdapterMixin:
 
         existing_source_configs = existing_settings.get("source_configs")
         existing_custom_sources = existing_settings.get("custom_sources")
-        effective_specs = _build_source_specs(source_specs, existing_source_configs)
+        effective_specs = build_source_specs(source_specs, existing_source_configs)
 
         try:
             source_names = self._configure_route_sources(
@@ -853,7 +853,7 @@ class _ToolsAdapterMixin:
                 "error": "invalid_route_id",
                 "message": "Optional 'route_id' must be a string.",
             }
-        caller_session_key = _resolve_bound_session_key()
+        caller_session_key = resolve_bound_session_key()
         return self.kernel.render_outbox_payload(
             outbox_id,
             route_id=route_id,
@@ -885,7 +885,7 @@ class _ToolsAdapterMixin:
                 )
             return route, None
 
-        caller_session_key = _resolve_bound_session_key()
+        caller_session_key = resolve_bound_session_key()
         if not caller_session_key:
             return None, _error_json(
                 "SESSION_KEY_REQUIRED",

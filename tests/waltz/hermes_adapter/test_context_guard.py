@@ -1140,7 +1140,7 @@ class TestContextGuard(unittest.TestCase):
 
 class ResolveBoundSessionKeyTests(unittest.TestCase):
     def test_reads_public_get_session_env_and_strips_whitespace(self) -> None:
-        from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+        from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 
         seen_calls: list[tuple[str, str]] = []
         fake_gateway = types.ModuleType("gateway")
@@ -1157,11 +1157,11 @@ class ResolveBoundSessionKeyTests(unittest.TestCase):
             sys.modules,
             {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
         ):
-            self.assertEqual(_resolve_bound_session_key(), "discord:thread:123")
+            self.assertEqual(resolve_bound_session_key(), "discord:thread:123")
         self.assertEqual(seen_calls, [("HERMES_SESSION_KEY", "")])
 
     def test_returns_none_on_blank_non_string_error_or_missing_module(self) -> None:
-        from waltz.hermes_adapter.context_guard import _resolve_bound_session_key
+        from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 
         fake_gateway = types.ModuleType("gateway")
         fake_session_ctx = types.ModuleType("gateway.session_context")
@@ -1175,7 +1175,7 @@ class ResolveBoundSessionKeyTests(unittest.TestCase):
                 sys.modules,
                 {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
             ):
-                self.assertIsNone(_resolve_bound_session_key())
+                self.assertIsNone(resolve_bound_session_key())
 
         def _boom(name: str, default: str = "") -> str:
             raise RuntimeError("session context failure")
@@ -1185,10 +1185,10 @@ class ResolveBoundSessionKeyTests(unittest.TestCase):
             sys.modules,
             {"gateway": fake_gateway, "gateway.session_context": fake_session_ctx},
         ):
-            self.assertIsNone(_resolve_bound_session_key())
+            self.assertIsNone(resolve_bound_session_key())
 
         with mock.patch.dict(sys.modules, {"gateway.session_context": None}):
-            self.assertIsNone(_resolve_bound_session_key())
+            self.assertIsNone(resolve_bound_session_key())
 
 
 if __name__ == "__main__":

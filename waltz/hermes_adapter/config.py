@@ -20,14 +20,14 @@ def _parse_hermes_bin(raw: Any) -> str:
     return "hermes"
 
 
-def _parse_default_triage_mode(raw: Any) -> str:
+def parse_default_triage_mode(raw: Any) -> str:
     try:
         return validate_triage_mode(raw)
     except ValueError:
         return DEFAULT_TRIAGE_MODE
 
 
-def _parse_default_triage_timeout_sec(raw: Any) -> int:
+def parse_default_triage_timeout_sec(raw: Any) -> int:
     if isinstance(raw, bool) or raw is None:
         return DEFAULT_TRIAGE_TIMEOUT_SEC
     try:
@@ -74,7 +74,7 @@ def _normalize_routes_config(raw: Any) -> dict[str, dict[str, Any]]:
     return normalized
 
 
-def _build_source_specs(
+def build_source_specs(
     sources: list[Any] | tuple[str, ...],
     source_configs: dict[str, Any] | None = None,
 ) -> list[Any]:
