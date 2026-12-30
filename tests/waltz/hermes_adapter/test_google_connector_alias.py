@@ -32,14 +32,17 @@ def test_refetch_uses_only_account_selector_from_list_params(source_cls, item_id
 
 
 @pytest.mark.parametrize("source", ["gmail", "googlecalendar", "googletasks"])
-def test_inline_account_survives_reopen_and_partial_rebind(tmp_path: Path, source: str) -> None:
+@pytest.mark.parametrize("alias", ["secondary", "  secondary\t"])
+def test_inline_account_survives_reopen_and_partial_rebind(
+    tmp_path: Path, source: str, alias: str
+) -> None:
     ctx = StubPluginContext(tmp_path)
     connector = StubConnector({"data": {"messages": [], "items": [], "tasks": []}})
     runtime = WaltzPluginRuntime(ctx, connector=connector)
     route = {"route_id": "inbox", "session_key": "local:test"}
     spec = {
         "type": source,
-        "extra_params": {"connector_alias": "secondary"},
+        "extra_params": {"connector_alias": alias},
         "track_vanished": False,
     }
     try:
@@ -55,7 +58,9 @@ def test_inline_account_survives_reopen_and_partial_rebind(tmp_path: Path, sourc
         assert [args.get("connector_alias") for _, args, _ in connector.calls] == ["secondary"] * 3
         stored = runtime.store.get_route("inbox")
         assert stored is not None
-        assert stored.settings["source_configs"][source]["track_vanished"] is False
+        saved = stored.settings["source_configs"][source]
+        assert saved["track_vanished"] is False
+        assert saved["extra_params"]["connector_alias"] == "secondary"
     finally:
         runtime.close()
 

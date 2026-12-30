@@ -83,6 +83,7 @@ def _validate_common_source_fields(cleaned: dict[str, Any], source_name: str) ->
         alias = params["connector_alias"]
         if not isinstance(alias, str) or not alias.strip():
             raise ValueError(f"{source_name}: connector_alias must be a non-empty string.")
+        params["connector_alias"] = alias.strip()
         if cleaned.get("name", source_name) != source_name:
             raise ValueError(f"{source_name}: account selection requires the built-in source name.")
     _validate_optional_bool(cleaned, source_name, "track_vanished")
