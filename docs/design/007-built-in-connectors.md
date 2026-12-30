@@ -270,9 +270,9 @@ Wire the three new connectors across the existing split modules:
 
 ### 5.5 Operator Skill, Tool Schemas, and Documentation
 
-- Update `waltz/hermes_adapter/tool_schemas.py` examples/descriptions where built-in source names are listed.
-- Update `skills/hermes-waltz/SKILL.md` with the new built-in source names, defaults, and query caveats (`dueMax` omitting undated Google Tasks, Linear `"me"` resolution, Notion `database_ids` and filter schema alignment).
-- Update `README.md` Built-in Sources documentation and `docs/design/006-security-model.md` (T3 allowlist count: 4 -> 11) when implementation lands.
+- Update `waltz/hermes_adapter/tool_schemas.py` examples and descriptions where built-in source names and top-level `connector_alias` configuration are documented.
+- Update `skills/hermes-waltz/SKILL.md` with the built-in source names, defaults, top-level `connector_alias` guidance (separate route per account, pinned immutability), and query caveats (`dueMax` omitting undated Google Tasks, Linear `"me"` resolution, Notion `database_ids` and filter schema alignment).
+- Update `README.md` Built-in Sources and multi-account selection documentation (generalizing from Google-only `extra_params.connector_alias` to top-level `connector_alias` across all five built-in hosted connectors) and `docs/design/006-security-model.md` (T3 allowlist count: 4 -> 11) when implementation lands.
 
 ---
 

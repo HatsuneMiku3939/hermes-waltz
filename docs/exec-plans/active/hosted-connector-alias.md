@@ -12,7 +12,7 @@ After this plan is complete, operators will configure `connector_alias` as a fir
 
 ## Progress
 
-- [x] (2026-12-30 12:40Z) M1: Updated `docs/design/007-built-in-connectors.md`, `docs/design/README.md`, and `docs/exec-plans/active/README.md` with the first-class `connector_alias` contract across all five built-in hosted connectors, authored this ExecPlan at `docs/exec-plans/active/hosted-connector-alias.md`, and incorporated Carbon codebase-verified design review fixes.
+- [x] (2026-12-30 12:40Z) M1: Updated `docs/prd/004-built-in-connectors.md`, `docs/design/007-built-in-connectors.md`, `docs/design/README.md`, and `docs/exec-plans/active/README.md` with the first-class `connector_alias` contract across all five built-in hosted connectors, authored this ExecPlan at `docs/exec-plans/active/hosted-connector-alias.md`, and incorporated Carbon codebase-verified design review fixes.
 - [ ] M2: Implement top-level `connector_alias` across all five hosted connector adapters, `SourceRegistry`, `source_configs` validation, `apply_route_update`, and `waltz_bind` persistence with PR #219 `extra_params.connector_alias` backward compatibility and offline regression tests.
 - [ ] M3: Expose `connector_alias` in the Desktop/Webapp UI (`desktop/src/` -> `desktop/plugin.js`), update `tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, and `README.md`, verify all checks green, and archive this ExecPlan.
 
@@ -76,7 +76,7 @@ Work proceeds in three milestones, each delivered as a reviewable PR merged to `
 
 ### Milestone 1: Design Documentation and Execution Plan
 
-Update `docs/design/007-built-in-connectors.md` with the canonical top-level `connector_alias` design across all five built-in hosted connectors (Purpose, Section 3, Sections 4.1–4.3, Section 5.1, Section 5.4, and Section 7), update `docs/design/README.md` and `docs/exec-plans/active/README.md`, and author this ExecPlan at `docs/exec-plans/active/hosted-connector-alias.md`. No runtime code changes in M1.
+Update `docs/prd/004-built-in-connectors.md` (shared invariant, dedicated options across all five built-in hosted connectors, and user-visible acceptance criteria), `docs/design/007-built-in-connectors.md` (Purpose, Section 3, Sections 4.1–4.3, Sections 5.1, 5.4–5.5, and Section 7), `docs/design/README.md`, and `docs/exec-plans/active/README.md`, and author this ExecPlan at `docs/exec-plans/active/hosted-connector-alias.md`. No runtime code changes in M1.
 
 ### Milestone 2: Backend First-Class `connector_alias`, Generalization, and PR #219 Compatibility
 
