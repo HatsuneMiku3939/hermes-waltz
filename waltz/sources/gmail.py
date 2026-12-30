@@ -178,6 +178,7 @@ class GmailSource:
         return refetch_connector_items(
             connector=self._connector,
             tool=GMAIL_FETCH_MESSAGE_TOOL,
+            connector_alias=self._extra_params.get("connector_alias"),
             item_ids=item_ids,
             call_id_prefix=f"{self.name}-fetch-message",
             build_arguments=lambda item_id: {

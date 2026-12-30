@@ -60,11 +60,31 @@ def _validate_optional_extra_params(cleaned: dict[str, Any], source_name: str) -
         )
 
 
+GOOGLE_SOURCES = frozenset({"gmail", "googlecalendar", "googletasks"})
+
+
+def check_google_bindings(previous: dict[str, Any], updated: dict[str, Any]) -> None:
+    """Stored item IDs belong to a route and source, not to an account."""
+    for name in GOOGLE_SOURCES:
+        params = previous.get(name, {}).get("extra_params") or {}
+        if "connector_alias" in params:
+            new_params = updated.get(name, {}).get("extra_params") or {}
+            if new_params.get("connector_alias") != params["connector_alias"]:
+                raise ValueError(f"{name}: use a new route to change or remove connector_alias.")
+
+
 def _validate_common_source_fields(cleaned: dict[str, Any], source_name: str) -> None:
     _validate_optional_int(
         cleaned, source_name, "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
     )
     _validate_optional_extra_params(cleaned, source_name)
+    params = cleaned.get("extra_params", {})
+    if source_name in GOOGLE_SOURCES and "connector_alias" in params:
+        alias = params["connector_alias"]
+        if not isinstance(alias, str) or not alias.strip():
+            raise ValueError(f"{source_name}: connector_alias must be a non-empty string.")
+        if cleaned.get("name", source_name) != source_name:
+            raise ValueError(f"{source_name}: account selection requires the built-in source name.")
     _validate_optional_bool(cleaned, source_name, "track_vanished")
     _validate_optional_int(
         cleaned,

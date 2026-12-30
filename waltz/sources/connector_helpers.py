@@ -163,6 +163,7 @@ def refetch_connector_items(
     normalize_raw: Callable[[dict[str, Any]], InboxItem | None],
     missing_payload_error: str,
     now_ts: int,
+    connector_alias: str | None = None,
     is_deleted_response: Callable[[Any], bool] | None = None,
     is_deleted_item: Callable[[dict[str, Any]], bool] | None = None,
 ) -> RefetchResult:
@@ -194,7 +195,10 @@ def refetch_connector_items(
     for idx, item_id in enumerate(cleaned_ids):
         call_id = f"{call_id_prefix}-{now_ts}-{idx}"
         try:
-            response = connector.call_readonly(tool, build_arguments(item_id), call_id)
+            arguments = build_arguments(item_id)
+            if connector_alias is not None:
+                arguments["connector_alias"] = connector_alias
+            response = connector.call_readonly(tool, arguments, call_id)
         except Exception as exc:
             if is_not_found_connector_error(exc):
                 deleted_ids.append(item_id)

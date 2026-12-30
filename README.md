@@ -129,6 +129,27 @@ These hosted connectors ship with dedicated forms in the Webapp sidebar and `wal
 | **`linear`** | `assignee_id`, `project_id`, `exclude_completed`, `max_results` | `me`, open issues, `50` |
 | **`notion`** | `database_ids` (required), `filter`, `title_property`, `status_property`, `due_property` | `last_edited_time`, `25` |
 
+### Selecting a Google account
+
+For multiple connected accounts, use a separate route per account and set
+`extra_params.connector_alias` on each built-in Google source **before the first poll**.
+For example, the `sources` argument to `waltz_bind` can contain:
+
+```json
+[
+  {"type": "gmail", "extra_params": {"connector_alias": "work-mail"}},
+  {"type": "googlecalendar", "extra_params": {"connector_alias": "work-calendar"}},
+  {"type": "googletasks", "extra_params": {"connector_alias": "work-tasks"}}
+]
+```
+
+Use the actual alias for each connector. Waltz saves these source settings with the
+route and passes the alias on both list and individual refetch calls. Keep the
+built-in source names. Use a new route to switch accounts: previously tracked
+items belong to the old route. Unconfigured sources still use the host's default
+behavior. Waltz cannot verify which account an alias resolves to or recover an
+alias that was never saved by an earlier release.
+
 ### Custom Sources
 
 Attach any read-only tool available in your Hermes environment through `custom_sources` in the Webapp UI or `waltz_configure`:
