@@ -24,12 +24,47 @@ from waltz.kernel.ports import Clock
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 from waltz.sources.validation import (
     apply_route_update,
+    deep_merge_source_configs,
     validate_daily_brief_time,
+    validate_source_configs,
     validate_workspace_dir,
 )
+from waltz.sources.validation.source_configs import GOOGLE_SOURCES, check_google_bindings
 
 if TYPE_CHECKING:
     from waltz.sources.registry import SourceRegistry
+
+
+def _persist_google_specs(
+    specs: list[Any], settings: dict[str, Any], available_types: tuple[str, ...]
+) -> list[Any]:
+    """Use the same per-source settings for the first poll and restored routes."""
+    configs = dict(settings.get("source_configs") or {})
+    names = [
+        str(spec.get("type") if isinstance(spec, dict) else spec).strip().lower() for spec in specs
+    ]
+    normalized = list(specs)
+    for index, name in enumerate(names):
+        if name not in GOOGLE_SOURCES:
+            continue
+        spec = specs[index]
+        previous = configs.get(name, {})
+        inline = dict(spec) if isinstance(spec, dict) else {}
+        inline.pop("type", None)
+        params = inline.get("extra_params")
+        if "connector_alias" not in (previous.get("extra_params") or {}) and not (
+            isinstance(params, dict) and "connector_alias" in params
+        ):
+            continue
+        if names.count(name) != 1:
+            raise ValueError(f"{name}: use a separate route for each account.")
+        merged = deep_merge_source_configs({name: previous}, {name: inline})
+        validated = validate_source_configs(merged, available_types)
+        check_google_bindings({name: previous}, validated)
+        configs.update(validated)
+        normalized[index] = name
+    settings["source_configs"] = configs
+    return normalized
 
 
 def is_full_triage_active() -> bool:
@@ -271,11 +306,13 @@ class ConfigToolsMixin:
         if workspace_error is not None:
             return workspace_error
 
-        existing_source_configs = existing_settings.get("source_configs")
-        existing_custom_sources = existing_settings.get("custom_sources")
-        effective_specs = build_source_specs(source_specs, existing_source_configs)
-
         try:
+            source_specs = _persist_google_specs(
+                source_specs, existing_settings, self.registry.available_types()
+            )
+            existing_source_configs = existing_settings.get("source_configs")
+            existing_custom_sources = existing_settings.get("custom_sources")
+            effective_specs = build_source_specs(source_specs, existing_source_configs)
             source_names = self._configure_route_sources(
                 route_id,
                 effective_specs,

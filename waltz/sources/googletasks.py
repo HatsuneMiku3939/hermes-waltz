@@ -283,6 +283,7 @@ class GoogleTasksSource:
         result = refetch_connector_items(
             connector=self._connector,
             tool=GOOGLETASKS_GET_TASK_TOOL,
+            connector_alias=self._extra_params.get("connector_alias"),
             item_ids=valid_ids,
             call_id_prefix=f"{self.name}-get-task",
             build_arguments=_build_args,
