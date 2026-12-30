@@ -35,9 +35,21 @@ class TestKernelModels(unittest.TestCase):
         self.assertEqual(parse_duration_minutes("45m"), 45)
         self.assertEqual(parse_duration_minutes("2d"), 2880)
         self.assertEqual(parse_duration_minutes("2d 4h"), 3120)
+        self.assertEqual(parse_duration_minutes("2d   4h   15m"), 3135)
         self.assertEqual(parse_duration_minutes("30"), 30)
         self.assertEqual(parse_duration_minutes(30), 30)
-        for bad in ("", "invalid", "-5m", "0m", 0, True, None, 525_601):
+        for bad in (
+            "",
+            "invalid",
+            "-5m",
+            "0m",
+            "1 2m",
+            "1d" + " " * 5000 + "x",
+            0,
+            True,
+            None,
+            525_601,
+        ):
             with self.assertRaises(ValueError):
                 parse_duration_minutes(bad)
 

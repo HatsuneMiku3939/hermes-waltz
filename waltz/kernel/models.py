@@ -13,8 +13,8 @@ from waltz.kernel.lifecycle import normalize_lifecycle_map
 MIN_REMIND_BEFORE_MINUTES = 1
 MAX_REMIND_BEFORE_MINUTES = 10_080  # 7 days
 _DURATION_TOKEN_RE = re.compile(
-    r"^(?:(?P<days>\d+)\s*(?:d|days?))?\s*"
-    r"(?:(?P<hours>\d+)\s*(?:h|hrs?|hours?))?\s*"
+    r"^(?:(?P<days>\d+)\s*(?:d|days?)\s*)?"
+    r"(?:(?P<hours>\d+)\s*(?:h|hrs?|hours?)\s*)?"
     r"(?:(?P<minutes>\d+)\s*(?:m|mins?|minutes?))?$",
     re.IGNORECASE,
 )
