@@ -2,6 +2,28 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.16.0] — 2026-12-30
+
+### Added
+- **Built-In Connectors (`googletasks`, `linear`, `notion`) (`#165`–`#168`):** Added read-only built-in sources for Google Tasks, Linear, and Notion, expanded `READONLY_CONNECTOR_ALLOWLIST` to 11 tools, and exposed per-source configuration panels and validators in the Dashboard API and Webapp UI.
+- **Read-Only Plain MCP & Plugin Tool Polling (`#75`, `#119`–`#123`):** Added `McpToolPort` (`ctx.call_mcp`), `PluginToolPort` (`ctx.dispatch_tool`), verb and core-tool policy guards (`waltz/sources/tool_policy.py`), and `custom_sources` support for `mcp` and `plugin` source types. Migrated built-in phone sources (`phone_reminders`, `phone_calendar`, `#74`) onto `PluginToolPort`.
+- **Triage Sandbox (`waltz_list_inbox`, `waltz_preview_triage`) (`#198`–`#200`, `#216`):** Added two read-only, zero-LLM tools to search stored `inbox_events` / recent runs and preview per-item triage context, matched rules, wake payloads, and unsaved `draft_settings` diffs without mutating SQLite or waking channels, along with operator skill workflows and showcase examples.
+- **Multi-Profile Isolation (`#101`–`#110`):** Added context-local `bind_profile_scope`, canonical storage ownership verification under `<owner_home>/plugin-data`, allowlisted subprocess env with `-p <profile>` pinning, and profile-scoped Dashboard API resolution for multiplexed Hermes Gateways.
+- **Unreachable Channel Warnings & Lossless Route Re-Binding (`#99`, `#145`–`#147`):** Added per-route delivery health tracking (`delivery_health`), unreachable-channel warning banners in the Webapp UI, lossless `waltz_bind(must_exist=true)` re-binding that preserves settings, rules, baseline, and timers, and fail-closed `ctx.in_delegated_child()` guards.
+- **Unified Time/All-Day & Item Lifecycle Contracts (`#178`–`#182`, `#184`):** Standardized timed vs. date-only/`all_day` handling across ingestion, triage, `remind_before`, and daily briefs, and added unified item lifecycle normalization (`lifecycle_map`) to filter completed and archived items consistently.
+- **Follow-Up Item Snapshots & Hermes Pause (ESTOP) Support (`#124`, `#194`):** Added optional `source` + `item_id` metadata snapshots with `changed_since_scheduled` hints on `waltz_followup` timers, and made background scheduler ticks honor Hermes gateway pause/ESTOP state.
+- **Fake-LLM E2E Suite & CI Compatibility Gate (`#183`, `#186`–`#189`, `#193`):** Standardized `compat/` on deterministic Fake-LLM E2E scenarios and enabled the `compat-e2e` CI matrix (`v1.0.8`, `v1.1.0`).
+- **Security Model, Showcase Site & Release Process (`#90`, `#192`, `#195`, `#203`):** Added `docs/design/006-security-model.md`, the GitHub Pages static showcase (`site/`), refreshed `README.md` and `DEVELOPMENT.md`, and added `docs/runbooks/release.md` and `.agents/skills/release/SKILL.md`.
+
+### Changed
+- **Modularized Kernel, Adapter, Sources & Desktop UI (`#126`–`#133`, `#148`–`#154`, `#164`, `#170`–`#176`, `#204`–`#215`):** Split monolithic modules into focused domain packages, decomposed `WaltzKernel` mixins into explicit collaborators (`OutboxDeliverer` and stage functions), modularized `desktop/src/` with a zero-build bundler, drift check, and Node tests, and enforced `mypy --strict` in CI (`#135`–`#138`).
+- **Public Hermes API Adoption (`#139`, `#140`, `#142`):** Migrated session lookup to `gateway.session_context.get_session_env` and DB path resolution to `plugins.plugin_storage.plugin_data_dir`.
+- **Removed Legacy Weather Source (`#114`):** Retired the unused weather source adapter.
+
+### Fixed
+- **Security Hard Controls (`#201`):** Enforced CLI-safe validation on `workspace_dir` (rejecting leading `-`, newlines, and ASCII control characters) and injected `WALTZ_FULL_TRIAGE_ACTIVE=1` into `full` triage subprocesses so `waltz_configure` and `waltz_bind` fail closed with `FULL_TRIAGE_FORBIDDEN`.
+- **Error Diagnostics, Performance Bounds & Tool Count Docs (`#117`, `#202`, `#207`):** Preserved trailing error details on `full` triage subprocess failures, bounded `reference_context` and `waltz_preview_triage` work, and aligned documentation tool counts to 9 tools.
+
 ## [0.15.0] — 2026-12-17
 
 ### Added
