@@ -86,6 +86,25 @@ export function GmailSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gmailConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gmailConnectorAlias,
+            disabled: Boolean(draft.gmailConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
+            'aria-label': `Gmail connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{"include_spam_trash": false}',

@@ -12,7 +12,11 @@ import {
   MAX_WORKSPACE_DIR,
   MIN_TRIAGE_TIMEOUT_SEC,
 } from '../../constants.mjs'
-import { formatJsonObject, parseJsonObject } from '../../formatters.mjs'
+import {
+  extractHostedConnectorAlias,
+  formatJsonObject,
+  parseJsonObject,
+} from '../../formatters.mjs'
 import { validateRuleList } from './ruleHelpers.mjs'
 
 function validateBoundedInt(rawValue, { allowEmpty, min, max, errorText }) {
@@ -37,6 +41,7 @@ function validateCommonSourceFields(
     maxResultsKey,
     trackVanishedKey,
     maxRefetchKey,
+    connectorAliasKey,
     extraParamsKey,
     allowEmptyMaxResults = false,
   }
@@ -65,6 +70,12 @@ function validateCommonSourceFields(
   if (!parsedExtra.ok) {
     return { ok: false, error: parsedExtra.error }
   }
+  if (Object.prototype.hasOwnProperty.call(parsedExtra.value, 'connector_alias')) {
+    return {
+      ok: false,
+      error: `${label} extra_params cannot contain "connector_alias". Use the dedicated connector_alias field instead.`,
+    }
+  }
 
   const common = {
     track_vanished: Boolean(draft[trackVanishedKey]),
@@ -73,6 +84,12 @@ function validateCommonSourceFields(
   }
   if (maxRes.present) {
     common.max_results = maxRes.value
+  }
+  if (connectorAliasKey) {
+    const alias = String(draft[connectorAliasKey] ?? '').trim()
+    if (alias) {
+      common.connector_alias = alias
+    }
   }
   return { ok: true, value: common }
 }
@@ -83,6 +100,7 @@ export function validateGmailSourceConfig(draft) {
     maxResultsKey: 'gmailMaxResults',
     trackVanishedKey: 'gmailTrackVanished',
     maxRefetchKey: 'gmailMaxRefetchPerPoll',
+    connectorAliasKey: 'gmailConnectorAlias',
     extraParamsKey: 'gmailExtraParams',
     allowEmptyMaxResults: true,
   })
@@ -115,6 +133,7 @@ export function validateGoogleCalendarSourceConfig(draft) {
     maxResultsKey: 'gcalMaxResults',
     trackVanishedKey: 'gcalTrackVanished',
     maxRefetchKey: 'gcalMaxRefetchPerPoll',
+    connectorAliasKey: 'gcalConnectorAlias',
     extraParamsKey: 'gcalExtraParams',
   })
   if (!common.ok) {
@@ -212,6 +231,7 @@ export function validateGoogleTasksSourceConfig(draft) {
     maxResultsKey: 'gtMaxResults',
     trackVanishedKey: 'gtTrackVanished',
     maxRefetchKey: 'gtMaxRefetchPerPoll',
+    connectorAliasKey: 'gtConnectorAlias',
     extraParamsKey: 'gtExtraParams',
   })
   if (!common.ok) {
@@ -253,6 +273,7 @@ export function validateLinearSourceConfig(draft) {
     maxResultsKey: 'linearMaxResults',
     trackVanishedKey: 'linearTrackVanished',
     maxRefetchKey: 'linearMaxRefetchPerPoll',
+    connectorAliasKey: 'linearConnectorAlias',
     extraParamsKey: 'linearExtraParams',
   })
   if (!common.ok) {
@@ -364,6 +385,7 @@ export function validateNotionSourceConfig(draft) {
     maxResultsKey: 'notionMaxResults',
     trackVanishedKey: 'notionTrackVanished',
     maxRefetchKey: 'notionMaxRefetchPerPoll',
+    connectorAliasKey: 'notionConnectorAlias',
     extraParamsKey: 'notionExtraParams',
   })
   if (!common.ok) {
@@ -488,6 +510,28 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
       return notionResult
     }
     existingConfigs.notion = notionResult.value
+  }
+
+  const savedConfigs =
+    route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
+      ? route.settings.source_configs
+      : {}
+  for (const hostedSource of ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion']) {
+    const prevAlias = extractHostedConnectorAlias(savedConfigs[hostedSource])
+    if (!prevAlias) {
+      continue
+    }
+    if (draft.sources.includes(hostedSource)) {
+      const nextAlias = extractHostedConnectorAlias(existingConfigs[hostedSource])
+      if (nextAlias !== prevAlias) {
+        return {
+          ok: false,
+          error: `${hostedSource}: use a new route to change or remove connector_alias.`,
+        }
+      }
+    } else if (!existingConfigs[hostedSource]) {
+      existingConfigs[hostedSource] = { ...savedConfigs[hostedSource] }
+    }
   }
 
   const customSourcesResult = validateCustomSources(draft.customSources)

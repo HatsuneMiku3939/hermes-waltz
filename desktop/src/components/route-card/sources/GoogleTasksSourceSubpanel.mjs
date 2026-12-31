@@ -141,6 +141,25 @@ export function GoogleTasksSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gtConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gtConnectorAlias,
+            disabled: Boolean(draft.gtConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
+            'aria-label': `Google Tasks connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{}',

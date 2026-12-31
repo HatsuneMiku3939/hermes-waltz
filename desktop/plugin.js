@@ -1181,6 +1181,31 @@ function formatSummaryWindow(stats) {
   return parts.join(' · ')
 }
 
+function extractHostedConnectorAlias(cfg) {
+  if (!cfg || typeof cfg !== 'object') {
+    return ''
+  }
+  if (typeof cfg.connector_alias === 'string' && cfg.connector_alias.trim()) {
+    return cfg.connector_alias.trim()
+  }
+  const extra = cfg.extra_params
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    if (typeof extra.connector_alias === 'string' && extra.connector_alias.trim()) {
+      return extra.connector_alias.trim()
+    }
+  }
+  return ''
+}
+
+function formatExtraParamsWithoutConnectorAlias(rawExtra) {
+  if (!rawExtra || typeof rawExtra !== 'object' || Array.isArray(rawExtra)) {
+    return formatJsonObject(rawExtra)
+  }
+  const cleaned = { ...rawExtra }
+  delete cleaned.connector_alias
+  return formatJsonObject(cleaned)
+}
+
 function buildRebindPrompt(routeId) {
   const safeId = String(routeId || '').trim() || 'personal'
   return `Re-bind my Waltz route "${safeId}" to this chat using waltz_bind with must_exist=true.`
@@ -1350,7 +1375,9 @@ function initialDraft(route) {
       gmailCfg.max_refetch_per_poll !== undefined && gmailCfg.max_refetch_per_poll !== null
         ? String(gmailCfg.max_refetch_per_poll)
         : '10',
-    gmailExtraParams: formatJsonObject(gmailCfg.extra_params),
+    gmailConnectorAlias: extractHostedConnectorAlias(gmailCfg),
+    gmailConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gmailCfg)),
+    gmailExtraParams: formatExtraParamsWithoutConnectorAlias(gmailCfg.extra_params),
     gcalCalendarId:
       typeof gcalCfg.calendar_id === 'string' && gcalCfg.calendar_id.trim()
         ? gcalCfg.calendar_id
@@ -1375,7 +1402,9 @@ function initialDraft(route) {
       gcalCfg.max_refetch_per_poll !== undefined && gcalCfg.max_refetch_per_poll !== null
         ? String(gcalCfg.max_refetch_per_poll)
         : '10',
-    gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
+    gcalConnectorAlias: extractHostedConnectorAlias(gcalCfg),
+    gcalConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gcalCfg)),
+    gcalExtraParams: formatExtraParamsWithoutConnectorAlias(gcalCfg.extra_params),
     gtShowCompleted:
       typeof gtCfg.show_completed === 'boolean' ? gtCfg.show_completed : false,
     gtShowAssigned:
@@ -1397,7 +1426,9 @@ function initialDraft(route) {
       gtCfg.max_refetch_per_poll !== undefined && gtCfg.max_refetch_per_poll !== null
         ? String(gtCfg.max_refetch_per_poll)
         : '10',
-    gtExtraParams: formatJsonObject(gtCfg.extra_params),
+    gtConnectorAlias: extractHostedConnectorAlias(gtCfg),
+    gtConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gtCfg)),
+    gtExtraParams: formatExtraParamsWithoutConnectorAlias(gtCfg.extra_params),
     linearAssigneeId:
       typeof linearCfg.assignee_id === 'string' ? linearCfg.assignee_id : 'me',
     linearProjectId:
@@ -1414,7 +1445,9 @@ function initialDraft(route) {
       linearCfg.max_refetch_per_poll !== undefined && linearCfg.max_refetch_per_poll !== null
         ? String(linearCfg.max_refetch_per_poll)
         : '10',
-    linearExtraParams: formatJsonObject(linearCfg.extra_params),
+    linearConnectorAlias: extractHostedConnectorAlias(linearCfg),
+    linearConnectorAliasPinned: Boolean(extractHostedConnectorAlias(linearCfg)),
+    linearExtraParams: formatExtraParamsWithoutConnectorAlias(linearCfg.extra_params),
     notionDatabaseIds: Array.isArray(notionCfg.database_ids)
       ? notionCfg.database_ids.join('\n')
       : '',
@@ -1441,7 +1474,9 @@ function initialDraft(route) {
       notionCfg.max_refetch_per_poll !== undefined && notionCfg.max_refetch_per_poll !== null
         ? String(notionCfg.max_refetch_per_poll)
         : '10',
-    notionExtraParams: formatJsonObject(notionCfg.extra_params),
+    notionConnectorAlias: extractHostedConnectorAlias(notionCfg),
+    notionConnectorAliasPinned: Boolean(extractHostedConnectorAlias(notionCfg)),
+    notionExtraParams: formatExtraParamsWithoutConnectorAlias(notionCfg.extra_params),
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
@@ -2230,6 +2265,7 @@ function validateCommonSourceFields(
     maxResultsKey,
     trackVanishedKey,
     maxRefetchKey,
+    connectorAliasKey,
     extraParamsKey,
     allowEmptyMaxResults = false,
   }
@@ -2258,6 +2294,12 @@ function validateCommonSourceFields(
   if (!parsedExtra.ok) {
     return { ok: false, error: parsedExtra.error }
   }
+  if (Object.prototype.hasOwnProperty.call(parsedExtra.value, 'connector_alias')) {
+    return {
+      ok: false,
+      error: `${label} extra_params cannot contain "connector_alias". Use the dedicated connector_alias field instead.`,
+    }
+  }
 
   const common = {
     track_vanished: Boolean(draft[trackVanishedKey]),
@@ -2266,6 +2308,12 @@ function validateCommonSourceFields(
   }
   if (maxRes.present) {
     common.max_results = maxRes.value
+  }
+  if (connectorAliasKey) {
+    const alias = String(draft[connectorAliasKey] ?? '').trim()
+    if (alias) {
+      common.connector_alias = alias
+    }
   }
   return { ok: true, value: common }
 }
@@ -2276,6 +2324,7 @@ function validateGmailSourceConfig(draft) {
     maxResultsKey: 'gmailMaxResults',
     trackVanishedKey: 'gmailTrackVanished',
     maxRefetchKey: 'gmailMaxRefetchPerPoll',
+    connectorAliasKey: 'gmailConnectorAlias',
     extraParamsKey: 'gmailExtraParams',
     allowEmptyMaxResults: true,
   })
@@ -2308,6 +2357,7 @@ function validateGoogleCalendarSourceConfig(draft) {
     maxResultsKey: 'gcalMaxResults',
     trackVanishedKey: 'gcalTrackVanished',
     maxRefetchKey: 'gcalMaxRefetchPerPoll',
+    connectorAliasKey: 'gcalConnectorAlias',
     extraParamsKey: 'gcalExtraParams',
   })
   if (!common.ok) {
@@ -2405,6 +2455,7 @@ function validateGoogleTasksSourceConfig(draft) {
     maxResultsKey: 'gtMaxResults',
     trackVanishedKey: 'gtTrackVanished',
     maxRefetchKey: 'gtMaxRefetchPerPoll',
+    connectorAliasKey: 'gtConnectorAlias',
     extraParamsKey: 'gtExtraParams',
   })
   if (!common.ok) {
@@ -2446,6 +2497,7 @@ function validateLinearSourceConfig(draft) {
     maxResultsKey: 'linearMaxResults',
     trackVanishedKey: 'linearTrackVanished',
     maxRefetchKey: 'linearMaxRefetchPerPoll',
+    connectorAliasKey: 'linearConnectorAlias',
     extraParamsKey: 'linearExtraParams',
   })
   if (!common.ok) {
@@ -2557,6 +2609,7 @@ function validateNotionSourceConfig(draft) {
     maxResultsKey: 'notionMaxResults',
     trackVanishedKey: 'notionTrackVanished',
     maxRefetchKey: 'notionMaxRefetchPerPoll',
+    connectorAliasKey: 'notionConnectorAlias',
     extraParamsKey: 'notionExtraParams',
   })
   if (!common.ok) {
@@ -2681,6 +2734,28 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
       return notionResult
     }
     existingConfigs.notion = notionResult.value
+  }
+
+  const savedConfigs =
+    route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
+      ? route.settings.source_configs
+      : {}
+  for (const hostedSource of ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion']) {
+    const prevAlias = extractHostedConnectorAlias(savedConfigs[hostedSource])
+    if (!prevAlias) {
+      continue
+    }
+    if (draft.sources.includes(hostedSource)) {
+      const nextAlias = extractHostedConnectorAlias(existingConfigs[hostedSource])
+      if (nextAlias !== prevAlias) {
+        return {
+          ok: false,
+          error: `${hostedSource}: use a new route to change or remove connector_alias.`,
+        }
+      }
+    } else if (!existingConfigs[hostedSource]) {
+      existingConfigs[hostedSource] = { ...savedConfigs[hostedSource] }
+    }
   }
 
   const customSourcesResult = validateCustomSources(draft.customSources)
@@ -4100,6 +4175,25 @@ function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gcalConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gcalConnectorAlias,
+            disabled: Boolean(draft.gcalConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
+            'aria-label': `Google Calendar connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{"showDeleted": false}',
@@ -4195,6 +4289,25 @@ function GmailSourceSubpanel({ routeId, draft, updateDraft }) {
                 'aria-label': `Gmail max_refetch_per_poll for ${routeId}`,
               }),
             ],
+          }),
+        ],
+      }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gmailConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gmailConnectorAlias,
+            disabled: Boolean(draft.gmailConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
+            'aria-label': `Gmail connector_alias for ${routeId}`,
           }),
         ],
       }),
@@ -4351,6 +4464,25 @@ function GoogleTasksSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gtConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gtConnectorAlias,
+            disabled: Boolean(draft.gtConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
+            'aria-label': `Google Tasks connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{}',
@@ -4472,6 +4604,25 @@ function LinearSourceSubpanel({ routeId, draft, updateDraft }) {
                 'aria-label': `Linear max_refetch_per_poll for ${routeId}`,
               }),
             ],
+          }),
+        ],
+      }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.linearConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.linearConnectorAlias,
+            disabled: Boolean(draft.linearConnectorAliasPinned),
+            onChange: (e) => updateDraft({ linearConnectorAlias: e.target.value }),
+            'aria-label': `Linear connector_alias for ${routeId}`,
           }),
         ],
       }),
@@ -4641,6 +4792,25 @@ function NotionSourceSubpanel({ routeId, draft, updateDraft }) {
         onChange: (e) => updateDraft({ notionLifecycleMap: e.target.value }),
         validationLabel: 'Notion lifecycle_map',
         ariaLabel: `Notion lifecycle_map JSON for ${routeId}`,
+      }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.notionConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.notionConnectorAlias,
+            disabled: Boolean(draft.notionConnectorAliasPinned),
+            onChange: (e) => updateDraft({ notionConnectorAlias: e.target.value }),
+            'aria-label': `Notion connector_alias for ${routeId}`,
+          }),
+        ],
       }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',

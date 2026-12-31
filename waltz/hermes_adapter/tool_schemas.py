@@ -23,7 +23,8 @@ WALTZ_BIND_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "Optional list of Inbox source names or spec objects "
-                "(e.g. ['googlecalendar', 'gmail', 'googletasks', 'linear', 'notion'])."
+                "(e.g. ['googlecalendar', 'gmail', 'googletasks', 'linear', 'notion'] or "
+                "[{'type': 'gmail', 'connector_alias': 'work-mail'}])."
             ),
             "items": {"oneOf": [{"type": "string"}, {"type": "object"}]},
         },
@@ -211,15 +212,17 @@ WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
             "type": "object",
             "description": (
                 "Per-source config overrides (deep-merged per source). Supports gmail "
-                "(query, max_results, extra_params), googlecalendar (calendar_id, "
-                "lookahead_hours, max_results, single_events, order_by, extra_params), "
-                "googletasks (show_completed, show_assigned, due_lookahead_days, "
-                "tasklist_filter, max_results, extra_params), linear (assignee_id, "
-                "project_id, exclude_completed, max_results, extra_params), notion "
-                "(database_ids, filter, sort_timestamp, title_property, status_property, "
-                "due_property, lifecycle_map, max_results, extra_params), "
-                "phone_reminders (max_results, include_undated, wait_seconds, status), "
-                "and phone_calendar (lookahead_hours, max_results, wait_seconds)."
+                "(query, max_results, connector_alias, extra_params), googlecalendar "
+                "(calendar_id, lookahead_hours, max_results, single_events, order_by, "
+                "connector_alias, extra_params), googletasks (show_completed, show_assigned, "
+                "due_lookahead_days, tasklist_filter, max_results, connector_alias, "
+                "extra_params), linear (assignee_id, project_id, exclude_completed, "
+                "max_results, connector_alias, extra_params), notion (database_ids, filter, "
+                "sort_timestamp, title_property, status_property, due_property, lifecycle_map, "
+                "max_results, connector_alias, extra_params), phone_reminders (max_results, "
+                "include_undated, wait_seconds, status), and phone_calendar (lookahead_hours, "
+                "max_results, wait_seconds). Once connector_alias is pinned on a route, use a "
+                "new route to switch accounts."
             ),
         },
         "custom_sources": {

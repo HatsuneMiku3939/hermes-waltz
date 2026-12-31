@@ -6,7 +6,13 @@ import {
   MAX_AUTO_ACTIONS,
   MAX_TRIAGE_RULES,
 } from './constants.mjs'
-import { formatJsonObject, normalizeSourceList, readSourceConfig } from './formatters.mjs'
+import {
+  extractHostedConnectorAlias,
+  formatExtraParamsWithoutConnectorAlias,
+  formatJsonObject,
+  normalizeSourceList,
+  readSourceConfig,
+} from './formatters.mjs'
 
 export function emptyNewConnectorDraft() {
   return {
@@ -133,7 +139,9 @@ export function initialDraft(route) {
       gmailCfg.max_refetch_per_poll !== undefined && gmailCfg.max_refetch_per_poll !== null
         ? String(gmailCfg.max_refetch_per_poll)
         : '10',
-    gmailExtraParams: formatJsonObject(gmailCfg.extra_params),
+    gmailConnectorAlias: extractHostedConnectorAlias(gmailCfg),
+    gmailConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gmailCfg)),
+    gmailExtraParams: formatExtraParamsWithoutConnectorAlias(gmailCfg.extra_params),
     gcalCalendarId:
       typeof gcalCfg.calendar_id === 'string' && gcalCfg.calendar_id.trim()
         ? gcalCfg.calendar_id
@@ -158,7 +166,9 @@ export function initialDraft(route) {
       gcalCfg.max_refetch_per_poll !== undefined && gcalCfg.max_refetch_per_poll !== null
         ? String(gcalCfg.max_refetch_per_poll)
         : '10',
-    gcalExtraParams: formatJsonObject(gcalCfg.extra_params),
+    gcalConnectorAlias: extractHostedConnectorAlias(gcalCfg),
+    gcalConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gcalCfg)),
+    gcalExtraParams: formatExtraParamsWithoutConnectorAlias(gcalCfg.extra_params),
     gtShowCompleted:
       typeof gtCfg.show_completed === 'boolean' ? gtCfg.show_completed : false,
     gtShowAssigned:
@@ -180,7 +190,9 @@ export function initialDraft(route) {
       gtCfg.max_refetch_per_poll !== undefined && gtCfg.max_refetch_per_poll !== null
         ? String(gtCfg.max_refetch_per_poll)
         : '10',
-    gtExtraParams: formatJsonObject(gtCfg.extra_params),
+    gtConnectorAlias: extractHostedConnectorAlias(gtCfg),
+    gtConnectorAliasPinned: Boolean(extractHostedConnectorAlias(gtCfg)),
+    gtExtraParams: formatExtraParamsWithoutConnectorAlias(gtCfg.extra_params),
     linearAssigneeId:
       typeof linearCfg.assignee_id === 'string' ? linearCfg.assignee_id : 'me',
     linearProjectId:
@@ -197,7 +209,9 @@ export function initialDraft(route) {
       linearCfg.max_refetch_per_poll !== undefined && linearCfg.max_refetch_per_poll !== null
         ? String(linearCfg.max_refetch_per_poll)
         : '10',
-    linearExtraParams: formatJsonObject(linearCfg.extra_params),
+    linearConnectorAlias: extractHostedConnectorAlias(linearCfg),
+    linearConnectorAliasPinned: Boolean(extractHostedConnectorAlias(linearCfg)),
+    linearExtraParams: formatExtraParamsWithoutConnectorAlias(linearCfg.extra_params),
     notionDatabaseIds: Array.isArray(notionCfg.database_ids)
       ? notionCfg.database_ids.join('\n')
       : '',
@@ -224,7 +238,9 @@ export function initialDraft(route) {
       notionCfg.max_refetch_per_poll !== undefined && notionCfg.max_refetch_per_poll !== null
         ? String(notionCfg.max_refetch_per_poll)
         : '10',
-    notionExtraParams: formatJsonObject(notionCfg.extra_params),
+    notionConnectorAlias: extractHostedConnectorAlias(notionCfg),
+    notionConnectorAliasPinned: Boolean(extractHostedConnectorAlias(notionCfg)),
+    notionExtraParams: formatExtraParamsWithoutConnectorAlias(notionCfg.extra_params),
     customSources: normalizeCustomSourceDrafts(settings.custom_sources),
     quietEnabled: Boolean(quiet.enabled),
     quietStart: typeof quiet.start === 'string' && quiet.start ? quiet.start : '23:00',
