@@ -152,6 +152,20 @@ def poll_paginated_connector(
     return inbox_items, None, truncated
 
 
+def resolve_connector_alias(
+    connector_alias: str | None,
+    extra_params: dict[str, Any] | None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Resolve a trimmed connector alias and return a shallow list-only extra_params copy."""
+    cleaned_extra: dict[str, Any] = dict(extra_params) if extra_params else {}
+    legacy_alias = cleaned_extra.pop("connector_alias", None)
+    if isinstance(connector_alias, str) and connector_alias.strip():
+        return connector_alias.strip(), cleaned_extra
+    if isinstance(legacy_alias, str) and legacy_alias.strip():
+        return legacy_alias.strip(), cleaned_extra
+    return None, cleaned_extra
+
+
 def refetch_connector_items(
     *,
     connector: ConnectorPort,

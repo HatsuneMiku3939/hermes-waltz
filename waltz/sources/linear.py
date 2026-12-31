@@ -16,6 +16,7 @@ from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.connector_helpers import (
     extract_data_envelope,
     refetch_connector_items,
+    resolve_connector_alias,
     unwrap_single_item_envelope,
 )
 from waltz.sources.connector_port import (
@@ -135,6 +136,7 @@ class LinearSource:
         max_results: int = 50,
         extra_params: dict[str, Any] | None = None,
         *,
+        connector_alias: str | None = None,
         track_vanished: bool = True,
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_pages: int = 5,
@@ -150,7 +152,9 @@ class LinearSource:
         self._max_results = max(1, int(max_results))
         self._max_pages = max(1, int(max_pages))
         self._max_total_items = max(1, int(max_total_items))
-        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
+        self._connector_alias, self._extra_params = resolve_connector_alias(
+            connector_alias, extra_params
+        )
         self._resolved_me_id: str | None = None
         self.track_vanished: bool = bool(track_vanished)
         self.max_refetch_per_poll: int = max(1, int(max_refetch_per_poll))
@@ -168,10 +172,13 @@ class LinearSource:
         if denied is not None:
             return None, extract_connector_error(denied)
 
+        arguments: dict[str, Any] = (
+            {"connector_alias": self._connector_alias} if self._connector_alias is not None else {}
+        )
         try:
             response = self._connector.call_readonly(
                 LINEAR_GET_CURRENT_USER_TOOL,
-                {},
+                arguments,
                 f"{self.name}-get-current-user-{now_ts}",
             )
         except Exception as exc:
@@ -290,6 +297,8 @@ class LinearSource:
             base_arguments["project_id"] = self._project_id
         if self._extra_params:
             base_arguments.update(self._extra_params)
+        if self._connector_alias is not None:
+            base_arguments["connector_alias"] = self._connector_alias
 
         inbox_items: list[InboxItem] = []
         seen_ids: set[str] = set()
@@ -348,6 +357,7 @@ class LinearSource:
         return refetch_connector_items(
             connector=self._connector,
             tool=LINEAR_GET_ISSUE_TOOL,
+            connector_alias=self._connector_alias,
             item_ids=item_ids,
             call_id_prefix=f"{self.name}-get-issue",
             build_arguments=lambda item_id: {"issue_id": item_id},

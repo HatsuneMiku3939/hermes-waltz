@@ -23,13 +23,19 @@ from waltz.sources.validation.route_settings import (
 )
 from waltz.sources.validation.rules import validate_auto_actions, validate_triage_rules
 from waltz.sources.validation.source_configs import (
+    HOSTED_CONNECTOR_SOURCES,
+    check_hosted_connector_bindings,
     deep_merge_source_configs,
+    extract_connector_alias,
     validate_source_configs,
 )
 
 __all__ = [
+    "HOSTED_CONNECTOR_SOURCES",
     "apply_route_update",
+    "check_hosted_connector_bindings",
     "deep_merge_source_configs",
+    "extract_connector_alias",
     "validate_auto_actions",
     "validate_brief_instructions",
     "validate_custom_sources",

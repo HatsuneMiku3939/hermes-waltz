@@ -23,19 +23,21 @@ from waltz.kernel.models import (
 from waltz.kernel.ports import Clock
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
 from waltz.sources.validation import (
+    HOSTED_CONNECTOR_SOURCES,
     apply_route_update,
+    check_hosted_connector_bindings,
     deep_merge_source_configs,
+    extract_connector_alias,
     validate_daily_brief_time,
     validate_source_configs,
     validate_workspace_dir,
 )
-from waltz.sources.validation.source_configs import GOOGLE_SOURCES, check_google_bindings
 
 if TYPE_CHECKING:
     from waltz.sources.registry import SourceRegistry
 
 
-def _persist_google_specs(
+def _persist_hosted_connector_specs(
     specs: list[Any], settings: dict[str, Any], available_types: tuple[str, ...]
 ) -> list[Any]:
     """Use the same per-source settings for the first poll and restored routes."""
@@ -45,25 +47,30 @@ def _persist_google_specs(
     ]
     normalized = list(specs)
     for index, name in enumerate(names):
-        if name not in GOOGLE_SOURCES:
+        if name not in HOSTED_CONNECTOR_SOURCES:
             continue
         spec = specs[index]
         previous = configs.get(name, {})
         inline = dict(spec) if isinstance(spec, dict) else {}
         inline.pop("type", None)
         params = inline.get("extra_params")
-        if "connector_alias" not in (previous.get("extra_params") or {}) and not (
+        has_previous_alias = (
+            isinstance(previous, dict) and extract_connector_alias(previous) is not None
+        )
+        has_inline_alias = "connector_alias" in inline or (
             isinstance(params, dict) and "connector_alias" in params
-        ):
+        )
+        if not has_previous_alias and not has_inline_alias:
             continue
         if names.count(name) != 1:
             raise ValueError(f"{name}: use a separate route for each account.")
         merged = deep_merge_source_configs({name: previous}, {name: inline})
         validated = validate_source_configs(merged, available_types)
-        check_google_bindings({name: previous}, validated)
+        check_hosted_connector_bindings({name: previous}, validated)
         configs.update(validated)
         normalized[index] = name
-    settings["source_configs"] = configs
+    if configs or "source_configs" in settings:
+        settings["source_configs"] = configs
     return normalized
 
 
@@ -307,7 +314,7 @@ class ConfigToolsMixin:
             return workspace_error
 
         try:
-            source_specs = _persist_google_specs(
+            source_specs = _persist_hosted_connector_specs(
                 source_specs, existing_settings, self.registry.available_types()
             )
             existing_source_configs = existing_settings.get("source_configs")

@@ -19,6 +19,7 @@ from waltz.kernel.schedule import parse_date_only_iso
 from waltz.sources.connector_helpers import (
     extract_data_envelope,
     refetch_connector_items,
+    resolve_connector_alias,
     unwrap_single_item_envelope,
 )
 from waltz.sources.connector_port import (
@@ -192,6 +193,7 @@ class NotionSource:
         max_results: int = 25,
         extra_params: dict[str, Any] | None = None,
         *,
+        connector_alias: str | None = None,
         track_vanished: bool = False,
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_pages_per_db: int = 3,
@@ -222,7 +224,9 @@ class NotionSource:
         self._max_results = max(1, int(max_results))
         self._max_pages_per_db = max(1, int(max_pages_per_db))
         self._max_total_items = max(1, int(max_total_items))
-        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
+        self._connector_alias, self._extra_params = resolve_connector_alias(
+            connector_alias, extra_params
+        )
         self.track_vanished: bool = bool(track_vanished)
         self.max_refetch_per_poll: int = max(1, int(max_refetch_per_poll))
         self.last_poll_truncated: bool = False
@@ -335,6 +339,8 @@ class NotionSource:
                 arguments["start_cursor"] = cursor
             if self._extra_params:
                 arguments.update(self._extra_params)
+            if self._connector_alias is not None:
+                arguments["connector_alias"] = self._connector_alias
 
             call_id = f"{self.name}-query-db-{db_index}-{now_ts}-p{page_index + 1}"
             raw_rows, has_more, next_cursor, page_err = self._fetch_query_page(arguments, call_id)
@@ -411,6 +417,7 @@ class NotionSource:
         return refetch_connector_items(
             connector=self._connector,
             tool=NOTION_FETCH_ROW_TOOL,
+            connector_alias=self._connector_alias,
             item_ids=item_ids,
             call_id_prefix=f"{self.name}-fetch-row",
             build_arguments=lambda item_id: {"page_id": item_id},

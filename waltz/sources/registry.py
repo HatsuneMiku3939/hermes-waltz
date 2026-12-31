@@ -39,6 +39,8 @@ def _build_googlecalendar(
         order_by = "startTime"
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     track_vanished = bool(config.get("track_vanished", True))
     max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GoogleCalendarSource(
@@ -50,6 +52,7 @@ def _build_googlecalendar(
         single_events=single_events,
         order_by=order_by,
         extra_params=extra_params,
+        connector_alias=connector_alias,
         track_vanished=track_vanished,
         max_refetch_per_poll=max_refetch_per_poll,
         name=str(config.get("name", "googlecalendar")),
@@ -70,6 +73,8 @@ def _build_gmail(
         query = DEFAULT_GMAIL_QUERY
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     track_vanished = bool(config.get("track_vanished", False))
     max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GmailSource(
@@ -79,6 +84,7 @@ def _build_gmail(
         max_results=int(config.get("max_results", 10)),
         query=query,
         extra_params=extra_params,
+        connector_alias=connector_alias,
         track_vanished=track_vanished,
         max_refetch_per_poll=max_refetch_per_poll,
         name=str(config.get("name", "gmail")),
@@ -98,6 +104,8 @@ def _build_googletasks(
     tasklist_filter = list(raw_filter) if isinstance(raw_filter, list | tuple) else None
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     return GoogleTasksSource(
         connector=connector,
         clock=clock,
@@ -107,6 +115,7 @@ def _build_googletasks(
         tasklist_filter=tasklist_filter,
         max_results=int(config.get("max_results", 50)),
         extra_params=extra_params,
+        connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
         name=str(config.get("name", "googletasks")),
@@ -122,6 +131,8 @@ def _build_linear(
         raise ValueError("Source 'linear' requires a ConnectorPort instance.")
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     return LinearSource(
         connector=connector,
         clock=clock,
@@ -130,6 +141,7 @@ def _build_linear(
         exclude_completed=bool(config.get("exclude_completed", True)),
         max_results=int(config.get("max_results", 50)),
         extra_params=extra_params,
+        connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
         name=str(config.get("name", "linear")),
@@ -149,6 +161,8 @@ def _build_notion(
     filter_spec = dict(raw_filter) if isinstance(raw_filter, dict) else None
     raw_extra = config.get("extra_params")
     extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     raw_lifecycle_map = config.get("lifecycle_map")
     lifecycle_map = dict(raw_lifecycle_map) if isinstance(raw_lifecycle_map, dict) else None
     return NotionSource(
@@ -163,6 +177,7 @@ def _build_notion(
         lifecycle_map=lifecycle_map,
         max_results=int(config.get("max_results", 25)),
         extra_params=extra_params,
+        connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", False)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
         name=str(config.get("name", "notion")),
