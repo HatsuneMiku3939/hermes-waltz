@@ -14,7 +14,7 @@ This PRD complements [001 — Product & User Experience](001-product.md) (vision
 
 Hermes Waltz supports three categories of read-only Inbox sources:
 
-1. **First-Class Built-In Hosted Connectors** (`googlecalendar`, `gmail`, plus planned `googletasks`, `linear`, `notion`): Dedicated Python adapters under `waltz/sources/` backed by `ConnectorPort`. Each adapter has a dedicated configuration panel in the Webapp sidebar (`desktop/src/`), typed validation in `waltz/sources/validation/source_configs.py`, explicit entries in `READONLY_CONNECTOR_ALLOWLIST`, and bounded `refetch_items()` support for vanished-item detection. This tier covers widely used personal and developer Inbox and deadline sources whose APIs need domain-specific query shaping (time windows, cursor pagination, client-side filtering, URL UUID extraction, or `"me"` user resolution).
+1. **First-Class Built-In Hosted Connectors** (`googlecalendar`, `gmail`, `googletasks`, `linear`, `notion`): Dedicated Python adapters under `waltz/sources/` backed by `ConnectorPort`. Each adapter has a dedicated configuration panel in the Webapp sidebar (`desktop/src/`), typed validation in `waltz/sources/validation/source_configs.py`, explicit entries in `READONLY_CONNECTOR_ALLOWLIST`, and bounded `refetch_items()` support for vanished-item detection. This tier covers widely used personal and developer Inbox and deadline sources whose APIs need domain-specific query shaping (time windows, cursor pagination, client-side filtering, URL UUID extraction, or `"me"` user resolution).
 2. **Built-In Plugin Sources** (`phone_reminders`, `phone_calendar`): Dedicated read-only adapters in `waltz/sources/phone.py` backed by `PluginToolPort` and `READONLY_PHONE_TOOLS`. Covered in [PRD 003](003-sources-triage-automation.md) and [Design 004](../design/004-readonly-tool-polling.md).
 3. **Custom Sources (`custom_sources`)**: Zero-code read-only source mappings configured per route across hosted connectors (`kind: "connector"`), plain MCP tools (`kind: "mcp"`), and plugin tools (`kind: "plugin"`). Custom Sources remain the escape hatch for niche, workspace-specific, or high-complexity tools (such as Slack, Jira, Todoist, Sentry, or Notion queries that need distinct filters per database).
 
@@ -22,7 +22,7 @@ Hermes Waltz supports three categories of read-only Inbox sources:
 
 ## 2. [SRC-004] Shared Product Invariants
 
-Every built-in hosted connector MUST uphold seven invariants:
+Every built-in hosted connector MUST uphold eight invariants:
 
 1. **Strict Read-Only Allowlist**: Each polling and refetch tool name appears in `READONLY_CONNECTOR_ALLOWLIST` (`waltz/sources/connector_port.py`) and passes `enforce_readonly_allowlist()` before every `connector.call_readonly(...)` dispatch. Built-in source polling never writes, mutates, or sends external data.
 2. **Bounded Pagination and Truncation Signaling**: Multi-page polling caps both page count (`max_pages`, default `5`, or `max_pages_per_db = 3` for multi-database Notion polling) and total items (`max_total_items`, default `50` or `100`). When polling hits a cap, detects a duplicate page cursor, or fails on a later page or sub-query, the adapter sets `last_poll_truncated = True`. `WaltzKernel` then skips vanished-item detection for that cycle instead of raising false vanished alerts.
@@ -36,6 +36,7 @@ Every built-in hosted connector MUST uphold seven invariants:
    - Each built-in connector exposes `track_vanished: bool` and `max_refetch_per_poll: int` (`1` to `50`, default `10`) alongside `refetch_items(item_ids: list[str]) -> RefetchResult`.
    - Confirmed `404`, `410`, or `NOT_FOUND` responses emit `status: "deleted"`. Burst overflows (`len(vanished) > max_refetch_per_poll`) and transient `429` or `5xx` errors fall back once to `status: "vanished"` with `in_latest_poll = 0` (see [Design 002](../design/002-vanished-item-refetch.md)).
 7. **Zero-Redeploy Parity**: Operators can edit every connector option live from both the Hermes Webapp `Waltz` sidebar (`desktop/src/`, bundled to `desktop/plugin.js`) and chat (`waltz_configure`), backed by one validation layer (`waltz/sources/validation/source_configs.py` and `apply.py`) and persisted in SQLite `routes.settings_json`.
+8. **Route-Scoped Multi-Account Pinning (`connector_alias`)**: Each built-in hosted connector supports an optional top-level `connector_alias` (`str | null`, default `null`) to target one account when multiple accounts are connected for the same app. Waltz trims and persists `connector_alias` across restarts and partial rebinds, forwards it on list polls, auxiliary lookups (`connectors__linear__GET_CURRENT_USER`), and vanished-item refetches without leaking list-only `extra_params`, and rejects changing or clearing an already pinned alias on the same route (operators bind a new route to switch accounts; see [Design 007](../design/007-built-in-connectors.md)).
 
 ---
 
@@ -55,6 +56,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `order_by` (`str | null`, default `"startTime"`)
   - `track_vanished` (`bool`, default `true`)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
+  - `connector_alias` (`str | null`, default `null`; optional Hermes connector alias pinned per route)
   - `extra_params` (`object`, default `{}`)
 - **Normalized Event (`kind: "calendar_event"`)**:
   - `item_id`: Google Calendar event `id`
@@ -73,6 +75,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `max_results` (`int`, `1` to `100`, default `10`)
   - `track_vanished` (`bool`, default `false`; bulk read/archive is common, so operators opt in when they want read, archive, or delete transitions tracked)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
+  - `connector_alias` (`str | null`, default `null`; optional Hermes connector alias pinned per route)
   - `extra_params` (`object`, default `{}`)
 - **Normalized Event (`kind: "email_message"`)**:
   - `item_id`: Gmail `messageId` or `id`
@@ -93,6 +96,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `max_results` (`int`, `1` to `100`, default `50`; mapped to `max_tasks_total`)
   - `track_vanished` (`bool`, default `true`; task completion and deletion happen at low frequency and carry high signal for triage and follow-up cleanup)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
+  - `connector_alias` (`str | null`, default `null`; optional Hermes connector alias pinned per route)
   - `extra_params` (`object`, default `{}`)
 - **Normalized Event (`kind: "google_task"`)**:
   - `item_id`: `"{tasklist_id}/{task_id}"` (composite key encoding both IDs required by `GET_TASK`)
@@ -113,6 +117,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `max_results` (`int`, `1` to `100`, default `50`; bounded cursor pagination via `first` and `after`)
   - `track_vanished` (`bool`, default `true`; detects completion, cancellation, reassignment, archival, and deletion)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
+  - `connector_alias` (`str | null`, default `null`; optional Hermes connector alias pinned per route)
   - `extra_params` (`object`, default `{}`)
   - *YAGNI scope*: Extra client-side filters (`team_keys`, `priorities`, `labels`) stay out of v1 until real operator usage calls for dedicated UI fields; `extra_params` covers custom query parameters in the meantime.
 - **Normalized Event (`kind: "linear_issue"`)**:
@@ -136,6 +141,7 @@ Every built-in hosted connector MUST uphold seven invariants:
   - `max_results` (`int`, `1` to `100`, default `25`; per-database query cap with bounded pagination)
   - `track_vanished` (`bool`, default `false`; avoids noise when older rows slide out of an unfiltered top-N `last_edited_time` window; operators with status-filtered task databases can opt in)
   - `max_refetch_per_poll` (`int`, `1` to `50`, default `10`)
+  - `connector_alias` (`str | null`, default `null`; optional Hermes connector alias pinned per route)
   - `extra_params` (`object`, default `{}`)
 - **Normalized Event (`kind: "notion_db_item"`)**:
   - `item_id`: Notion page UUID (`page.id`, workspace-globally unique across databases)
@@ -150,3 +156,4 @@ Every built-in hosted connector MUST uphold seven invariants:
 2. Each built-in connector renders its own configuration panel in the Webapp sidebar (`desktop/src/components/route-card/SourceConfigSection.mjs`, bundled into `desktop/plugin.js`) with sensible defaults, validation feedback on invalid values (such as missing `database_ids` when `notion` is enabled, or out-of-range `max_refetch_per_poll`), and round-trip persistence through `PUT /api/plugins/hermes-waltz/routes/{route_id}`.
 3. Baseline seeding (`seed=True`) absorbs existing items silently across all five connectors. Subsequent polls stay `SILENT` when nothing changed and surface only meaningful new, updated, or vanished/deleted items.
 4. All five connectors enforce `READONLY_CONNECTOR_ALLOWLIST`, keep `waltz/kernel/` free of Hermes or FastAPI imports, and pass offline unit, Dashboard API, mypy strict, and desktop UI tests.
+5. For multi-account setups, operators can set top-level `connector_alias` on any of the five built-in hosted connectors via `waltz_bind`, `waltz_configure`, or the Webapp sidebar; the alias persists across restarts and partial rebinds, applies to list, auxiliary, and refetch calls, and cannot be silently mutated or cleared on the same route.
