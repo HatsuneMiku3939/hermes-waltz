@@ -2,6 +2,15 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.17.0] — 2026-12-31
+
+### Added
+- **First-Class `connector_alias` Across All Built-In Hosted Connectors (`#220`–`#223`):** Promoted `connector_alias` to a top-level option across all five built-in hosted connectors (`gmail`, `googlecalendar`, `googletasks`, `linear`, and `notion`) via `waltz_bind`, `waltz_configure`, and dedicated Desktop/Webapp UI fields (rendered read-only once pinned to a route). Waltz trims and persists `connector_alias` across restarts and partial rebinds, forwards it on list polls, `LinearSource` `GET_CURRENT_USER` lookups, and single-item refetches without leaking list-only `extra_params`, and blocks changing or clearing a pinned alias on the same route. Routes previously configured with `extra_params.connector_alias` migrate cleanly on validation, restore, and Webapp saves.
+
+### Fixed
+- **Google Connector Alias Preservation (`#219`, thanks `@RolandRMG`):** Preserved explicit Google connector aliases across route restores, partial rebinds, and vanished-item refetches, trimmed surrounding whitespace, and rejected invalid or duplicate account-bound specs before seeding.
+- **Security Hardening (`#218`):** Resolved CodeQL ReDoS and GitHub Actions workflow permission alerts.
+
 ## [0.16.0] — 2026-12-30
 
 ### Added
