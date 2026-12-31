@@ -199,6 +199,31 @@ export function formatSummaryWindow(stats) {
   return parts.join(' · ')
 }
 
+export function extractHostedConnectorAlias(cfg) {
+  if (!cfg || typeof cfg !== 'object') {
+    return ''
+  }
+  if (typeof cfg.connector_alias === 'string' && cfg.connector_alias.trim()) {
+    return cfg.connector_alias.trim()
+  }
+  const extra = cfg.extra_params
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    if (typeof extra.connector_alias === 'string' && extra.connector_alias.trim()) {
+      return extra.connector_alias.trim()
+    }
+  }
+  return ''
+}
+
+export function formatExtraParamsWithoutConnectorAlias(rawExtra) {
+  if (!rawExtra || typeof rawExtra !== 'object' || Array.isArray(rawExtra)) {
+    return formatJsonObject(rawExtra)
+  }
+  const cleaned = { ...rawExtra }
+  delete cleaned.connector_alias
+  return formatJsonObject(cleaned)
+}
+
 export function buildRebindPrompt(routeId) {
   const safeId = String(routeId || '').trim() || 'personal'
   return `Re-bind my Waltz route "${safeId}" to this chat using waltz_bind with must_exist=true.`

@@ -326,3 +326,88 @@ test('Notion lifecycle_map and custom_sources status_field/lifecycle_map survive
   })
   assert.equal(dupKey.ok, false)
 })
+
+test('hosted connectors round-trip connector_alias, migrate legacy extra_params, and enforce pinning', () => {
+  const route = {
+    route_id: 'work',
+    sources: ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion'],
+    poll_interval_sec: 600,
+    timezone: 'UTC',
+    settings: {
+      source_configs: {
+        gmail: {
+          extra_params: { connector_alias: ' work-mail ', includeSpamTrash: true },
+        },
+        googlecalendar: { connector_alias: 'work-cal' },
+        googletasks: { connector_alias: 'work-tasks' },
+        linear: { connector_alias: 'work-linear' },
+        notion: {
+          database_ids: ['260beeb0-57b4-80df-acc9-c3620f730dee'],
+          connector_alias: 'work-notion',
+        },
+      },
+    },
+  }
+
+  const draft = initialDraft(route)
+  assert.equal(draft.gmailConnectorAlias, 'work-mail')
+  assert.equal(draft.gmailConnectorAliasPinned, true)
+  assert.equal(draft.gmailExtraParams.includes('connector_alias'), false)
+  assert.equal(draft.linearConnectorAlias, 'work-linear')
+  assert.equal(draft.notionConnectorAlias, 'work-notion')
+
+  const built = buildRouteSettingsPayload(draft, route)
+  assert.equal(built.ok, true)
+  assert.equal(built.body.source_configs.gmail.connector_alias, 'work-mail')
+  assert.deepEqual(built.body.source_configs.gmail.extra_params, { includeSpamTrash: true })
+  assert.equal(built.body.source_configs.googlecalendar.connector_alias, 'work-cal')
+  assert.equal(built.body.source_configs.googletasks.connector_alias, 'work-tasks')
+  assert.equal(built.body.source_configs.linear.connector_alias, 'work-linear')
+  assert.equal(built.body.source_configs.notion.connector_alias, 'work-notion')
+
+  const rejectExtraAlias = buildRouteSettingsPayload(
+    { ...draft, gmailExtraParams: '{"connector_alias": "other"}' },
+    route
+  )
+  assert.equal(rejectExtraAlias.ok, false)
+  assert.match(rejectExtraAlias.error, /dedicated connector_alias field/)
+
+  const rejectRetarget = buildRouteSettingsPayload(
+    { ...draft, linearConnectorAlias: 'other-linear' },
+    route
+  )
+  assert.equal(rejectRetarget.ok, false)
+  assert.match(rejectRetarget.error, /use a new route/)
+
+  const rejectClear = buildRouteSettingsPayload(
+    { ...draft, linearConnectorAlias: '' },
+    route
+  )
+  assert.equal(rejectClear.ok, false)
+  assert.match(rejectClear.error, /use a new route/)
+
+  const uncheckedSource = buildRouteSettingsPayload(
+    { ...draft, sources: ['gmail', 'googlecalendar', 'googletasks', 'notion'] },
+    route,
+    ['gmail', 'googlecalendar', 'googletasks', 'notion']
+  )
+  assert.equal(uncheckedSource.ok, true)
+  assert.equal(uncheckedSource.body.source_configs.linear.connector_alias, 'work-linear')
+
+  const unpinnedRoute = {
+    route_id: 'fresh',
+    sources: ['gmail', 'linear'],
+    poll_interval_sec: 600,
+    timezone: 'UTC',
+    settings: { source_configs: {} },
+  }
+  const unpinnedDraft = initialDraft(unpinnedRoute)
+  assert.equal(unpinnedDraft.gmailConnectorAliasPinned, false)
+  const trimmedBuilt = buildRouteSettingsPayload(
+    { ...unpinnedDraft, gmailConnectorAlias: '  personal-mail  ', linearConnectorAlias: '   ' },
+    unpinnedRoute
+  )
+  assert.equal(trimmedBuilt.ok, true)
+  assert.equal(trimmedBuilt.body.source_configs.gmail.connector_alias, 'personal-mail')
+  assert.equal('connector_alias' in trimmedBuilt.body.source_configs.linear, false)
+})

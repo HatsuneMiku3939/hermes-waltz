@@ -155,6 +155,25 @@ export function NotionSourceSubpanel({ routeId, draft, updateDraft }) {
         validationLabel: 'Notion lifecycle_map',
         ariaLabel: `Notion lifecycle_map JSON for ${routeId}`,
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.notionConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.notionConnectorAlias,
+            disabled: Boolean(draft.notionConnectorAliasPinned),
+            onChange: (e) => updateDraft({ notionConnectorAlias: e.target.value }),
+            'aria-label': `Notion connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{}',

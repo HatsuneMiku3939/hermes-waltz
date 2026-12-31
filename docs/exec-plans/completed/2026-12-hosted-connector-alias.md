@@ -14,7 +14,7 @@ After this plan is complete, operators will configure `connector_alias` as a fir
 
 - [x] (2026-12-30 12:40Z) M1: Updated `docs/prd/004-built-in-connectors.md`, `docs/design/007-built-in-connectors.md`, `docs/design/README.md`, and `docs/exec-plans/active/README.md` with the first-class `connector_alias` contract across all five built-in hosted connectors, authored this ExecPlan at `docs/exec-plans/active/hosted-connector-alias.md`, and incorporated Carbon codebase-verified design review fixes.
 - [x] (2026-12-31 06:20Z) M2: Implemented top-level `connector_alias` across all five hosted connector adapters (`resolve_connector_alias()` in `connector_helpers.py`, `poll()` / `GET_CURRENT_USER` / `refetch_items()`), `SourceRegistry`, `source_configs` validation and cross-format `deep_merge_source_configs()`, `apply_route_update()`, and `waltz_bind` persistence (`_persist_hosted_connector_specs()`) with PR #219 `extra_params.connector_alias` backward compatibility and offline regression tests in `tests/waltz/hermes_adapter/test_hosted_connector_alias.py`.
-- [ ] M3: Expose `connector_alias` in the Desktop/Webapp UI (`desktop/src/` -> `desktop/plugin.js`), update `tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, and `README.md`, verify all checks green, and archive this ExecPlan.
+- [x] (2026-12-31 06:25Z) M3: Exposed `connector_alias` across all five hosted connector Desktop UI subpanels (`desktop/src/` -> `desktop/plugin.js`) with pinned read-only state and legacy `extra_params.connector_alias` migration, updated `tool_schemas.py`, `skills/hermes-waltz/SKILL.md`, and `README.md`, verified all checks green, and archived this ExecPlan to `docs/exec-plans/completed/2026-12-hosted-connector-alias.md`.
 
 ## Surprises & Discoveries
 
@@ -43,7 +43,7 @@ After this plan is complete, operators will configure `connector_alias` as a fir
 
 ## Outcomes & Retrospective
 
-Pending completion of M2 and M3.
+All three milestones (M1 docs PR #220, M2 backend first-class `connector_alias` + PR #219 compatibility PR #221, and M3 Desktop UI + operator docs/schemas + ExecPlan archival) are complete and verified against offline Python tests, strict mypy, ruff, Desktop UI unit tests and bundle drift checks, Dashboard JS syntax checks, and `tests/waltz/kernel/test_import_graph.py`. Promoting `connector_alias` to a top-level field cleanly separated account routing from upstream list parameters while keeping PR #219 `extra_params.connector_alias` routes backward-compatible across validation, SQLite restores, cross-format merges, and Desktop UI saves. This ExecPlan is archived at `docs/exec-plans/completed/2026-12-hosted-connector-alias.md`.
 
 ## Context and Orientation
 

@@ -123,32 +123,37 @@ These hosted connectors ship with dedicated forms in the Webapp sidebar and `wal
 
 | Connector | Key Options | Defaults |
 | --- | --- | --- |
-| **`gmail`** | `query`, `max_results`, `track_vanished`, `extra_params` | `in:inbox is:unread`, `10` |
-| **`googlecalendar`** | `calendar_id`, `lookahead_hours`, `max_results`, `track_vanished` | `primary`, `24h`, `10` |
-| **`googletasks`** | `show_completed`, `due_lookahead_days`, `tasklist_filter`, `max_results` | incomplete tasks, `50` |
-| **`linear`** | `assignee_id`, `project_id`, `exclude_completed`, `max_results` | `me`, open issues, `50` |
-| **`notion`** | `database_ids` (required), `filter`, `title_property`, `status_property`, `due_property` | `last_edited_time`, `25` |
+| **`gmail`** | `query`, `max_results`, `track_vanished`, `connector_alias`, `extra_params` | `in:inbox is:unread`, `10` |
+| **`googlecalendar`** | `calendar_id`, `lookahead_hours`, `max_results`, `track_vanished`, `connector_alias` | `primary`, `24h`, `10` |
+| **`googletasks`** | `show_completed`, `due_lookahead_days`, `tasklist_filter`, `max_results`, `connector_alias` | incomplete tasks, `50` |
+| **`linear`** | `assignee_id`, `project_id`, `exclude_completed`, `max_results`, `connector_alias` | `me`, open issues, `50` |
+| **`notion`** | `database_ids` (required), `filter`, `title_property`, `status_property`, `due_property`, `connector_alias` | `last_edited_time`, `25` |
 
-### Selecting a Google account
+### Selecting a hosted connector account
 
-For multiple connected accounts, use a separate route per account and set
-`extra_params.connector_alias` on each built-in Google source **before the first poll**.
-For example, the `sources` argument to `waltz_bind` can contain:
+For multiple connected accounts under the same app, use a separate route per account and set
+top-level `connector_alias` on each built-in hosted connector (`gmail`, `googlecalendar`,
+`googletasks`, `linear`, or `notion`) **before the first poll** via `waltz_bind`,
+`waltz_configure`, or the Webapp sidebar. For example, the `sources` argument to `waltz_bind`
+can contain:
 
 ```json
 [
-  {"type": "gmail", "extra_params": {"connector_alias": "work-mail"}},
-  {"type": "googlecalendar", "extra_params": {"connector_alias": "work-calendar"}},
-  {"type": "googletasks", "extra_params": {"connector_alias": "work-tasks"}}
+  {"type": "gmail", "connector_alias": "work-mail"},
+  {"type": "googlecalendar", "connector_alias": "work-calendar"},
+  {"type": "googletasks", "connector_alias": "work-tasks"},
+  {"type": "linear", "connector_alias": "work-linear"},
+  {"type": "notion", "connector_alias": "work-notion", "database_ids": ["<database-id>"]}
 ]
 ```
 
-Use the actual alias for each connector. Waltz saves these source settings with the
-route and passes the alias on both list and individual refetch calls. Keep the
-built-in source names. Use a new route to switch accounts: previously tracked
-items belong to the old route. Unconfigured sources still use the host's default
-behavior. Waltz cannot verify which account an alias resolves to or recover an
-alias that was never saved by an earlier release.
+Use the actual alias for each connector. Waltz trims and saves these source settings with the
+route and forwards `connector_alias` on list polls, `LinearSource` `GET_CURRENT_USER` lookups,
+and individual refetch calls without leaking list-only `extra_params`. Keep the built-in source
+names. Use a new route to switch accounts: previously tracked items belong to the old route.
+Unconfigured sources still use the host's default behavior. Waltz cannot verify which account
+an alias resolves to or automatically recover an alias that was never saved by an earlier
+release.
 
 ### Custom Sources
 

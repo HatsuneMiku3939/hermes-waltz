@@ -140,6 +140,25 @@ export function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: draft.gcalConnectorAliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: draft.gcalConnectorAlias,
+            disabled: Boolean(draft.gcalConnectorAliasPinned),
+            onChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
+            'aria-label': `Google Calendar connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
       jsx(JsonObjectField, {
         label: 'extra_params (JSON)',
         placeholder: '{"showDeleted": false}',
