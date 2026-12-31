@@ -25,7 +25,7 @@ from waltz.sources.validation.route_settings import (
 )
 from waltz.sources.validation.rules import validate_auto_actions, validate_triage_rules
 from waltz.sources.validation.source_configs import (
-    check_google_bindings,
+    check_hosted_connector_bindings,
     deep_merge_source_configs,
     validate_source_configs,
 )
@@ -95,7 +95,7 @@ def apply_route_update(
             }
             raw_sc = deep_merge_source_configs(existing_sc, raw_sc)
         source_configs = validate_source_configs(raw_sc, available_types)
-        check_google_bindings(existing_settings["source_configs"], source_configs)
+        check_hosted_connector_bindings(existing_settings["source_configs"], source_configs)
     else:
         source_configs = existing_settings["source_configs"]
 

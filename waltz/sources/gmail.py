@@ -15,6 +15,7 @@ from waltz.kernel.ports import Clock, SystemClock
 from waltz.sources.connector_helpers import (
     poll_paginated_connector,
     refetch_connector_items,
+    resolve_connector_alias,
     unwrap_single_item_envelope,
 )
 from waltz.sources.connector_port import (
@@ -85,6 +86,7 @@ class GmailSource:
         query: str | None = DEFAULT_GMAIL_QUERY,
         extra_params: dict[str, Any] | None = None,
         *,
+        connector_alias: str | None = None,
         max_pages: int = 5,
         max_total_items: int = 50,
         track_vanished: bool = False,
@@ -99,7 +101,9 @@ class GmailSource:
         self._max_pages = max(1, int(max_pages))
         self._max_total_items = max(1, int(max_total_items))
         self._query = query
-        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
+        self._connector_alias, self._extra_params = resolve_connector_alias(
+            connector_alias, extra_params
+        )
         self.track_vanished: bool = bool(track_vanished)
         self.max_refetch_per_poll: int = max(1, int(max_refetch_per_poll))
         self.last_poll_truncated: bool = False
@@ -155,6 +159,8 @@ class GmailSource:
             base_arguments["query"] = self._query
         if self._extra_params:
             base_arguments.update(self._extra_params)
+        if self._connector_alias is not None:
+            base_arguments["connector_alias"] = self._connector_alias
 
         items, err, truncated = poll_paginated_connector(
             connector=self._connector,
@@ -178,7 +184,7 @@ class GmailSource:
         return refetch_connector_items(
             connector=self._connector,
             tool=GMAIL_FETCH_MESSAGE_TOOL,
-            connector_alias=self._extra_params.get("connector_alias"),
+            connector_alias=self._connector_alias,
             item_ids=item_ids,
             call_id_prefix=f"{self.name}-fetch-message",
             build_arguments=lambda item_id: {

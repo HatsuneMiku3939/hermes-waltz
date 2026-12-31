@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from waltz.kernel.models import MAX_REFETCH_PER_POLL_CAP
@@ -60,16 +60,33 @@ def _validate_optional_extra_params(cleaned: dict[str, Any], source_name: str) -
         )
 
 
-GOOGLE_SOURCES = frozenset({"gmail", "googlecalendar", "googletasks"})
+HOSTED_CONNECTOR_SOURCES: frozenset[str] = frozenset(
+    {"gmail", "googlecalendar", "googletasks", "linear", "notion"}
+)
 
 
-def check_google_bindings(previous: dict[str, Any], updated: dict[str, Any]) -> None:
+def extract_connector_alias(cfg: Mapping[str, Any]) -> str | None:
+    """Return trimmed connector_alias from top-level config or legacy extra_params."""
+    raw = cfg.get("connector_alias")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    extra = cfg.get("extra_params")
+    if isinstance(extra, Mapping):
+        legacy = extra.get("connector_alias")
+        if isinstance(legacy, str) and legacy.strip():
+            return legacy.strip()
+    return None
+
+
+def check_hosted_connector_bindings(previous: dict[str, Any], updated: dict[str, Any]) -> None:
     """Stored item IDs belong to a route and source, not to an account."""
-    for name in GOOGLE_SOURCES:
-        params = previous.get(name, {}).get("extra_params") or {}
-        if "connector_alias" in params:
-            new_params = updated.get(name, {}).get("extra_params") or {}
-            if new_params.get("connector_alias") != params["connector_alias"]:
+    for name in HOSTED_CONNECTOR_SOURCES:
+        prev_cfg = previous.get(name)
+        prev_alias = extract_connector_alias(prev_cfg) if isinstance(prev_cfg, Mapping) else None
+        if prev_alias is not None:
+            new_cfg = updated.get(name)
+            new_alias = extract_connector_alias(new_cfg) if isinstance(new_cfg, Mapping) else None
+            if new_alias != prev_alias:
                 raise ValueError(f"{name}: use a new route to change or remove connector_alias.")
 
 
@@ -78,14 +95,36 @@ def _validate_common_source_fields(cleaned: dict[str, Any], source_name: str) ->
         cleaned, source_name, "max_results", minimum=_MAX_RESULTS_MIN, maximum=_MAX_RESULTS_MAX
     )
     _validate_optional_extra_params(cleaned, source_name)
-    params = cleaned.get("extra_params", {})
-    if source_name in GOOGLE_SOURCES and "connector_alias" in params:
-        alias = params["connector_alias"]
-        if not isinstance(alias, str) or not alias.strip():
-            raise ValueError(f"{source_name}: connector_alias must be a non-empty string.")
-        params["connector_alias"] = alias.strip()
-        if cleaned.get("name", source_name) != source_name:
-            raise ValueError(f"{source_name}: account selection requires the built-in source name.")
+    if source_name in HOSTED_CONNECTOR_SOURCES:
+        has_top = "connector_alias" in cleaned
+        params = cleaned.get("extra_params")
+        has_legacy = isinstance(params, dict) and "connector_alias" in params
+        top_alias: str | None = None
+        if has_top:
+            raw_top = cleaned["connector_alias"]
+            if not isinstance(raw_top, str) or not raw_top.strip():
+                raise ValueError(f"{source_name}: connector_alias must be a non-empty string.")
+            top_alias = raw_top.strip()
+        legacy_alias: str | None = None
+        if has_legacy and isinstance(params, dict):
+            raw_legacy = params["connector_alias"]
+            if not isinstance(raw_legacy, str) or not raw_legacy.strip():
+                raise ValueError(f"{source_name}: connector_alias must be a non-empty string.")
+            legacy_alias = raw_legacy.strip()
+        if top_alias is not None and legacy_alias is not None and top_alias != legacy_alias:
+            raise ValueError(
+                f"{source_name}: conflicting connector_alias values between "
+                "top-level config and extra_params."
+            )
+        resolved_alias = top_alias if top_alias is not None else legacy_alias
+        if resolved_alias is not None:
+            if cleaned.get("name", source_name) != source_name:
+                raise ValueError(
+                    f"{source_name}: account selection requires the built-in source name."
+                )
+            cleaned["connector_alias"] = resolved_alias
+            if has_legacy and isinstance(params, dict):
+                params.pop("connector_alias", None)
     _validate_optional_bool(cleaned, source_name, "track_vanished")
     _validate_optional_int(
         cleaned,
@@ -350,6 +389,30 @@ def deep_merge_source_configs(
         if not isinstance(raw_cfg, dict):
             raise ValueError(f"'source_configs.{source_name}' must be a JSON object.")
         base = dict(merged.get(source_name, {}))
+        if source_name in HOSTED_CONNECTOR_SOURCES:
+            clearing_legacy_only = (
+                "connector_alias" not in base
+                and "connector_alias" not in raw_cfg
+                and "extra_params" in raw_cfg
+                and raw_cfg["extra_params"] is None
+            )
+            if (
+                not clearing_legacy_only
+                and isinstance(base.get("extra_params"), dict)
+                and "connector_alias" in base["extra_params"]
+            ):
+                base_extra = dict(base["extra_params"])
+                legacy_alias = base_extra.pop("connector_alias")
+                base["extra_params"] = base_extra
+                if "connector_alias" not in base:
+                    base["connector_alias"] = legacy_alias
+            incoming_extra = raw_cfg.get("extra_params")
+            if (
+                "connector_alias" not in raw_cfg
+                and isinstance(incoming_extra, dict)
+                and "connector_alias" in incoming_extra
+            ):
+                base.pop("connector_alias", None)
         for key, value in raw_cfg.items():
             if (
                 key == "extra_params"

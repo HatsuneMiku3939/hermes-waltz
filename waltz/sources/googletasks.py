@@ -15,6 +15,7 @@ from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.schedule import parse_all_day_date
 from waltz.sources.connector_helpers import (
     refetch_connector_items,
+    resolve_connector_alias,
     unwrap_single_item_envelope,
 )
 from waltz.sources.connector_port import (
@@ -89,6 +90,7 @@ class GoogleTasksSource:
         max_results: int = 50,
         extra_params: dict[str, Any] | None = None,
         *,
+        connector_alias: str | None = None,
         track_vanished: bool = True,
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_total_items: int = 100,
@@ -107,7 +109,9 @@ class GoogleTasksSource:
         )
         self._max_results = max(1, int(max_results))
         self._max_total_items = max(1, int(max_total_items))
-        self._extra_params: dict[str, Any] = dict(extra_params) if extra_params else {}
+        self._connector_alias, self._extra_params = resolve_connector_alias(
+            connector_alias, extra_params
+        )
         self.track_vanished: bool = bool(track_vanished)
         self.max_refetch_per_poll: int = max(1, int(max_refetch_per_poll))
         self.last_poll_truncated: bool = False
@@ -195,6 +199,8 @@ class GoogleTasksSource:
             arguments["dueMax"] = due_max.strftime("%Y-%m-%dT%H:%M:%SZ")
         if self._extra_params:
             arguments.update(self._extra_params)
+        if self._connector_alias is not None:
+            arguments["connector_alias"] = self._connector_alias
 
         try:
             response = self._connector.call_readonly(
@@ -283,7 +289,7 @@ class GoogleTasksSource:
         result = refetch_connector_items(
             connector=self._connector,
             tool=GOOGLETASKS_GET_TASK_TOOL,
-            connector_alias=self._extra_params.get("connector_alias"),
+            connector_alias=self._connector_alias,
             item_ids=valid_ids,
             call_id_prefix=f"{self.name}-get-task",
             build_arguments=_build_args,
