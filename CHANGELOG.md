@@ -2,6 +2,19 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.18.0] — 2027-01-02
+
+### Added
+- **Configurable Triage Context Detail Presets (`#227`, closes `#197`):** Added a 3-tier `triage_context_detail` route setting (`low`, `medium` [default], `high`) and `default_triage_context_detail` manifest default, exposed via `waltz_configure`, `waltz_preview_triage`, Dashboard API, and the Desktop/Webapp UI (`ScheduleDeliverySection`). Presets scale snippet length (`200` / `400` / `800` chars across all built-in and generic Inbox sources, Daily Brief, and Stage 4 payloads), `<reference_context>` budget and counts (`1500` / `3000` / `6000` chars), and pre-authorized auto-action summaries together, with live in-memory source adapter rebuilds on preset changes and no `snapshot_hash` churn.
+
+### Changed
+- **Profile-Scoped Memory Limits & Light Triage `max_tokens` Scaling (`#227`):** Updated `load_hermes_memory_context()` to read the active profile's `memory.user_profile_enabled`, `memory.user_char_limit`, `memory.memory_enabled`, and `memory.memory_char_limit` via the public `hermes_cli.config.load_config_readonly()` API (with standalone YAML fallback and redacted error logging). Scaled Light-mode triage `max_tokens` proportionally to changed item count (`1024`–`2048`) to prevent truncated JSON decisions on multi-item batches or non-ASCII summaries.
+- **Hosted Connector Backend & Desktop UI Cleanup (`#225`, `#226`):** Consolidated hosted connector alias merging and registry option extraction, decomposed Desktop route settings validation with a shared `HostedConnectorFooter` component, and added a Python-side cross-layer parity guardrail for hosted connector lists.
+
+### Fixed
+- **Priority-Packed `<reference_context>` JSON Integrity (`#227`):** Replaced raw tail string-slicing of `<reference_context>` with priority item-level packing (`upcoming_items` -> `related_items` -> `pending_timers`) measured against tag-escaped JSON length, plus participant length capping and oversized-item fallback so the block is always valid JSON or empty.
+- **Per-Source Snippet Cap & Bind Validation Hardening (`#227`):** Rejected per-source `source_configs.<source>.max_snippet_length` overrides, ensured route presets always take precedence in `SourceRegistry.build()`, and validated explicit `triage_context_detail` arguments in `handle_bind()`.
+
 ## [0.17.0] — 2026-12-31
 
 ### Added

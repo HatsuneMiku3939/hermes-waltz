@@ -52,7 +52,7 @@ Waltz relies on the connectors, MCP servers, skills, and approval boundaries you
 ### 1. Install the Plugin and Webapp Sidebar
 
 ```bash
-git clone --branch v0.17.0 https://github.com/HatsuneMiku3939/hermes-waltz.git ~/.hermes/plugins/hermes-waltz
+git clone --branch v0.18.0 https://github.com/HatsuneMiku3939/hermes-waltz.git ~/.hermes/plugins/hermes-waltz
 mkdir -p ~/.hermes/desktop-plugins/hermes-waltz
 cp ~/.hermes/plugins/hermes-waltz/desktop/plugin.js ~/.hermes/desktop-plugins/hermes-waltz/plugin.js
 ```
