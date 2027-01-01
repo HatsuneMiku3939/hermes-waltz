@@ -373,6 +373,36 @@ def validate_source_configs(
     return validated
 
 
+def _normalize_hosted_connector_alias_for_merge(
+    base: dict[str, Any],
+    raw_cfg: dict[str, Any],
+) -> None:
+    """Promote or clear legacy extra_params.connector_alias before merging a hosted source."""
+    clearing_legacy_only = (
+        "connector_alias" not in base
+        and "connector_alias" not in raw_cfg
+        and "extra_params" in raw_cfg
+        and raw_cfg["extra_params"] is None
+    )
+    if (
+        not clearing_legacy_only
+        and isinstance(base.get("extra_params"), dict)
+        and "connector_alias" in base["extra_params"]
+    ):
+        base_extra = dict(base["extra_params"])
+        legacy_alias = base_extra.pop("connector_alias")
+        base["extra_params"] = base_extra
+        if "connector_alias" not in base:
+            base["connector_alias"] = legacy_alias
+    incoming_extra = raw_cfg.get("extra_params")
+    if (
+        "connector_alias" not in raw_cfg
+        and isinstance(incoming_extra, dict)
+        and "connector_alias" in incoming_extra
+    ):
+        base.pop("connector_alias", None)
+
+
 def deep_merge_source_configs(
     existing: dict[str, dict[str, Any]],
     incoming: Any,
@@ -390,29 +420,7 @@ def deep_merge_source_configs(
             raise ValueError(f"'source_configs.{source_name}' must be a JSON object.")
         base = dict(merged.get(source_name, {}))
         if source_name in HOSTED_CONNECTOR_SOURCES:
-            clearing_legacy_only = (
-                "connector_alias" not in base
-                and "connector_alias" not in raw_cfg
-                and "extra_params" in raw_cfg
-                and raw_cfg["extra_params"] is None
-            )
-            if (
-                not clearing_legacy_only
-                and isinstance(base.get("extra_params"), dict)
-                and "connector_alias" in base["extra_params"]
-            ):
-                base_extra = dict(base["extra_params"])
-                legacy_alias = base_extra.pop("connector_alias")
-                base["extra_params"] = base_extra
-                if "connector_alias" not in base:
-                    base["connector_alias"] = legacy_alias
-            incoming_extra = raw_cfg.get("extra_params")
-            if (
-                "connector_alias" not in raw_cfg
-                and isinstance(incoming_extra, dict)
-                and "connector_alias" in incoming_extra
-            ):
-                base.pop("connector_alias", None)
+            _normalize_hosted_connector_alias_for_merge(base, raw_cfg)
         for key, value in raw_cfg.items():
             if (
                 key == "extra_params"
