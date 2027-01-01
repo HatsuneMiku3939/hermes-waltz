@@ -1,6 +1,6 @@
 import { Checkbox, Input } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { JsonObjectField } from '../JsonObjectField.mjs'
+import { HostedConnectorFooter } from './HostedConnectorFooter.mjs'
 
 export function GmailSourceSubpanel({ routeId, draft, updateDraft }) {
   return jsxs('div', {
@@ -86,32 +86,15 @@ export function GmailSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gmailConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gmailConnectorAlias,
-            disabled: Boolean(draft.gmailConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
-            'aria-label': `Gmail connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{"include_spam_trash": false}',
-        value: draft.gmailExtraParams,
-        onChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
-        validationLabel: 'Gmail extra_params',
-        ariaLabel: `Gmail extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Gmail',
+        aliasValue: draft.gmailConnectorAlias,
+        aliasPinned: draft.gmailConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gmailExtraParams,
+        extraParamsPlaceholder: '{"include_spam_trash": false}',
+        onExtraParamsChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
       }),
     ],
   })

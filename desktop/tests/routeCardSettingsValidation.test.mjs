@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {
+  MAX_INSTRUCTIONS,
+  MAX_TRIAGE_MODEL,
+  MAX_TRIAGE_PROVIDER,
+  MAX_TRIAGE_TIMEOUT_SEC,
+  MAX_WORKSPACE_DIR,
+  MIN_TRIAGE_TIMEOUT_SEC,
+} from '../src/constants.mjs'
 import { initialDraft } from '../src/drafts.mjs'
 import {
+  HOSTED_CONNECTOR_SOURCES,
   buildRouteSettingsPayload,
   validateGmailSourceConfig,
   validateGoogleCalendarSourceConfig,
@@ -410,4 +419,227 @@ test('hosted connectors round-trip connector_alias, migrate legacy extra_params,
   assert.equal(trimmedBuilt.ok, true)
   assert.equal(trimmedBuilt.body.source_configs.gmail.connector_alias, 'personal-mail')
   assert.equal('connector_alias' in trimmedBuilt.body.source_configs.linear, false)
+})
+
+test('buildRouteSettingsPayload validates pollInterval, timezone trimming, and availableSources filtering', () => {
+  const route = makeRoute({
+    sources: [],
+    settings: {
+      source_configs: {
+        connector: { legacy: true },
+        phone_reminders: { max_results: 10 },
+        stale_source: { foo: 1 },
+      },
+    },
+  })
+  const baseDraft = initialDraft(route)
+
+  // pollInterval accepts 0 and positive integers; trims timezone
+  const zeroPoll = buildRouteSettingsPayload(
+    { ...baseDraft, pollInterval: '0', timezone: '  Asia/Tokyo  ' },
+    route,
+    []
+  )
+  assert.equal(zeroPoll.ok, true)
+  assert.equal(zeroPoll.body.poll_interval_sec, 0)
+  assert.equal(zeroPoll.body.timezone, 'Asia/Tokyo')
+  // Empty availableSources preserves existing source_configs keys
+  assert.deepEqual(zeroPoll.body.source_configs, {
+    connector: { legacy: true },
+    phone_reminders: { max_results: 10 },
+    stale_source: { foo: 1 },
+  })
+
+  const posPoll = buildRouteSettingsPayload({ ...baseDraft, pollInterval: '120' }, route, [
+    'connector',
+    'phone_reminders',
+  ])
+  assert.equal(posPoll.ok, true)
+  assert.equal(posPoll.body.poll_interval_sec, 120)
+  // availableSources excludes 'connector' and drops unlisted keys
+  assert.deepEqual(posPoll.body.source_configs, { phone_reminders: { max_results: 10 } })
+
+  for (const badPoll of ['', '   ', '-1', '1.5', 'abc']) {
+    assert.deepEqual(
+      buildRouteSettingsPayload({ ...baseDraft, pollInterval: badPoll }, route, []),
+      { ok: false, error: 'Poll interval must be a non-negative integer.' }
+    )
+  }
+
+  assert.deepEqual(HOSTED_CONNECTOR_SOURCES, [
+    'gmail',
+    'googlecalendar',
+    'googletasks',
+    'linear',
+    'notion',
+  ])
+})
+
+test('buildRouteSettingsPayload short-circuits hosted source validation in canonical order', () => {
+  const route = makeRoute({
+    sources: ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion'],
+    settings: {
+      source_configs: {
+        notion: { database_ids: ['260beeb0-57b4-80df-acc9-c3620f730dee'] },
+      },
+    },
+  })
+  const validDraft = initialDraft(route)
+
+  // Introduce errors in all 5 hosted sources at once and fix them one by one in canonical order.
+  const allBroken = {
+    ...validDraft,
+    gmailMaxRefetchPerPoll: '0',
+    gcalMaxRefetchPerPoll: '0',
+    gtMaxRefetchPerPoll: '0',
+    linearMaxRefetchPerPoll: '0',
+    notionMaxRefetchPerPoll: '0',
+  }
+
+  assert.equal(
+    buildRouteSettingsPayload(allBroken, route).error,
+    'Gmail max_refetch_per_poll must be an integer between 1 and 50.'
+  )
+  assert.equal(
+    buildRouteSettingsPayload({ ...allBroken, gmailMaxRefetchPerPoll: '10' }, route).error,
+    'Google Calendar max_refetch_per_poll must be an integer between 1 and 50.'
+  )
+  assert.equal(
+    buildRouteSettingsPayload(
+      { ...allBroken, gmailMaxRefetchPerPoll: '10', gcalMaxRefetchPerPoll: '10' },
+      route
+    ).error,
+    'Google Tasks max_refetch_per_poll must be an integer between 1 and 50.'
+  )
+  assert.equal(
+    buildRouteSettingsPayload(
+      {
+        ...allBroken,
+        gmailMaxRefetchPerPoll: '10',
+        gcalMaxRefetchPerPoll: '10',
+        gtMaxRefetchPerPoll: '10',
+      },
+      route
+    ).error,
+    'Linear max_refetch_per_poll must be an integer between 1 and 50.'
+  )
+  assert.equal(
+    buildRouteSettingsPayload(
+      {
+        ...allBroken,
+        gmailMaxRefetchPerPoll: '10',
+        gcalMaxRefetchPerPoll: '10',
+        gtMaxRefetchPerPoll: '10',
+        linearMaxRefetchPerPoll: '10',
+      },
+      route
+    ).error,
+    'Notion max_refetch_per_poll must be an integer between 1 and 50.'
+  )
+})
+
+test('buildRouteSettingsPayload validates triage, instructions, workspaceDir, and action settings bounds', () => {
+  const route = makeRoute({ sources: [] })
+  const baseDraft = initialDraft(route)
+
+  // Instructions max length
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      { ...baseDraft, briefInstructions: 'x'.repeat(MAX_INSTRUCTIONS + 1) },
+      route,
+      []
+    ),
+    { ok: false, error: `Brief instructions must be at most ${MAX_INSTRUCTIONS} characters.` }
+  )
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      { ...baseDraft, triageInstructions: 'x'.repeat(MAX_INSTRUCTIONS + 1) },
+      route,
+      []
+    ),
+    { ok: false, error: `Triage instructions must be at most ${MAX_INSTRUCTIONS} characters.` }
+  )
+
+  // Triage rules validation
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      {
+        ...baseDraft,
+        triageRules: [{ id: '', title: '   ', enabled: true, sources: [], instruction: 'Do' }],
+      },
+      route,
+      []
+    ),
+    { ok: false, error: 'Triage Rule 1 requires a non-empty title.' }
+  )
+
+  // Workspace dir max length & trimming
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      { ...baseDraft, workspaceDir: 'w'.repeat(MAX_WORKSPACE_DIR + 1) },
+      route,
+      []
+    ),
+    { ok: false, error: `Workspace directory must be at most ${MAX_WORKSPACE_DIR} characters.` }
+  )
+  const trimmedFields = buildRouteSettingsPayload(
+    {
+      ...baseDraft,
+      workspaceDir: '  /tmp/work  ',
+      triageTimeoutSec: String(MIN_TRIAGE_TIMEOUT_SEC),
+      triageModel: '  gpt-4o  ',
+      triageProvider: '  openai  ',
+    },
+    route,
+    []
+  )
+  assert.equal(trimmedFields.ok, true)
+  assert.equal(trimmedFields.body.workspace_dir, '/tmp/work')
+  assert.equal(trimmedFields.body.triage_timeout_sec, MIN_TRIAGE_TIMEOUT_SEC)
+  assert.equal(trimmedFields.body.triage_model, 'gpt-4o')
+  assert.equal(trimmedFields.body.triage_provider, 'openai')
+
+  // Triage timeout boundaries
+  const maxTimeout = buildRouteSettingsPayload(
+    { ...baseDraft, triageTimeoutSec: String(MAX_TRIAGE_TIMEOUT_SEC) },
+    route,
+    []
+  )
+  assert.equal(maxTimeout.ok, true)
+  assert.equal(maxTimeout.body.triage_timeout_sec, MAX_TRIAGE_TIMEOUT_SEC)
+
+  for (const badTimeout of [
+    '',
+    '   ',
+    String(MIN_TRIAGE_TIMEOUT_SEC - 1),
+    String(MAX_TRIAGE_TIMEOUT_SEC + 1),
+    '30.5',
+    'abc',
+  ]) {
+    assert.deepEqual(
+      buildRouteSettingsPayload({ ...baseDraft, triageTimeoutSec: badTimeout }, route, []),
+      {
+        ok: false,
+        error: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
+      }
+    )
+  }
+
+  // Model & provider max lengths
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      { ...baseDraft, triageModel: 'm'.repeat(MAX_TRIAGE_MODEL + 1) },
+      route,
+      []
+    ),
+    { ok: false, error: `Triage model must be at most ${MAX_TRIAGE_MODEL} characters.` }
+  )
+  assert.deepEqual(
+    buildRouteSettingsPayload(
+      { ...baseDraft, triageProvider: 'p'.repeat(MAX_TRIAGE_PROVIDER + 1) },
+      route,
+      []
+    ),
+    { ok: false, error: `Triage provider must be at most ${MAX_TRIAGE_PROVIDER} characters.` }
+  )
 })

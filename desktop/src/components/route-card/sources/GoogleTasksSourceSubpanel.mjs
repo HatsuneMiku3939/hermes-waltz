@@ -1,6 +1,6 @@
 import { Checkbox, Input, Textarea } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { JsonObjectField } from '../JsonObjectField.mjs'
+import { HostedConnectorFooter } from './HostedConnectorFooter.mjs'
 
 export function GoogleTasksSourceSubpanel({ routeId, draft, updateDraft }) {
   return jsxs('div', {
@@ -141,32 +141,15 @@ export function GoogleTasksSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gtConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gtConnectorAlias,
-            disabled: Boolean(draft.gtConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
-            'aria-label': `Google Tasks connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{}',
-        value: draft.gtExtraParams,
-        onChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
-        validationLabel: 'Google Tasks extra_params',
-        ariaLabel: `Google Tasks extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Google Tasks',
+        aliasValue: draft.gtConnectorAlias,
+        aliasPinned: draft.gtConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gtExtraParams,
+        extraParamsPlaceholder: '{}',
+        onExtraParamsChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
       }),
     ],
   })

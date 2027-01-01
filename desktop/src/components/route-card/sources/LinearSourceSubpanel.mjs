@@ -1,6 +1,6 @@
 import { Checkbox, Input } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { JsonObjectField } from '../JsonObjectField.mjs'
+import { HostedConnectorFooter } from './HostedConnectorFooter.mjs'
 
 export function LinearSourceSubpanel({ routeId, draft, updateDraft }) {
   return jsxs('div', {
@@ -112,32 +112,15 @@ export function LinearSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.linearConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.linearConnectorAlias,
-            disabled: Boolean(draft.linearConnectorAliasPinned),
-            onChange: (e) => updateDraft({ linearConnectorAlias: e.target.value }),
-            'aria-label': `Linear connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{}',
-        value: draft.linearExtraParams,
-        onChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
-        validationLabel: 'Linear extra_params',
-        ariaLabel: `Linear extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Linear',
+        aliasValue: draft.linearConnectorAlias,
+        aliasPinned: draft.linearConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ linearConnectorAlias: e.target.value }),
+        extraParamsValue: draft.linearExtraParams,
+        extraParamsPlaceholder: '{}',
+        onExtraParamsChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
       }),
     ],
   })

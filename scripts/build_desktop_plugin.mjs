@@ -32,6 +32,7 @@ export const MODULE_ORDER = [
   'components/route-card/ScheduleDeliverySection.mjs',
   'components/route-card/CustomConnectorsSection.mjs',
   'components/route-card/JsonObjectField.mjs',
+  'components/route-card/sources/HostedConnectorFooter.mjs',
   'components/route-card/sources/GoogleCalendarSourceSubpanel.mjs',
   'components/route-card/sources/GmailSourceSubpanel.mjs',
   'components/route-card/sources/GoogleTasksSourceSubpanel.mjs',
@@ -69,7 +70,7 @@ import {
   host,
 } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useState } from 'react'
-import { jsx, jsxs } from 'react/jsx-runtime'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 `
 
 function stripModuleImportsAndExports(source) {
