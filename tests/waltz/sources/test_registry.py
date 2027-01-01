@@ -409,6 +409,34 @@ class TestSourceRegistry(unittest.TestCase):
         registry.build("custom3", max_snippet_length=800)
         self.assertEqual(seen_cfg.get("max_snippet_length"), 800)
 
+    def test_build_max_snippet_length_overrides_stale_none_or_oversized_spec_value(self) -> None:
+        registry = SourceRegistry()
+        long_text = "S" * 1200
+
+        class LongGmailConnector(StubConnector):
+            def call_readonly(
+                self, tool: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                del tool, arguments, call_id
+                return {
+                    "response": {
+                        "successful": True,
+                        "data": {"messages": [{"id": "m1", "preview": long_text}]},
+                    }
+                }
+
+        conn = LongGmailConnector()
+        for stale_value in (None, 5_000_000):
+            with self.subTest(stale_value=stale_value):
+                spec: dict[str, Any] = {"type": "gmail", "max_snippet_length": stale_value}
+                adapter = registry.build(spec, connector=conn, max_snippet_length=800)
+                items, err = adapter.poll()
+                self.assertIsNone(err)
+                self.assertEqual(len(items), 1)
+                self.assertEqual(len(items[0].metadata["snippet"]), 800)
+                # Caller spec dict must not be mutated.
+                self.assertEqual(spec["max_snippet_length"], stale_value)
+
 
 if __name__ == "__main__":
     unittest.main()

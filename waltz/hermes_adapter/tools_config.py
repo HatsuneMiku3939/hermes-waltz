@@ -33,6 +33,7 @@ from waltz.sources.validation import (
     extract_connector_alias,
     validate_daily_brief_time,
     validate_source_configs,
+    validate_triage_context_detail,
     validate_workspace_dir,
 )
 
@@ -317,23 +318,23 @@ class ConfigToolsMixin:
         if workspace_error is not None:
             return workspace_error
 
-        if existing is None:
-            raw_triage_context_detail = args.get(
+        if "triage_context_detail" in args and args["triage_context_detail"] is not None:
+            try:
+                existing_settings["triage_context_detail"] = validate_triage_context_detail(
+                    args["triage_context_detail"]
+                )
+            except ValueError as exc:
+                return error_json("INVALID_ARGUMENT", str(exc))
+        elif existing is None:
+            raw_triage_context_detail = route_defaults.get(
                 "triage_context_detail",
-                route_defaults.get(
-                    "triage_context_detail",
-                    self.ctx.get_config(
-                        "default_triage_context_detail",
-                        DEFAULT_TRIAGE_CONTEXT_DETAIL,
-                    ),
+                self.ctx.get_config(
+                    "default_triage_context_detail",
+                    DEFAULT_TRIAGE_CONTEXT_DETAIL,
                 ),
             )
             existing_settings["triage_context_detail"] = parse_default_triage_context_detail(
                 raw_triage_context_detail
-            )
-        elif "triage_context_detail" in args and args["triage_context_detail"] is not None:
-            existing_settings["triage_context_detail"] = parse_default_triage_context_detail(
-                args["triage_context_detail"]
             )
         resolved_snippet_length = resolve_triage_context_preset(
             existing_settings.get("triage_context_detail")

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from waltz.hermes_adapter.profile_scope import resolve_hermes_home
+from waltz.hermes_adapter.profile_scope import (
+    bind_profile_scope,
+    is_module_missing,
+    resolve_hermes_home,
+)
+from waltz.hermes_adapter.redaction import sanitize_error_detail
 from waltz.kernel.models import InboxItem
 
 logger = logging.getLogger(__name__)
@@ -46,39 +52,67 @@ def _parse_memory_char_limit(raw: Any, default: int) -> int:
     return default
 
 
+def _import_load_config_readonly() -> Any | None:
+    """Import official ``hermes_cli.config.load_config_readonly`` when installed."""
+    try:
+        from hermes_cli.config import load_config_readonly
+    except ImportError as exc:
+        if is_module_missing(exc, "hermes_cli.config"):
+            return None
+        raise
+    return load_config_readonly
+
+
 def _load_profile_memory_limits(base_home: Path) -> list[tuple[str, bool, int]]:
-    """Read profile-scoped memory enable flags and char limits from base_home/config.yaml."""
+    """Read profile-scoped memory enable flags and char limits.
+
+    Uses ``hermes_cli.config.load_config_readonly()`` under ``bind_profile_scope(base_home)``
+    when running inside Hermes, falling back to direct ``config.yaml`` parsing in standalone
+    environments. Returned readonly mappings are never mutated, and error details are always
+    sanitized before logging.
+    """
     user_enabled = True
     user_limit = _DEFAULT_USER_CHAR_LIMIT
     memory_enabled = True
     memory_limit = _DEFAULT_MEMORY_CHAR_LIMIT
 
-    config_path = base_home / "config.yaml"
+    parsed: Any = None
+    source_desc: str | Path = base_home / "config.yaml"
     try:
-        if config_path.is_file():
-            raw_text = config_path.read_text(encoding="utf-8", errors="replace")
-            parsed = _safe_load_yaml(raw_text)
-            if isinstance(parsed, dict):
-                memory_cfg = parsed.get("memory")
-                if isinstance(memory_cfg, dict):
-                    user_enabled = _parse_memory_enabled_flag(
-                        memory_cfg.get("user_profile_enabled"), default=True
-                    )
-                    user_limit = _parse_memory_char_limit(
-                        memory_cfg.get("user_char_limit"), default=_DEFAULT_USER_CHAR_LIMIT
-                    )
-                    memory_enabled = _parse_memory_enabled_flag(
-                        memory_cfg.get("memory_enabled"), default=True
-                    )
-                    memory_limit = _parse_memory_char_limit(
-                        memory_cfg.get("memory_char_limit"), default=_DEFAULT_MEMORY_CHAR_LIMIT
-                    )
-    except Exception as exc:
+        load_config_readonly = _import_load_config_readonly()
+        if callable(load_config_readonly):
+            source_desc = f"hermes_cli.config ({base_home})"
+            with bind_profile_scope(base_home):
+                parsed = load_config_readonly()
+        else:
+            config_path = base_home / "config.yaml"
+            source_desc = config_path
+            if config_path.is_file():
+                raw_text = config_path.read_text(encoding="utf-8", errors="replace")
+                parsed = _safe_load_yaml(raw_text)
+    except (Exception, SystemExit) as exc:
         logger.warning(
             "Failed to load Hermes memory limits from %s; falling back to defaults: %s",
-            config_path,
-            exc,
+            source_desc,
+            sanitize_error_detail(exc),
         )
+        parsed = None
+
+    if isinstance(parsed, Mapping):
+        memory_cfg = parsed.get("memory")
+        if isinstance(memory_cfg, Mapping):
+            user_enabled = _parse_memory_enabled_flag(
+                memory_cfg.get("user_profile_enabled"), default=True
+            )
+            user_limit = _parse_memory_char_limit(
+                memory_cfg.get("user_char_limit"), default=_DEFAULT_USER_CHAR_LIMIT
+            )
+            memory_enabled = _parse_memory_enabled_flag(
+                memory_cfg.get("memory_enabled"), default=True
+            )
+            memory_limit = _parse_memory_char_limit(
+                memory_cfg.get("memory_char_limit"), default=_DEFAULT_MEMORY_CHAR_LIMIT
+            )
 
     return [
         ("USER.md", user_enabled, user_limit),

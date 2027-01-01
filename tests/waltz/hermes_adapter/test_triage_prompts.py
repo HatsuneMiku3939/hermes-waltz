@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
+import sys
+import types
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from waltz.hermes_adapter import triage_prompts
 from waltz.hermes_adapter.triage_prompts import (
     FULL_TRIAGE_PREAMBLE,
     TRIAGE_INSTRUCTIONS,
@@ -167,3 +176,105 @@ def test_build_light_and_full_triage_prompts() -> None:
     assert "POLICY IMMUTABILITY BOUNDARY" in FULL_TRIAGE_PREAMBLE
     assert "should_notify" in TRIAGE_JSON_SCHEMA["required"]
     assert "<untrusted_external_excerpt>" in TRIAGE_INSTRUCTIONS
+
+
+def test_load_hermes_memory_context_uses_load_config_readonly_under_profile_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    profile = tmp_path / "profile_readonly"
+    (profile / "memories").mkdir(parents=True)
+    (profile / "memories" / "USER.md").write_text("U" * 500, encoding="utf-8")
+    (profile / "memories" / "MEMORY.md").write_text("M" * 500, encoding="utf-8")
+    # Put different limits on disk to prove load_config_readonly() takes precedence.
+    (profile / "config.yaml").write_text(
+        "memory:\n  user_profile_enabled: true\n  user_char_limit: 400\n",
+        encoding="utf-8",
+    )
+
+    scoped_homes: list[Path | str | None] = []
+    readonly_cfg = types.MappingProxyType(
+        {
+            "memory": types.MappingProxyType(
+                {
+                    "user_profile_enabled": True,
+                    "user_char_limit": 60,
+                    "memory_enabled": False,
+                }
+            )
+        }
+    )
+
+    @contextlib.contextmanager
+    def _fake_bind_profile_scope(
+        owner_home: Path | str | None = None,
+        *,
+        multiplex: bool = False,
+    ) -> Iterator[None]:
+        del multiplex
+        scoped_homes.append(owner_home)
+        yield
+
+    def _fake_load_config_readonly() -> Any:
+        # Must be called inside bind_profile_scope(profile).
+        assert scoped_homes == [profile]
+        return readonly_cfg
+
+    fake_pkg = types.ModuleType("hermes_cli")
+    fake_cfg_mod = types.ModuleType("hermes_cli.config")
+    fake_cfg_mod.load_config_readonly = _fake_load_config_readonly  # type: ignore[attr-defined]
+    fake_pkg.config = fake_cfg_mod  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(triage_prompts, "bind_profile_scope", _fake_bind_profile_scope)
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", fake_cfg_mod)
+
+    out = load_hermes_memory_context(profile)
+    assert scoped_homes == [profile]
+    assert "### USER.md\n" in out
+    assert "### MEMORY.md" not in out
+    assert len(out.removeprefix("### USER.md\n")) == 60
+
+    # SystemExit (e.g. ConfigBackendUnavailable) is caught cleanly and sanitized.
+    fake_secret = "sk-1234567890abcdef1234567890abcdef"
+
+    def _raising_load_config_readonly() -> Any:
+        raise SystemExit(f"backend down\napi_key: {fake_secret}")
+
+    fake_cfg_mod.load_config_readonly = _raising_load_config_readonly  # type: ignore[attr-defined]
+    scoped_homes.clear()
+    with caplog.at_level(logging.WARNING, logger="waltz.hermes_adapter.triage_prompts"):
+        fallback = load_hermes_memory_context(profile)
+
+    assert "### USER.md\n" in fallback
+    assert "### MEMORY.md\n" in fallback
+    assert any("Failed to load Hermes memory limits" in rec.message for rec in caplog.records)
+    for rec in caplog.records:
+        assert fake_secret not in rec.message
+        assert "\n" not in rec.message
+
+
+def test_malformed_config_yaml_redacts_secret_tokens_and_multiline_content_in_logs(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    profile = tmp_path / "profile_secret"
+    (profile / "memories").mkdir(parents=True)
+    (profile / "memories" / "USER.md").write_text("Prefer concise alerts.", encoding="utf-8")
+
+    fake_secret = "sk-1234567890abcdef1234567890abcdef"
+    (profile / "config.yaml").write_text(
+        f"api_key: {fake_secret}\nbad_yaml: [unclosed\nsecond_line: {fake_secret}\n",
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="waltz.hermes_adapter.triage_prompts"):
+        out = load_hermes_memory_context(profile)
+
+    assert "Prefer concise alerts." in out
+    warning_messages = [rec.getMessage() for rec in caplog.records]
+    assert any("Failed to load Hermes memory limits" in msg for msg in warning_messages)
+    for msg in warning_messages:
+        assert fake_secret not in msg
+        assert "\n" not in msg

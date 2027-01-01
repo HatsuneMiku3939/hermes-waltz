@@ -152,3 +152,59 @@ def test_handle_bind_resolves_triage_context_detail_before_seed_and_configure_re
         assert len(items[0].metadata["snippet"]) == 200
     finally:
         runtime.close()
+
+
+def test_handle_bind_rejects_invalid_triage_context_detail_and_preserves_existing_setting(
+    tmp_path: Path,
+) -> None:
+    ctx = StubPluginContext(tmp_path)
+    runtime = WaltzPluginRuntime(ctx)
+    runtime.register_tools()
+    try:
+        bad_initial = json.loads(
+            runtime.handle_bind(
+                {
+                    "route_id": "personal",
+                    "session_key": "discord:chan-1",
+                    "triage_context_detail": "typo",
+                    "seed": False,
+                }
+            )
+        )
+        assert bad_initial["ok"] is False
+        assert bad_initial["error"] == "INVALID_ARGUMENT"
+        assert runtime.store.get_route("personal") is None
+
+        bind_ok = json.loads(
+            runtime.handle_bind(
+                {
+                    "route_id": "personal",
+                    "session_key": "discord:chan-1",
+                    "triage_context_detail": "high",
+                    "seed": False,
+                }
+            )
+        )
+        assert bind_ok["ok"] is True
+        route_before = runtime.store.get_route("personal")
+        assert route_before is not None
+        assert route_before.settings["triage_context_detail"] == "high"
+
+        rebind_bad = json.loads(
+            runtime.handle_bind(
+                {
+                    "route_id": "personal",
+                    "session_key": "discord:chan-1",
+                    "triage_context_detail": "typo",
+                    "seed": False,
+                }
+            )
+        )
+        assert rebind_bad["ok"] is False
+        assert rebind_bad["error"] == "INVALID_ARGUMENT"
+
+        route_after = runtime.store.get_route("personal")
+        assert route_after is not None
+        assert route_after.settings["triage_context_detail"] == "high"
+    finally:
+        runtime.close()

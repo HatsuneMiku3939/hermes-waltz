@@ -401,7 +401,7 @@ class SourceRegistry:
             raise TypeError(f"Source spec must be str or dict, got {type(spec).__name__}")
 
         if max_snippet_length is not None:
-            config.setdefault("max_snippet_length", max_snippet_length)
+            config["max_snippet_length"] = max_snippet_length
 
         factory = self._factories.get(source_type)
         if factory is None:
