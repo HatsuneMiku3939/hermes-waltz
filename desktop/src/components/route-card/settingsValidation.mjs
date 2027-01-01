@@ -445,17 +445,17 @@ export function validateNewConnectorDraft(newConnector, existingCustomSources) {
   }
 }
 
-export function buildRouteSettingsPayload(draft, route, availableSources) {
-  const parsedPoll = Number(draft.pollInterval)
-  if (!Number.isInteger(parsedPoll) || parsedPoll < 0) {
-    return { ok: false, error: 'Poll interval must be a non-negative integer.' }
-  }
+const HOSTED_SOURCE_VALIDATORS = {
+  gmail: validateGmailSourceConfig,
+  googlecalendar: validateGoogleCalendarSourceConfig,
+  googletasks: validateGoogleTasksSourceConfig,
+  linear: validateLinearSourceConfig,
+  notion: validateNotionSourceConfig,
+}
 
-  const trimmedTz = draft.timezone.trim()
-  if (!trimmedTz) {
-    return { ok: false, error: 'Timezone is required (IANA format, e.g. Asia/Tokyo or UTC).' }
-  }
+export const HOSTED_CONNECTOR_SOURCES = Object.keys(HOSTED_SOURCE_VALIDATORS)
 
+function assembleSourceConfigs(draft, route, availableSources) {
   const allowedSourceTypes = new Set(
     (availableSources || []).filter((name) => name !== 'connector')
   )
@@ -472,51 +472,24 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  if (draft.sources.includes('gmail')) {
-    const gmailResult = validateGmailSourceConfig(draft)
-    if (!gmailResult.ok) {
-      return gmailResult
+  for (const [hostedSource, validateSource] of Object.entries(HOSTED_SOURCE_VALIDATORS)) {
+    if (!draft.sources.includes(hostedSource)) {
+      continue
     }
-    existingConfigs.gmail = gmailResult.value
-  }
-
-  if (draft.sources.includes('googlecalendar')) {
-    const gcalResult = validateGoogleCalendarSourceConfig(draft)
-    if (!gcalResult.ok) {
-      return gcalResult
+    const sourceResult = validateSource(draft)
+    if (!sourceResult.ok) {
+      return sourceResult
     }
-    existingConfigs.googlecalendar = gcalResult.value
-  }
-
-  if (draft.sources.includes('googletasks')) {
-    const gtResult = validateGoogleTasksSourceConfig(draft)
-    if (!gtResult.ok) {
-      return gtResult
-    }
-    existingConfigs.googletasks = gtResult.value
-  }
-
-  if (draft.sources.includes('linear')) {
-    const linearResult = validateLinearSourceConfig(draft)
-    if (!linearResult.ok) {
-      return linearResult
-    }
-    existingConfigs.linear = linearResult.value
-  }
-
-  if (draft.sources.includes('notion')) {
-    const notionResult = validateNotionSourceConfig(draft)
-    if (!notionResult.ok) {
-      return notionResult
-    }
-    existingConfigs.notion = notionResult.value
+    existingConfigs[hostedSource] = sourceResult.value
   }
 
   const savedConfigs =
-    route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
+    route.settings &&
+    typeof route.settings.source_configs === 'object' &&
+    route.settings.source_configs
       ? route.settings.source_configs
       : {}
-  for (const hostedSource of ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion']) {
+  for (const hostedSource of HOSTED_CONNECTOR_SOURCES) {
     const prevAlias = extractHostedConnectorAlias(savedConfigs[hostedSource])
     if (!prevAlias) {
       continue
@@ -534,11 +507,10 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  const customSourcesResult = validateCustomSources(draft.customSources)
-  if (!customSourcesResult.ok) {
-    return customSourcesResult
-  }
+  return { ok: true, value: existingConfigs }
+}
 
+function validateTriageAndActionSettings(draft) {
   if (draft.briefInstructions.length > MAX_INSTRUCTIONS) {
     return {
       ok: false,
@@ -583,17 +555,14 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  const rawTriageTimeout = String(draft.triageTimeoutSec ?? '').trim()
-  const parsedTriageTimeout = rawTriageTimeout ? Number(rawTriageTimeout) : NaN
-  if (
-    !Number.isInteger(parsedTriageTimeout) ||
-    parsedTriageTimeout < MIN_TRIAGE_TIMEOUT_SEC ||
-    parsedTriageTimeout > MAX_TRIAGE_TIMEOUT_SEC
-  ) {
-    return {
-      ok: false,
-      error: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
-    }
+  const triageTimeoutResult = validateBoundedInt(draft.triageTimeoutSec, {
+    allowEmpty: false,
+    min: MIN_TRIAGE_TIMEOUT_SEC,
+    max: MAX_TRIAGE_TIMEOUT_SEC,
+    errorText: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
+  })
+  if (!triageTimeoutResult.ok) {
+    return triageTimeoutResult
   }
 
   const trimmedTriageModel = String(draft.triageModel ?? '').trim()
@@ -620,14 +589,58 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
 
   return {
     ok: true,
+    value: {
+      triage_timeout_sec: triageTimeoutResult.value,
+      triage_model: trimmedTriageModel,
+      triage_provider: trimmedTriageProvider,
+      workspace_dir: trimmedWorkspace,
+      triage_rules: triageRulesResult.value,
+      auto_actions: autoActionsResult.value,
+    },
+  }
+}
+
+export function buildRouteSettingsPayload(draft, route, availableSources) {
+  const pollResult = validateBoundedInt(draft.pollInterval, {
+    allowEmpty: false,
+    min: 0,
+    max: Number.MAX_SAFE_INTEGER,
+    errorText: 'Poll interval must be a non-negative integer.',
+  })
+  if (!pollResult.ok) {
+    return pollResult
+  }
+
+  const trimmedTz = draft.timezone.trim()
+  if (!trimmedTz) {
+    return { ok: false, error: 'Timezone is required (IANA format, e.g. Asia/Tokyo or UTC).' }
+  }
+
+  const sourceConfigsResult = assembleSourceConfigs(draft, route, availableSources)
+  if (!sourceConfigsResult.ok) {
+    return sourceConfigsResult
+  }
+
+  const customSourcesResult = validateCustomSources(draft.customSources)
+  if (!customSourcesResult.ok) {
+    return customSourcesResult
+  }
+
+  const triageSettingsResult = validateTriageAndActionSettings(draft)
+  if (!triageSettingsResult.ok) {
+    return triageSettingsResult
+  }
+
+  return {
+    ok: true,
     body: {
       sources: draft.sources,
-      poll_interval_sec: parsedPoll,
+      poll_interval_sec: pollResult.value,
       daily_brief_enabled: draft.dailyBriefEnabled,
       daily_brief_time: draft.dailyBriefTime.trim() ? draft.dailyBriefTime.trim() : null,
       brief_instructions: draft.briefInstructions,
       timezone: trimmedTz,
-      source_configs: existingConfigs,
+      source_configs: sourceConfigsResult.value,
       custom_sources: customSourcesResult.value,
       quiet_hours: {
         enabled: draft.quietEnabled,
@@ -636,13 +649,8 @@ export function buildRouteSettingsPayload(draft, route, availableSources) {
       },
       triage_enabled: draft.triageEnabled,
       triage_mode: draft.triageMode,
-      triage_timeout_sec: parsedTriageTimeout,
-      triage_model: trimmedTriageModel,
-      triage_provider: trimmedTriageProvider,
-      workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
-      triage_rules: triageRulesResult.value,
-      auto_actions: autoActionsResult.value,
+      ...triageSettingsResult.value,
     },
   }
 }

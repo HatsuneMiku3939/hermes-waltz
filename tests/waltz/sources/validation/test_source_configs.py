@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 
 from tests.waltz.sources._fakes import FakeClock, StubConnector
 from waltz.kernel.models import (
@@ -518,6 +520,46 @@ class TestDeepMergeSourceConfigs(unittest.TestCase):
             deep_merge_source_configs({}, {"   ": {"max_results": 5}})
         with self.assertRaisesRegex(ValueError, "source_configs.gmail"):
             deep_merge_source_configs({}, {" Gmail ": "not-a-dict"})
+
+    def test_desktop_hosted_connector_sources_match_backend_single_definition(self) -> None:
+        repo_root = Path(__file__).resolve().parents[4]
+        validation_path = (
+            repo_root / "desktop" / "src" / "components" / "route-card" / "settingsValidation.mjs"
+        )
+        source = validation_path.read_text(encoding="utf-8")
+
+        validators_match = re.search(
+            r"const\s+HOSTED_SOURCE_VALIDATORS\s*=\s*\{(?P<body>[^}]+)\}",
+            source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            validators_match,
+            "settingsValidation.mjs must define HOSTED_SOURCE_VALIDATORS",
+        )
+        assert validators_match is not None
+        validator_keys = re.findall(
+            r"^\s*['\"]?([a-zA-Z0-9_]+)['\"]?\s*:",
+            validators_match.group("body"),
+            re.MULTILINE,
+        )
+        self.assertEqual(set(validator_keys), set(HOSTED_CONNECTOR_SOURCES))
+        self.assertEqual(len(validator_keys), len(HOSTED_CONNECTOR_SOURCES))
+
+        self.assertRegex(
+            source,
+            r"export\s+const\s+HOSTED_CONNECTOR_SOURCES\s*=\s*Object\.keys\(HOSTED_SOURCE_VALIDATORS\)",
+        )
+
+        # Guard against duplicate inline hardcoded hosted-source array literals.
+        array_literals = re.findall(r"\[([^\]]+)\]", source)
+        for literal in array_literals:
+            quoted_items = set(re.findall(r"['\"]([a-zA-Z0-9_]+)['\"]", literal))
+            self.assertNotEqual(
+                quoted_items,
+                set(HOSTED_CONNECTOR_SOURCES),
+                "Duplicate inline hardcoded hosted source list found in settingsValidation.mjs",
+            )
 
 
 if __name__ == "__main__":

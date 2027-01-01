@@ -1,6 +1,6 @@
 import { Checkbox, Input } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { JsonObjectField } from '../JsonObjectField.mjs'
+import { HostedConnectorFooter } from './HostedConnectorFooter.mjs'
 
 export function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
   return jsxs('div', {
@@ -140,32 +140,15 @@ export function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gcalConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gcalConnectorAlias,
-            disabled: Boolean(draft.gcalConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
-            'aria-label': `Google Calendar connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{"showDeleted": false}',
-        value: draft.gcalExtraParams,
-        onChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
-        validationLabel: 'Google Calendar extra_params',
-        ariaLabel: `Google Calendar extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Google Calendar',
+        aliasValue: draft.gcalConnectorAlias,
+        aliasPinned: draft.gcalConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gcalExtraParams,
+        extraParamsPlaceholder: '{"showDeleted": false}',
+        onExtraParamsChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
       }),
     ],
   })

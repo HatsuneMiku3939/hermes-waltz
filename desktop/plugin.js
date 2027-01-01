@@ -23,7 +23,7 @@ import {
   host,
 } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useState } from 'react'
-import { jsx, jsxs } from 'react/jsx-runtime'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
 // --- constants.mjs ---
 
@@ -2669,17 +2669,17 @@ function validateNewConnectorDraft(newConnector, existingCustomSources) {
   }
 }
 
-function buildRouteSettingsPayload(draft, route, availableSources) {
-  const parsedPoll = Number(draft.pollInterval)
-  if (!Number.isInteger(parsedPoll) || parsedPoll < 0) {
-    return { ok: false, error: 'Poll interval must be a non-negative integer.' }
-  }
+const HOSTED_SOURCE_VALIDATORS = {
+  gmail: validateGmailSourceConfig,
+  googlecalendar: validateGoogleCalendarSourceConfig,
+  googletasks: validateGoogleTasksSourceConfig,
+  linear: validateLinearSourceConfig,
+  notion: validateNotionSourceConfig,
+}
 
-  const trimmedTz = draft.timezone.trim()
-  if (!trimmedTz) {
-    return { ok: false, error: 'Timezone is required (IANA format, e.g. Asia/Tokyo or UTC).' }
-  }
+const HOSTED_CONNECTOR_SOURCES = Object.keys(HOSTED_SOURCE_VALIDATORS)
 
+function assembleSourceConfigs(draft, route, availableSources) {
   const allowedSourceTypes = new Set(
     (availableSources || []).filter((name) => name !== 'connector')
   )
@@ -2696,51 +2696,24 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  if (draft.sources.includes('gmail')) {
-    const gmailResult = validateGmailSourceConfig(draft)
-    if (!gmailResult.ok) {
-      return gmailResult
+  for (const [hostedSource, validateSource] of Object.entries(HOSTED_SOURCE_VALIDATORS)) {
+    if (!draft.sources.includes(hostedSource)) {
+      continue
     }
-    existingConfigs.gmail = gmailResult.value
-  }
-
-  if (draft.sources.includes('googlecalendar')) {
-    const gcalResult = validateGoogleCalendarSourceConfig(draft)
-    if (!gcalResult.ok) {
-      return gcalResult
+    const sourceResult = validateSource(draft)
+    if (!sourceResult.ok) {
+      return sourceResult
     }
-    existingConfigs.googlecalendar = gcalResult.value
-  }
-
-  if (draft.sources.includes('googletasks')) {
-    const gtResult = validateGoogleTasksSourceConfig(draft)
-    if (!gtResult.ok) {
-      return gtResult
-    }
-    existingConfigs.googletasks = gtResult.value
-  }
-
-  if (draft.sources.includes('linear')) {
-    const linearResult = validateLinearSourceConfig(draft)
-    if (!linearResult.ok) {
-      return linearResult
-    }
-    existingConfigs.linear = linearResult.value
-  }
-
-  if (draft.sources.includes('notion')) {
-    const notionResult = validateNotionSourceConfig(draft)
-    if (!notionResult.ok) {
-      return notionResult
-    }
-    existingConfigs.notion = notionResult.value
+    existingConfigs[hostedSource] = sourceResult.value
   }
 
   const savedConfigs =
-    route.settings && typeof route.settings.source_configs === 'object' && route.settings.source_configs
+    route.settings &&
+    typeof route.settings.source_configs === 'object' &&
+    route.settings.source_configs
       ? route.settings.source_configs
       : {}
-  for (const hostedSource of ['gmail', 'googlecalendar', 'googletasks', 'linear', 'notion']) {
+  for (const hostedSource of HOSTED_CONNECTOR_SOURCES) {
     const prevAlias = extractHostedConnectorAlias(savedConfigs[hostedSource])
     if (!prevAlias) {
       continue
@@ -2758,11 +2731,10 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  const customSourcesResult = validateCustomSources(draft.customSources)
-  if (!customSourcesResult.ok) {
-    return customSourcesResult
-  }
+  return { ok: true, value: existingConfigs }
+}
 
+function validateTriageAndActionSettings(draft) {
   if (draft.briefInstructions.length > MAX_INSTRUCTIONS) {
     return {
       ok: false,
@@ -2807,17 +2779,14 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
     }
   }
 
-  const rawTriageTimeout = String(draft.triageTimeoutSec ?? '').trim()
-  const parsedTriageTimeout = rawTriageTimeout ? Number(rawTriageTimeout) : NaN
-  if (
-    !Number.isInteger(parsedTriageTimeout) ||
-    parsedTriageTimeout < MIN_TRIAGE_TIMEOUT_SEC ||
-    parsedTriageTimeout > MAX_TRIAGE_TIMEOUT_SEC
-  ) {
-    return {
-      ok: false,
-      error: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
-    }
+  const triageTimeoutResult = validateBoundedInt(draft.triageTimeoutSec, {
+    allowEmpty: false,
+    min: MIN_TRIAGE_TIMEOUT_SEC,
+    max: MAX_TRIAGE_TIMEOUT_SEC,
+    errorText: `Triage timeout must be an integer between ${MIN_TRIAGE_TIMEOUT_SEC} and ${MAX_TRIAGE_TIMEOUT_SEC} seconds.`,
+  })
+  if (!triageTimeoutResult.ok) {
+    return triageTimeoutResult
   }
 
   const trimmedTriageModel = String(draft.triageModel ?? '').trim()
@@ -2844,14 +2813,58 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
 
   return {
     ok: true,
+    value: {
+      triage_timeout_sec: triageTimeoutResult.value,
+      triage_model: trimmedTriageModel,
+      triage_provider: trimmedTriageProvider,
+      workspace_dir: trimmedWorkspace,
+      triage_rules: triageRulesResult.value,
+      auto_actions: autoActionsResult.value,
+    },
+  }
+}
+
+function buildRouteSettingsPayload(draft, route, availableSources) {
+  const pollResult = validateBoundedInt(draft.pollInterval, {
+    allowEmpty: false,
+    min: 0,
+    max: Number.MAX_SAFE_INTEGER,
+    errorText: 'Poll interval must be a non-negative integer.',
+  })
+  if (!pollResult.ok) {
+    return pollResult
+  }
+
+  const trimmedTz = draft.timezone.trim()
+  if (!trimmedTz) {
+    return { ok: false, error: 'Timezone is required (IANA format, e.g. Asia/Tokyo or UTC).' }
+  }
+
+  const sourceConfigsResult = assembleSourceConfigs(draft, route, availableSources)
+  if (!sourceConfigsResult.ok) {
+    return sourceConfigsResult
+  }
+
+  const customSourcesResult = validateCustomSources(draft.customSources)
+  if (!customSourcesResult.ok) {
+    return customSourcesResult
+  }
+
+  const triageSettingsResult = validateTriageAndActionSettings(draft)
+  if (!triageSettingsResult.ok) {
+    return triageSettingsResult
+  }
+
+  return {
+    ok: true,
     body: {
       sources: draft.sources,
-      poll_interval_sec: parsedPoll,
+      poll_interval_sec: pollResult.value,
       daily_brief_enabled: draft.dailyBriefEnabled,
       daily_brief_time: draft.dailyBriefTime.trim() ? draft.dailyBriefTime.trim() : null,
       brief_instructions: draft.briefInstructions,
       timezone: trimmedTz,
-      source_configs: existingConfigs,
+      source_configs: sourceConfigsResult.value,
       custom_sources: customSourcesResult.value,
       quiet_hours: {
         enabled: draft.quietEnabled,
@@ -2860,13 +2873,8 @@ function buildRouteSettingsPayload(draft, route, availableSources) {
       },
       triage_enabled: draft.triageEnabled,
       triage_mode: draft.triageMode,
-      triage_timeout_sec: parsedTriageTimeout,
-      triage_model: trimmedTriageModel,
-      triage_provider: trimmedTriageProvider,
-      workspace_dir: trimmedWorkspace,
       triage_instructions: draft.triageInstructions,
-      triage_rules: triageRulesResult.value,
-      auto_actions: autoActionsResult.value,
+      ...triageSettingsResult.value,
     },
   }
 }
@@ -4035,6 +4043,51 @@ function JsonObjectField({
   })
 }
 
+// --- components/route-card/sources/HostedConnectorFooter.mjs ---
+
+function HostedConnectorFooter({
+  routeId,
+  sourceLabel,
+  aliasValue,
+  aliasPinned,
+  onAliasChange,
+  extraParamsValue,
+  extraParamsPlaceholder = '{}',
+  onExtraParamsChange,
+}) {
+  return jsxs(Fragment, {
+    children: [
+      jsxs('label', {
+        className: 'hw-field',
+        children: [
+          jsx('span', {
+            className: 'hw-label',
+            children: aliasPinned
+              ? 'connector_alias (pinned to this route)'
+              : 'connector_alias (optional)',
+          }),
+          jsx(Input, {
+            type: 'text',
+            placeholder: 'default account',
+            value: aliasValue,
+            disabled: Boolean(aliasPinned),
+            onChange: onAliasChange,
+            'aria-label': `${sourceLabel} connector_alias for ${routeId}`,
+          }),
+        ],
+      }),
+      jsx(JsonObjectField, {
+        label: 'extra_params (JSON)',
+        placeholder: extraParamsPlaceholder,
+        value: extraParamsValue,
+        onChange: onExtraParamsChange,
+        validationLabel: `${sourceLabel} extra_params`,
+        ariaLabel: `${sourceLabel} extra_params JSON for ${routeId}`,
+      }),
+    ],
+  })
+}
+
 // --- components/route-card/sources/GoogleCalendarSourceSubpanel.mjs ---
 
 function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
@@ -4175,32 +4228,15 @@ function GoogleCalendarSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gcalConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gcalConnectorAlias,
-            disabled: Boolean(draft.gcalConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
-            'aria-label': `Google Calendar connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{"showDeleted": false}',
-        value: draft.gcalExtraParams,
-        onChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
-        validationLabel: 'Google Calendar extra_params',
-        ariaLabel: `Google Calendar extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Google Calendar',
+        aliasValue: draft.gcalConnectorAlias,
+        aliasPinned: draft.gcalConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gcalConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gcalExtraParams,
+        extraParamsPlaceholder: '{"showDeleted": false}',
+        onExtraParamsChange: (e) => updateDraft({ gcalExtraParams: e.target.value }),
       }),
     ],
   })
@@ -4292,32 +4328,15 @@ function GmailSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gmailConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gmailConnectorAlias,
-            disabled: Boolean(draft.gmailConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
-            'aria-label': `Gmail connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{"include_spam_trash": false}',
-        value: draft.gmailExtraParams,
-        onChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
-        validationLabel: 'Gmail extra_params',
-        ariaLabel: `Gmail extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Gmail',
+        aliasValue: draft.gmailConnectorAlias,
+        aliasPinned: draft.gmailConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gmailConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gmailExtraParams,
+        extraParamsPlaceholder: '{"include_spam_trash": false}',
+        onExtraParamsChange: (e) => updateDraft({ gmailExtraParams: e.target.value }),
       }),
     ],
   })
@@ -4464,32 +4483,15 @@ function GoogleTasksSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.gtConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.gtConnectorAlias,
-            disabled: Boolean(draft.gtConnectorAliasPinned),
-            onChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
-            'aria-label': `Google Tasks connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{}',
-        value: draft.gtExtraParams,
-        onChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
-        validationLabel: 'Google Tasks extra_params',
-        ariaLabel: `Google Tasks extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Google Tasks',
+        aliasValue: draft.gtConnectorAlias,
+        aliasPinned: draft.gtConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ gtConnectorAlias: e.target.value }),
+        extraParamsValue: draft.gtExtraParams,
+        extraParamsPlaceholder: '{}',
+        onExtraParamsChange: (e) => updateDraft({ gtExtraParams: e.target.value }),
       }),
     ],
   })
@@ -4607,32 +4609,15 @@ function LinearSourceSubpanel({ routeId, draft, updateDraft }) {
           }),
         ],
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.linearConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.linearConnectorAlias,
-            disabled: Boolean(draft.linearConnectorAliasPinned),
-            onChange: (e) => updateDraft({ linearConnectorAlias: e.target.value }),
-            'aria-label': `Linear connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{}',
-        value: draft.linearExtraParams,
-        onChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
-        validationLabel: 'Linear extra_params',
-        ariaLabel: `Linear extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Linear',
+        aliasValue: draft.linearConnectorAlias,
+        aliasPinned: draft.linearConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ linearConnectorAlias: e.target.value }),
+        extraParamsValue: draft.linearExtraParams,
+        extraParamsPlaceholder: '{}',
+        onExtraParamsChange: (e) => updateDraft({ linearExtraParams: e.target.value }),
       }),
     ],
   })
@@ -4793,32 +4778,15 @@ function NotionSourceSubpanel({ routeId, draft, updateDraft }) {
         validationLabel: 'Notion lifecycle_map',
         ariaLabel: `Notion lifecycle_map JSON for ${routeId}`,
       }),
-      jsxs('label', {
-        className: 'hw-field',
-        children: [
-          jsx('span', {
-            className: 'hw-label',
-            children: draft.notionConnectorAliasPinned
-              ? 'connector_alias (pinned to this route)'
-              : 'connector_alias (optional)',
-          }),
-          jsx(Input, {
-            type: 'text',
-            placeholder: 'default account',
-            value: draft.notionConnectorAlias,
-            disabled: Boolean(draft.notionConnectorAliasPinned),
-            onChange: (e) => updateDraft({ notionConnectorAlias: e.target.value }),
-            'aria-label': `Notion connector_alias for ${routeId}`,
-          }),
-        ],
-      }),
-      jsx(JsonObjectField, {
-        label: 'extra_params (JSON)',
-        placeholder: '{}',
-        value: draft.notionExtraParams,
-        onChange: (e) => updateDraft({ notionExtraParams: e.target.value }),
-        validationLabel: 'Notion extra_params',
-        ariaLabel: `Notion extra_params JSON for ${routeId}`,
+      jsx(HostedConnectorFooter, {
+        routeId,
+        sourceLabel: 'Notion',
+        aliasValue: draft.notionConnectorAlias,
+        aliasPinned: draft.notionConnectorAliasPinned,
+        onAliasChange: (e) => updateDraft({ notionConnectorAlias: e.target.value }),
+        extraParamsValue: draft.notionExtraParams,
+        extraParamsPlaceholder: '{}',
+        onExtraParamsChange: (e) => updateDraft({ notionExtraParams: e.target.value }),
       }),
     ],
   })
