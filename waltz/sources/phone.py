@@ -8,6 +8,7 @@ from typing import Any
 from waltz.kernel.models import InboxItem, compute_snapshot_hash
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.schedule import parse_date_only_iso
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH as MAX_SNIPPET_LENGTH
 from waltz.sources.plugin_port import PluginToolPort, validate_plugin_tool_policy
 
 PHONE_REMINDERS_TOOL = "mobile_reminders_list"
@@ -19,8 +20,6 @@ READONLY_PHONE_TOOLS: frozenset[str] = frozenset(
     }
 )
 PHONE_LOOKAHEAD_HOURS_MAX = 744
-
-_MAX_SNIPPET_LENGTH = 200
 
 
 def _extract_error(payload: Any) -> str | None:
@@ -124,6 +123,7 @@ class PhoneRemindersSource:
         max_results: int = 20,
         wait_seconds: int = 10,
         status: str = "incomplete",
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "phone_reminders",
     ) -> None:
         self.name = name
@@ -133,6 +133,7 @@ class PhoneRemindersSource:
         self._max_results = max(1, min(100, int(max_results)))
         self._wait_seconds = max(0, min(20, int(wait_seconds)))
         self._status = status
+        self._max_snippet_length = max(0, int(max_snippet_length))
 
     def poll(self) -> tuple[list[InboxItem], str | None]:
         now_utc = self._clock.now_utc().astimezone(UTC)
@@ -179,7 +180,7 @@ class PhoneRemindersSource:
             list_id = str(raw.get("list_id") or "")
             raw_priority = raw.get("priority")
             priority = "" if raw_priority is None else str(raw_priority)
-            snippet = (notes or list_name)[:_MAX_SNIPPET_LENGTH]
+            snippet = (notes or list_name)[: self._max_snippet_length]
             is_completed = (
                 bool(raw.get("completed"))
                 or str(raw.get("status") or "").strip().lower() == "completed"
@@ -233,6 +234,7 @@ class PhoneCalendarSource:
         lookahead_hours: int = 24,
         max_results: int = 20,
         wait_seconds: int = 10,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "phone_calendar",
     ) -> None:
         self.name = name
@@ -241,6 +243,7 @@ class PhoneCalendarSource:
         self._lookahead_hours = max(1, min(PHONE_LOOKAHEAD_HOURS_MAX, int(lookahead_hours)))
         self._max_results = max(1, min(100, int(max_results)))
         self._wait_seconds = max(0, min(20, int(wait_seconds)))
+        self._max_snippet_length = max(0, int(max_snippet_length))
         self.last_poll_truncated: bool = False
 
     @property
@@ -291,7 +294,7 @@ class PhoneCalendarSource:
             notes = str(raw.get("notes") or raw.get("description") or "")
             calendar = str(raw.get("calendar") or raw.get("calendar_title") or "")
             timestamp = start
-            snippet = (location or notes or calendar)[:_MAX_SNIPPET_LENGTH]
+            snippet = (location or notes or calendar)[: self._max_snippet_length]
             raw_cal_status = str(raw.get("status") or "").strip().lower()
             cal_lifecycle = "cancelled" if raw_cal_status in {"cancelled", "canceled"} else "active"
             cal_stable: dict[str, Any] = {

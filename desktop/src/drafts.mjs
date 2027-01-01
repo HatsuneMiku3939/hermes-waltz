@@ -5,6 +5,7 @@ import {
   EMPTY_MODEL_OPTIONS,
   MAX_AUTO_ACTIONS,
   MAX_TRIAGE_RULES,
+  normalizeTriageContextDetail,
 } from './constants.mjs'
 import {
   extractHostedConnectorAlias,
@@ -247,6 +248,7 @@ export function initialDraft(route) {
     quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
     triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
     triageMode: settings.triage_mode === 'full' ? 'full' : 'light',
+    triageContextDetail: normalizeTriageContextDetail(settings.triage_context_detail),
     triageTimeoutSec:
       typeof settings.triage_timeout_sec === 'number' &&
       Number.isInteger(settings.triage_timeout_sec)

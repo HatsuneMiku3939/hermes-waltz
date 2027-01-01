@@ -60,7 +60,7 @@ waltz/
     ├── item_mapping.py      # External payload -> InboxItem mapping
     ├── tool_policy.py       # Read-only tool policy enforcement
     ├── googlecalendar.py    # Default singleEvents=True, orderBy="startTime", extra_params
-    ├── gmail.py             # Default query="in:inbox is:unread", 200-char snippet cap, extra_params
+    ├── gmail.py             # Default query="in:inbox is:unread", preset-bounded snippet cap (default 400 chars), extra_params
     ├── phone.py             # Phone Inbox adapters
     ├── generic_connector.py # Custom Connector adapter
     ├── generic_mcp.py       # Custom MCP adapter

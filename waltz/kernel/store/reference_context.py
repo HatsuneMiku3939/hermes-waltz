@@ -92,6 +92,8 @@ def compact_reference_item(
     item_id: str,
     kind: str,
     metadata: dict[str, Any],
+    *,
+    max_snippet_chars: int = 160,
 ) -> dict[str, Any]:
     """Build a compact read-only reference dictionary for an inbox_events row."""
     title = ""
@@ -126,12 +128,13 @@ def compact_reference_item(
         compact["all_day"] = True
     raw_participants = metadata.get("participants")
     if isinstance(raw_participants, list):
-        participants = [str(p).strip() for p in raw_participants[:15] if str(p).strip()]
+        participants = [str(p).strip()[:120] for p in raw_participants[:15] if str(p).strip()]
         if participants:
             compact["participants"] = participants
+    snippet_cap = max(0, int(max_snippet_chars))
     raw_snippet = metadata.get("snippet")
-    if isinstance(raw_snippet, str) and raw_snippet.strip():
-        compact["snippet"] = raw_snippet.strip()[:160]
+    if snippet_cap > 0 and isinstance(raw_snippet, str) and raw_snippet.strip():
+        compact["snippet"] = raw_snippet.strip()[:snippet_cap]
     return compact
 
 
@@ -256,6 +259,7 @@ def _build_upcoming_entries(
     now_dt: datetime,
     window_start: datetime,
     window_end: datetime,
+    max_snippet_chars: int = 160,
 ) -> tuple[_UpcomingSnapshotEntry, ...]:
     """Filter, sort, and compact active scheduled rows into upcoming snapshot entries."""
     candidates: list[tuple[tuple[date, int, datetime, str, str], _UpcomingSnapshotEntry]] = []
@@ -288,7 +292,13 @@ def _build_upcoming_entries(
                 _UpcomingSnapshotEntry(
                     source=source,
                     item_id=item_id,
-                    compact=compact_reference_item(source, item_id, kind, metadata),
+                    compact=compact_reference_item(
+                        source,
+                        item_id,
+                        kind,
+                        metadata,
+                        max_snippet_chars=max_snippet_chars,
+                    ),
                 ),
             )
         )
@@ -296,7 +306,11 @@ def _build_upcoming_entries(
     return tuple(entry[1] for entry in candidates)
 
 
-def _build_recent_entries(rows: list[sqlite3.Row]) -> tuple[_RecentSnapshotEntry, ...]:
+def _build_recent_entries(
+    rows: list[sqlite3.Row],
+    *,
+    max_snippet_chars: int = 160,
+) -> tuple[_RecentSnapshotEntry, ...]:
     """Parse active recent rows into indexed entries for thread/participant matching."""
     entries: list[_RecentSnapshotEntry] = []
     for row in rows:
@@ -312,7 +326,13 @@ def _build_recent_entries(rows: list[sqlite3.Row]) -> tuple[_RecentSnapshotEntry
                 item_id=item_id,
                 thread_id=thread_id,
                 participants=frozenset(extract_participant_tokens(metadata)),
-                compact=compact_reference_item(source, item_id, kind, metadata),
+                compact=compact_reference_item(
+                    source,
+                    item_id,
+                    kind,
+                    metadata,
+                    max_snippet_chars=max_snippet_chars,
+                ),
             )
         )
     return tuple(entries)
@@ -337,6 +357,7 @@ class ReferenceContextMixin:
         include_related: bool = True,
         upcoming_scan_limit: int = _MAX_UPCOMING_SCAN_ROWS,
         recent_scan_limit: int = _MAX_RECENT_SCAN_ROWS,
+        max_snippet_chars: int = 160,
     ) -> ReferenceContextSnapshot:
         """Load bounded active reference candidates and pending timers in one locked read."""
         now_dt = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
@@ -379,8 +400,12 @@ class ReferenceContextMixin:
             now_dt=now_dt,
             window_start=window_start,
             window_end=window_end,
+            max_snippet_chars=max_snippet_chars,
         )
-        recent_entries = _build_recent_entries(recent_rows)
+        recent_entries = _build_recent_entries(
+            recent_rows,
+            max_snippet_chars=max_snippet_chars,
+        )
         pending_timers = tuple(
             {
                 "id": str(row["id"]),
@@ -408,22 +433,26 @@ class ReferenceContextMixin:
         max_timers: int = 5,
         sources: set[str] | None = None,
         route_timezone: str | None = None,
+        max_snippet_chars: int = 160,
     ) -> dict[str, Any]:
         """Query local SQLite for read-only cross-source context related to changed_items."""
         upcoming_cap = max(0, int(max_upcoming))
         related_cap = max(0, int(max_related))
+        timers_cap = max(0, int(max_timers))
         snapshot = self.load_reference_context_snapshot(
             route_id,
             now_utc=now_utc,
             lookahead_hours=lookahead_hours,
-            max_timers=max_timers,
+            max_timers=timers_cap,
             sources=sources,
             route_timezone=route_timezone,
             include_upcoming=upcoming_cap > 0,
             include_related=related_cap > 0 and _has_related_lookup_keys(changed_items),
+            max_snippet_chars=max_snippet_chars,
         )
         return snapshot.assemble(
             changed_items=changed_items,
             max_upcoming=upcoming_cap,
             max_related=related_cap,
+            max_timers=timers_cap,
         )

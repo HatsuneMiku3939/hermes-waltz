@@ -363,6 +363,11 @@ def validate_source_configs(
             )
         if not isinstance(raw_cfg, dict):
             raise ValueError(f"'source_configs.{source_name}' must be a JSON object.")
+        if "max_snippet_length" in raw_cfg:
+            raise ValueError(
+                f"'source_configs.{source_name}.max_snippet_length' is not supported; "
+                "configure route-level 'triage_context_detail' instead."
+            )
 
         cleaned: dict[str, Any] = dict(raw_cfg)
         validator = _SOURCE_CONFIG_VALIDATORS.get(source_name)

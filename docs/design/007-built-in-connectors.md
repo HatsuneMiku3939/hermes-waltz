@@ -16,7 +16,7 @@ Product requirements and defaults live in [PRD 004 — Built-In Inbox Connectors
    - `waltz/sources/linear.py` (`LinearSource`)
    - `waltz/sources/notion.py` (`NotionSource`, `normalize_notion_database_id`)
 3. **Strict Read-Only Allowlist Enforcement (Design 006, T3)**: Every tool invoked by these adapters MUST be added to `READONLY_CONNECTOR_ALLOWLIST` in `waltz/sources/connector_port.py` and checked via `enforce_readonly_allowlist()` before every `connector.call_readonly(...)` call. Adding these seven tools expands `READONLY_CONNECTOR_ALLOWLIST` from 4 entries to 11 entries.
-4. **Untrusted Data and Resource Caps (Design 006, T1 & T6)**: Free-text excerpts (`snippet`) cap at `MAX_SNIPPET_LENGTH = 200` characters, pagination caps both page count and total item count, and vanished refetch stays bounded by `max_refetch_per_poll` (`1` to `50`, default `10`).
+4. **Untrusted Data and Resource Caps (Design 006, T1 & T6)**: Free-text excerpts (`snippet`) cap at the route's `triage_context_detail` preset (`200`/`400`/`800` chars, default `MAX_SNIPPET_LENGTH = 400`), pagination caps both page count and total item count, and vanished refetch stays bounded by `max_refetch_per_poll` (`1` to `50`, default `10`).
 
 ---
 
@@ -95,7 +95,7 @@ class GoogleTasksSource:
 - Builds composite `item_id = f"{tasklist_id}/{task_id}"`. Skips malformed rows missing either ID.
 - Normalizes (`kind="google_task"`):
   - `stable_fields`: `{"id": task_id, "tasklist_id": tasklist_id, "updated": updated, "status": status, "title": title, "due": due, "parent": parent}`
-  - `metadata`: `{"title": title, "status": status, "due_at": due, "timestamp": updated, "tasklist_id": tasklist_id, "tasklist_title": tasklist_title, "parent": parent, "snippet": notes[:200]}` *(see [Design 008](008-time-and-all-day-contract.md) for date-only `YYYY-MM-DD` + `all_day: true` normalization of `due_at`)*
+  - `metadata`: `{"title": title, "status": status, "due_at": due, "timestamp": updated, "tasklist_id": tasklist_id, "tasklist_title": tasklist_title, "parent": parent, "snippet": notes[:max_snippet_length]}` *(default `MAX_SNIPPET_LENGTH = 400`, configurable per route preset `200`/`400`/`800`; see [Design 008](008-time-and-all-day-contract.md) for date-only `YYYY-MM-DD` + `all_day: true` normalization of `due_at`)*
 
 #### Vanished Refetch (`refetch_items(item_ids)`)
 
@@ -152,7 +152,7 @@ class LinearSource:
   - Parses nested fields defensively (`state`, `assignee`, `project` may be dicts or strings).
   - `archived = bool(raw.get("archivedAt"))`
   - `stable_fields`: `{"id": issue_id, "updatedAt": updated_at, "state_name": state_name, "priority": priority, "assignee_id": assignee_uid, "dueDate": due_date, "title": title, "archived": archived}`
-  - `metadata`: `{"identifier": identifier, "title": title, "state": state_name, "state_type": state_type, "status": "archived" if archived else state_type, "priority": priority, "assignee": assignee_label, "project": project_name, "due_at": due_date, "timestamp": updated_at, "url": url, "snippet": description[:200]}`
+  - `metadata`: `{"identifier": identifier, "title": title, "state": state_name, "state_type": state_type, "status": "archived" if archived else state_type, "priority": priority, "assignee": assignee_label, "project": project_name, "due_at": due_date, "timestamp": updated_at, "url": url, "snippet": description[:max_snippet_length]}` *(default `400`, preset `200`/`400`/`800`)*
 
 #### Vanished Refetch (`refetch_items(item_ids)`)
 
@@ -209,7 +209,7 @@ class NotionSource:
   - **Title**: Uses `title_property` when configured and present in `page["properties"]`; otherwise scans `page["properties"]` for the first property with `type == "title"` and joins `plain_text` segments.
   - **Status**: When `status_property` is configured and present, extracts from `status.name`, `select.name`, `rich_text`, or `checkbox` (`"true"` / `"false"`). Missing property returns `""`.
   - **Due**: When `due_property` is configured and present with `type == "date"` and non-null `date.start`, extracts `date.start`. Missing property returns `""`.
-  - **Snippet**: Joins up to `200` characters from non-title `rich_text`, `select`, and `multi_select` properties in deterministic sorted key order.
+  - **Snippet**: Joins up to `max_snippet_length` characters (default `400`, preset `200`/`400`/`800`) from non-title `rich_text`, `select`, and `multi_select` properties in deterministic sorted key order.
 - Normalizes (`kind="notion_db_item"`):
   - `item_id = page_id` (UUID)
   - `archived = bool(raw.get("archived") or raw.get("in_trash"))`

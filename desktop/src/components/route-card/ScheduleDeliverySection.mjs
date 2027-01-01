@@ -14,6 +14,8 @@ import {
   MAX_TRIAGE_TIMEOUT_SEC,
   MAX_WORKSPACE_DIR,
   MIN_TRIAGE_TIMEOUT_SEC,
+  TRIAGE_CONTEXT_DETAIL_PRESETS,
+  normalizeTriageContextDetail,
 } from '../../constants.mjs'
 import { CollapsibleSection } from '../CollapsibleSection.mjs'
 import { RuleListSection } from './RuleListSection.mjs'
@@ -287,6 +289,40 @@ export function ScheduleDeliverySection({
                 className: 'hw-hint',
                 children:
                   'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Triage Context Detail',
+              }),
+              jsxs('select', {
+                className: 'hw-select',
+                value: normalizeTriageContextDetail(draft.triageContextDetail),
+                onChange: (e) => {
+                  updateDraft({
+                    triageContextDetail: normalizeTriageContextDetail(e.target.value),
+                  })
+                },
+                'aria-label': `Triage context detail for ${routeId}`,
+                children: TRIAGE_CONTEXT_DETAIL_PRESETS.map((preset) =>
+                  jsx(
+                    'option',
+                    {
+                      value: preset.value,
+                      children: preset.label,
+                    },
+                    preset.value
+                  )
+                ),
+              }),
+              jsx('span', {
+                className: 'hw-hint',
+                children:
+                  'Controls snippet length during source ingestion and Daily Briefs, plus <reference_context> and auto-action preview budgets.',
               }),
             ],
           }),

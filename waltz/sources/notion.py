@@ -28,10 +28,10 @@ from waltz.sources.connector_port import (
     extract_connector_error,
     normalize_connector_tool_name,
 )
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH as MAX_SNIPPET_LENGTH
 
 NOTION_QUERY_DATABASE_TOOL = normalize_connector_tool_name("notion", "QUERY_DATABASE_WITH_FILTER")
 NOTION_FETCH_ROW_TOOL = normalize_connector_tool_name("notion", "FETCH_ROW")
-MAX_SNIPPET_LENGTH = 200
 VALID_NOTION_SORT_TIMESTAMPS: frozenset[str] = frozenset({"last_edited_time", "created_time"})
 
 _UUID_HYPHEN_RE = re.compile(
@@ -139,7 +139,11 @@ def _extract_due_property(properties: dict[str, Any], due_property: str) -> str:
     return ""
 
 
-def _extract_snippet(properties: dict[str, Any]) -> str:
+def _extract_snippet(
+    properties: dict[str, Any],
+    *,
+    max_length: int = MAX_SNIPPET_LENGTH,
+) -> str:
     parts: list[str] = []
     for key in sorted(properties):
         prop = properties[key]
@@ -164,7 +168,7 @@ def _extract_snippet(properties: dict[str, Any]) -> str:
                 ]
                 if names:
                     parts.append(f"{key}: {', '.join(names)}")
-    return " | ".join(parts)[:MAX_SNIPPET_LENGTH]
+    return " | ".join(parts)[: max(0, int(max_length))]
 
 
 def _extract_parent_database_id(raw: dict[str, Any]) -> str:
@@ -198,6 +202,7 @@ class NotionSource:
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_pages_per_db: int = 3,
         max_total_items: int = 100,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "notion",
     ) -> None:
         self.name = name
@@ -224,6 +229,7 @@ class NotionSource:
         self._max_results = max(1, int(max_results))
         self._max_pages_per_db = max(1, int(max_pages_per_db))
         self._max_total_items = max(1, int(max_total_items))
+        self._max_snippet_length = max(0, int(max_snippet_length))
         self._connector_alias, self._extra_params = resolve_connector_alias(
             connector_alias, extra_params
         )
@@ -246,7 +252,7 @@ class NotionSource:
         title = _extract_title_property(properties, self._title_property)
         status = _extract_status_property(properties, self._status_property)
         due_at = _extract_due_property(properties, self._due_property)
-        snippet = _extract_snippet(properties)
+        snippet = _extract_snippet(properties, max_length=self._max_snippet_length)
 
         last_edited_time = str(raw.get("last_edited_time") or "")
         created_time = str(raw.get("created_time") or "")

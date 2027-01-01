@@ -50,7 +50,7 @@ class TestPhoneSources(unittest.TestCase):
                         "id": "r1",
                         "title": "Pay rent",
                         "due": "2026-12-16T09:00:00Z",
-                        "notes": "n" * 250,
+                        "notes": "n" * 500,
                         "list": "Home",
                         "list_id": "l1",
                         "priority": 1,
@@ -89,7 +89,7 @@ class TestPhoneSources(unittest.TestCase):
         first = items[0]
         self.assertEqual(first.kind, "reminder")
         self.assertEqual(first.metadata["timestamp"], "2026-12-16T09:00:00Z")
-        self.assertEqual(len(first.metadata["snippet"]), 200)
+        self.assertEqual(len(first.metadata["snippet"]), 400)
         self.assertEqual(first.metadata["priority"], "1")
         self.assertEqual(items[1].metadata["timestamp"], "2026-12-20")
         self.assertTrue(items[1].metadata["all_day"])

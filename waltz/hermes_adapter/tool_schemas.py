@@ -260,6 +260,16 @@ WALTZ_CONFIGURE_SCHEMA: dict[str, Any] = {
                 "evaluation and optional idempotent background housekeeping)."
             ),
         },
+        "triage_context_detail": {
+            "type": "string",
+            "enum": ["low", "medium", "high"],
+            "default": "medium",
+            "description": (
+                "Context detail preset controlling source snippet caps, <reference_context> "
+                "budget, Daily Brief inbox snippets, and auto-action preview caps: "
+                "'low' (200 chars), 'medium' (400 chars, default), or 'high' (800 chars)."
+            ),
+        },
         "triage_timeout_sec": {
             "type": "integer",
             "minimum": 10,
@@ -496,6 +506,10 @@ WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "triage_instructions": {"type": ["string", "null"], "maxLength": 10000},
+                "triage_context_detail": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high"],
+                },
                 "triage_rules": {
                     "type": "array",
                     "maxItems": 100,
@@ -509,8 +523,9 @@ WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
             },
             "additionalProperties": False,
             "description": (
-                "Optional unsaved policy draft (triage_instructions, triage_rules, auto_actions) "
-                "validated with waltz_configure parity without writing to SQLite."
+                "Optional unsaved policy draft (triage_instructions, triage_context_detail, "
+                "triage_rules, auto_actions) validated with waltz_configure parity without "
+                "writing to SQLite."
             ),
         },
     },

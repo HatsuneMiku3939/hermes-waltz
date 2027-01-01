@@ -15,6 +15,7 @@ from waltz.kernel.models import (
     MAX_TRIAGE_TIMEOUT_SEC,
     MAX_WORKSPACE_DIR_LEN,
     MIN_TRIAGE_TIMEOUT_SEC,
+    VALID_TRIAGE_CONTEXT_DETAILS,
     VALID_TRIAGE_MODES,
 )
 
@@ -162,6 +163,17 @@ def validate_triage_mode(raw_mode: Any) -> str:
     if normalized not in VALID_TRIAGE_MODES:
         allowed = ", ".join(VALID_TRIAGE_MODES)
         raise ValueError(f"Invalid 'triage_mode': {raw_mode!r}. Must be one of: {allowed}.")
+    return normalized
+
+
+def validate_triage_context_detail(raw: Any) -> str:
+    """Validate triage_context_detail ('low', 'medium', or 'high')."""
+    allowed = ", ".join(VALID_TRIAGE_CONTEXT_DETAILS)
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"'triage_context_detail' must be one of: {allowed}.")
+    normalized = raw.strip().lower()
+    if normalized not in VALID_TRIAGE_CONTEXT_DETAILS:
+        raise ValueError(f"Invalid 'triage_context_detail': {raw!r}. Must be one of: {allowed}.")
     return normalized
 
 

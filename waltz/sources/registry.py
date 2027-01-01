@@ -14,7 +14,7 @@ from waltz.sources.generic_plugin import GenericPluginSource
 from waltz.sources.gmail import DEFAULT_GMAIL_QUERY, GmailSource
 from waltz.sources.googlecalendar import GoogleCalendarSource
 from waltz.sources.googletasks import GoogleTasksSource
-from waltz.sources.item_mapping import FieldMapping
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH, FieldMapping
 from waltz.sources.linear import LinearSource
 from waltz.sources.mcp_port import McpToolPort
 from waltz.sources.notion import NotionSource
@@ -22,6 +22,14 @@ from waltz.sources.phone import PhoneCalendarSource, PhoneRemindersSource
 from waltz.sources.plugin_port import PluginToolPort
 
 SourceFactory = Callable[..., SourceAdapter]
+
+
+def _extract_max_snippet_length(config: dict[str, Any]) -> int:
+    """Return a validated non-negative max_snippet_length override or MAX_SNIPPET_LENGTH."""
+    raw = config.get("max_snippet_length")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return MAX_SNIPPET_LENGTH
 
 
 def _extract_hosted_connector_options(
@@ -96,6 +104,7 @@ def _build_gmail(
         connector_alias=connector_alias,
         track_vanished=track_vanished,
         max_refetch_per_poll=max_refetch_per_poll,
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "gmail")),
     )
 
@@ -124,6 +133,7 @@ def _build_googletasks(
         connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "googletasks")),
     )
 
@@ -147,6 +157,7 @@ def _build_linear(
         connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", True)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "linear")),
     )
 
@@ -180,6 +191,7 @@ def _build_notion(
         connector_alias=connector_alias,
         track_vanished=bool(config.get("track_vanished", False)),
         max_refetch_per_poll=int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL)),
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "notion")),
     )
 
@@ -229,6 +241,7 @@ def _build_connector(
         params=params,
         field_mapping=field_mapping,
         clock=clock,
+        max_snippet_length=_extract_max_snippet_length(config),
     )
 
 
@@ -253,6 +266,7 @@ def _build_mcp(
         params=params,
         field_mapping=field_mapping,
         clock=clock,
+        max_snippet_length=_extract_max_snippet_length(config),
     )
 
 
@@ -273,6 +287,7 @@ def _build_plugin(
         params=params,
         field_mapping=field_mapping,
         clock=clock,
+        max_snippet_length=_extract_max_snippet_length(config),
     )
 
 
@@ -292,6 +307,7 @@ def _build_phone_reminders(
         max_results=int(config.get("max_results", 20)),
         wait_seconds=int(config.get("wait_seconds", 10)),
         status=str(config.get("status", "incomplete")),
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "phone_reminders")),
     )
 
@@ -311,6 +327,7 @@ def _build_phone_calendar(
         lookahead_hours=int(config.get("lookahead_hours", 24)),
         max_results=int(config.get("max_results", 20)),
         wait_seconds=int(config.get("wait_seconds", 10)),
+        max_snippet_length=_extract_max_snippet_length(config),
         name=str(config.get("name", "phone_calendar")),
     )
 
@@ -368,6 +385,7 @@ class SourceRegistry:
         clock: Clock | None = None,
         mcp_port: McpToolPort | None = None,
         plugin_port: PluginToolPort | None = None,
+        max_snippet_length: int | None = None,
     ) -> SourceAdapter:
         """Instantiate one SourceAdapter from a string name or config dict."""
         if isinstance(spec, str):
@@ -381,6 +399,9 @@ class SourceRegistry:
             config = {k: v for k, v in spec.items() if k != "type"}
         else:
             raise TypeError(f"Source spec must be str or dict, got {type(spec).__name__}")
+
+        if max_snippet_length is not None:
+            config["max_snippet_length"] = max_snippet_length
 
         factory = self._factories.get(source_type)
         if factory is None:
@@ -405,6 +426,7 @@ class SourceRegistry:
         clock: Clock | None = None,
         mcp_port: McpToolPort | None = None,
         plugin_port: PluginToolPort | None = None,
+        max_snippet_length: int | None = None,
     ) -> list[SourceAdapter]:
         """Instantiate an ordered list of SourceAdapters (empty list is valid)."""
         return [
@@ -414,6 +436,7 @@ class SourceRegistry:
                 clock=clock,
                 mcp_port=mcp_port,
                 plugin_port=plugin_port,
+                max_snippet_length=max_snippet_length,
             )
             for spec in specs
         ]

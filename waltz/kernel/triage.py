@@ -12,12 +12,16 @@ from waltz.kernel.formatting import UNTRUSTED_CLOSE, sanitize_single_line
 from waltz.kernel.ingestion import IngestStageResult
 from waltz.kernel.lifecycle import is_item_inactive
 from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
+    TRIAGE_CONTEXT_PRESETS,
     InboxItem,
     RouteConfig,
+    TriageContextPreset,
     TriageDecision,
     normalize_remind_before_map,
+    resolve_triage_context_preset,
 )
 from waltz.kernel.ports import FilterPort
 from waltz.kernel.schedule import extract_remind_before_target
@@ -26,25 +30,15 @@ from waltz.kernel.wake_trace import build_triage_ran_trace
 
 REFERENCE_OPEN = "<reference_context>"
 REFERENCE_CLOSE = "</reference_context>"
-_MAX_REFERENCE_CONTEXT_CHARS = 2000
-_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS = 200
-_MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS = 2000
+_DEFAULT_PRESET = TRIAGE_CONTEXT_PRESETS[DEFAULT_TRIAGE_CONTEXT_DETAIL]
+_MAX_REFERENCE_CONTEXT_CHARS = _DEFAULT_PRESET.reference_context_max_chars
+_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS = _DEFAULT_PRESET.auto_action_instruction_chars
+_MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS = _DEFAULT_PRESET.auto_actions_context_chars
+_REFERENCE_PRIORITY_KEYS: tuple[str, ...] = ("upcoming_items", "related_items", "pending_timers")
 
 
-def _format_reference_context(
-    ref_ctx: dict[str, Any],
-    *,
-    max_chars: int = _MAX_REFERENCE_CONTEXT_CHARS,
-) -> str:
-    """Serialize non-empty reference_context into a bounded, tag-escaped XML block."""
-    payload: dict[str, Any] = {}
-    for key in ("upcoming_items", "related_items", "pending_timers"):
-        entries = ref_ctx.get(key)
-        if isinstance(entries, list) and entries:
-            payload[key] = entries
-    if not payload:
-        return ""
-
+def _serialize_safe_reference_json(payload: dict[str, Any]) -> str:
+    """Serialize reference payload as compact tag-escaped JSON."""
     raw_body = json.dumps(
         payload,
         sort_keys=True,
@@ -52,15 +46,94 @@ def _format_reference_context(
         separators=(",", ":"),
         default=str,
     )
-    safe_body = raw_body.replace(REFERENCE_CLOSE, "&lt;/reference_context&gt;").replace(
+    return raw_body.replace(REFERENCE_CLOSE, "&lt;/reference_context&gt;").replace(
         UNTRUSTED_CLOSE, "&lt;/untrusted_external_excerpt&gt;"
     )
+
+
+def _compact_oversized_reference_entry(
+    entry: Any,
+    *,
+    key: str,
+    inner_cap: int,
+) -> dict[str, Any] | None:
+    """Try a compact fallback for an oversized first item by dropping optional fields and truncating title."""
+    if not isinstance(entry, dict):
+        return None
+    compact = {k: v for k, v in entry.items() if k not in ("snippet", "participants")}
+    if len(_serialize_safe_reference_json({key: [compact]})) <= inner_cap:
+        return compact
+
+    raw_title = compact.get("title")
+    if not isinstance(raw_title, str) or not raw_title:
+        return None
+
+    empty_title_candidate = {**compact, "title": ""}
+    if len(_serialize_safe_reference_json({key: [empty_title_candidate]})) > inner_cap:
+        return None
+
+    def _titled(length: int) -> dict[str, Any]:
+        if length >= len(raw_title):
+            truncated = raw_title
+        elif length > 3:
+            truncated = raw_title[: length - 3].rstrip() + "..."
+        else:
+            truncated = raw_title[:length]
+        return {**compact, "title": truncated}
+
+    lo = 0
+    hi = len(raw_title)
+    best = empty_title_candidate
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = _titled(mid)
+        if len(_serialize_safe_reference_json({key: [candidate]})) <= inner_cap:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _format_reference_context(
+    ref_ctx: dict[str, Any],
+    *,
+    max_chars: int = _MAX_REFERENCE_CONTEXT_CHARS,
+) -> str:
+    """Priority-pack reference_context into a valid-JSON, bounded, tag-escaped XML block."""
     overhead = len(REFERENCE_OPEN) + len(REFERENCE_CLOSE) + 2
     inner_cap = max(0, max_chars - overhead)
-    if len(safe_body) > inner_cap:
-        safe_body = (
-            safe_body[: inner_cap - 3].rstrip() + "..." if inner_cap > 3 else safe_body[:inner_cap]
-        )
+    if inner_cap <= 2:
+        return ""
+
+    packed: dict[str, list[Any]] = {}
+    for key in _REFERENCE_PRIORITY_KEYS:
+        entries = ref_ctx.get(key)
+        if not isinstance(entries, list) or not entries:
+            continue
+        section_items: list[Any] = []
+        for entry in entries:
+            candidate_section = [*section_items, entry]
+            candidate_payload = {**packed, key: candidate_section}
+            if len(_serialize_safe_reference_json(candidate_payload)) <= inner_cap:
+                section_items = candidate_section
+                continue
+            if not packed and not section_items:
+                compact_entry = _compact_oversized_reference_entry(
+                    entry,
+                    key=key,
+                    inner_cap=inner_cap,
+                )
+                if compact_entry is None:
+                    break
+                section_items = [compact_entry]
+            break
+        if section_items:
+            packed[key] = section_items
+
+    if not packed:
+        return ""
+    safe_body = _serialize_safe_reference_json(packed)
     return f"{REFERENCE_OPEN}\n{safe_body}\n{REFERENCE_CLOSE}"
 
 
@@ -99,6 +172,7 @@ def _format_triage_auto_actions_section(
     matched_actions: list[dict[str, Any]],
     *,
     max_chars: int = _MAX_TRIAGE_AUTO_ACTIONS_CONTEXT_CHARS,
+    max_instruction_chars: int = _MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS,
 ) -> str:
     """Format matched enabled auto_actions as a compact, bounded triage context section."""
     if not matched_actions:
@@ -123,7 +197,7 @@ def _format_triage_auto_actions_section(
         sources_label = ", ".join(sources) if sources else "all sources"
         preview = sanitize_single_line(
             action.get("instruction"),
-            max_chars=_MAX_TRIAGE_AUTO_ACTION_INSTRUCTION_CHARS,
+            max_chars=max_instruction_chars,
         )
         id_part = f"id={rule_id}, " if rule_id else ""
         line = f"- [{title}] ({id_part}sources={sources_label}): {preview}"
@@ -144,8 +218,13 @@ def _format_triage_auto_actions_section(
 def _compose_triage_context(
     route_settings: dict[str, Any],
     changed_items: list[InboxItem],
+    *,
+    preset: TriageContextPreset | None = None,
 ) -> str:
     """Compose triage_instructions, source-matched triage_rules, and enabled auto_actions."""
+    effective_preset = preset or resolve_triage_context_preset(
+        route_settings.get("triage_context_detail")
+    )
     triage_instructions = str(route_settings.get("triage_instructions", "") or "").strip()
     present_sources = {
         item.source.strip().lower() for item in changed_items if item.source and item.source.strip()
@@ -166,7 +245,11 @@ def _compose_triage_context(
         for rule in matched_rules:
             rule_lines.append(f"- [{rule['title'].strip()}]: {rule['instruction'].strip()}")
         sections.append("\n".join(rule_lines))
-    auto_actions_section = _format_triage_auto_actions_section(matched_auto_actions)
+    auto_actions_section = _format_triage_auto_actions_section(
+        matched_auto_actions,
+        max_chars=effective_preset.auto_actions_context_chars,
+        max_instruction_chars=effective_preset.auto_action_instruction_chars,
+    )
     if auto_actions_section:
         sections.append(auto_actions_section)
     return "\n".join(sections)
@@ -211,19 +294,27 @@ def build_triage_context(
     trigger: str,
     changed_items: list[InboxItem],
     reference_context: dict[str, Any] | None = None,
+    *,
+    preset: TriageContextPreset | None = None,
 ) -> str:
     """Build Stage 3 triage context summary for a route and changed items."""
+    effective_preset = preset or resolve_triage_context_preset(
+        route.settings.get("triage_context_detail")
+    )
     sources = sorted({item.source for item in changed_items})
     base = (
         f"route={route.route_id} trigger={trigger} "
         f"changed_items={len(changed_items)} sources={','.join(sources)}"
     )
     parts = [base]
-    composed = _compose_triage_context(route.settings, changed_items)
+    composed = _compose_triage_context(route.settings, changed_items, preset=effective_preset)
     if composed:
         parts.append(composed)
     if reference_context:
-        formatted_ref = _format_reference_context(reference_context)
+        formatted_ref = _format_reference_context(
+            reference_context,
+            max_chars=effective_preset.reference_context_max_chars,
+        )
         if formatted_ref:
             parts.append(formatted_ref)
     return "\n".join(parts)
@@ -286,12 +377,20 @@ def _build_reference_context_for_triage(
     changed_items: list[InboxItem],
     *,
     started_dt: datetime,
+    preset: TriageContextPreset | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
+    effective_preset = preset or resolve_triage_context_preset(
+        route.settings.get("triage_context_detail")
+    )
     ref_ctx = store.build_reference_context(
         route.route_id,
         changed_items=changed_items,
         now_utc=started_dt,
+        max_upcoming=effective_preset.reference_max_upcoming,
+        max_related=effective_preset.reference_max_related,
+        max_timers=effective_preset.reference_max_timers,
         route_timezone=route.timezone,
+        max_snippet_chars=effective_preset.reference_snippet_chars,
     )
     ref_ctx_counts = {
         k: len(ref_ctx.get(src_k, []))
@@ -376,10 +475,13 @@ def run_triage_stage(
     triage_provider = str(settings.get("triage_provider") or "").strip()
     workspace_dir = str(settings.get("workspace_dir") or "").strip()
 
+    preset = resolve_triage_context_preset(settings.get("triage_context_detail"))
     ref_ctx, ref_ctx_counts = _build_reference_context_for_triage(
-        store, route, changed_items, started_dt=started_dt
+        store, route, changed_items, started_dt=started_dt, preset=preset
     )
-    context_summary = build_triage_context(route, trigger, changed_items, reference_context=ref_ctx)
+    context_summary = build_triage_context(
+        route, trigger, changed_items, reference_context=ref_ctx, preset=preset
+    )
     try:
         triage_decision = call_filter_triage(
             filter_port,

@@ -15,6 +15,7 @@ from waltz.sources.validation.route_settings import (
     validate_quiet_hours,
     validate_sources,
     validate_timezone,
+    validate_triage_context_detail,
     validate_triage_enabled,
     validate_triage_instructions,
     validate_triage_mode,
@@ -75,6 +76,7 @@ def apply_route_update(
         "brief_instructions",
         "triage_enabled",
         "triage_mode",
+        "triage_context_detail",
         "triage_timeout_sec",
         "triage_model",
         "triage_provider",
@@ -137,6 +139,11 @@ def apply_route_update(
         if "triage_mode" in merged_input
         else existing_settings["triage_mode"]
     )
+    triage_context_detail = (
+        validate_triage_context_detail(merged_input["triage_context_detail"])
+        if "triage_context_detail" in merged_input
+        else existing_settings["triage_context_detail"]
+    )
     triage_timeout_sec = (
         validate_triage_timeout_sec(merged_input["triage_timeout_sec"])
         if "triage_timeout_sec" in merged_input
@@ -188,6 +195,7 @@ def apply_route_update(
             "brief_instructions": brief_instructions,
             "triage_enabled": triage_enabled,
             "triage_mode": triage_mode,
+            "triage_context_detail": triage_context_detail,
             "triage_timeout_sec": triage_timeout_sec,
             "triage_model": triage_model,
             "triage_provider": triage_provider,

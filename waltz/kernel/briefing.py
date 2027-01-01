@@ -17,7 +17,14 @@ from waltz.kernel.formatting import (
 )
 from waltz.kernel.ingestion import SourcePollOutcome
 from waltz.kernel.lifecycle import is_item_inactive
-from waltz.kernel.models import InboxItem, RouteConfig, SourceError
+from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
+    TRIAGE_CONTEXT_PRESETS,
+    InboxItem,
+    RouteConfig,
+    SourceError,
+    resolve_triage_context_preset,
+)
 from waltz.kernel.ports import SourceAdapter
 from waltz.kernel.schedule import (
     AllDaySchedule,
@@ -35,6 +42,9 @@ _DAILY_BRIEF_MAX_INBOX = 15
 _DAILY_BRIEF_MAX_TIMERS = 10
 _DAILY_BRIEF_MAX_SOURCES = 30
 _DAILY_BRIEF_MAX_COVERAGE_NOTES = 20
+_DEFAULT_BRIEF_SNIPPET_CHARS = TRIAGE_CONTEXT_PRESETS[
+    DEFAULT_TRIAGE_CONTEXT_DETAIL
+].max_snippet_length
 
 _VALID_BRIEF_SOURCE_STATUSES = frozenset({"ok", "error", "not_polled", "unknown"})
 
@@ -108,7 +118,11 @@ def _compact_brief_upcoming_item(
     )
 
 
-def _sanitize_brief_inbox_entry(raw: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_brief_inbox_entry(
+    raw: dict[str, Any],
+    *,
+    max_snippet_chars: int = _DEFAULT_BRIEF_SNIPPET_CHARS,
+) -> dict[str, Any]:
     """Return a strictly bounded active inbox dict for Daily Brief context."""
     return {
         "source": sanitize_single_line(raw.get("source"), max_chars=MAX_BRIEF_SOURCE_CHARS),
@@ -117,11 +131,17 @@ def _sanitize_brief_inbox_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "title": sanitize_single_line(raw.get("title"), max_chars=160),
         "sender": sanitize_single_line(raw.get("sender"), max_chars=120),
         "timestamp": sanitize_single_line(raw.get("timestamp"), max_chars=80),
-        "snippet": sanitize_single_line(raw.get("snippet"), max_chars=200),
+        "snippet": sanitize_single_line(
+            raw.get("snippet"), max_chars=max(0, int(max_snippet_chars))
+        ),
     }
 
 
-def _compact_brief_inbox_item(item: InboxItem) -> dict[str, Any]:
+def _compact_brief_inbox_item(
+    item: InboxItem,
+    *,
+    max_snippet_chars: int = _DEFAULT_BRIEF_SNIPPET_CHARS,
+) -> dict[str, Any]:
     """Build a bounded active inbox summary for Daily Brief context."""
     meta = item.metadata or {}
     return _sanitize_brief_inbox_entry(
@@ -133,7 +153,8 @@ def _compact_brief_inbox_item(item: InboxItem) -> dict[str, Any]:
             "sender": meta.get("sender") or meta.get("organizer"),
             "timestamp": meta.get("timestamp") or meta.get("start") or meta.get("due_at"),
             "snippet": meta.get("snippet") or meta.get("summary"),
-        }
+        },
+        max_snippet_chars=max_snippet_chars,
     )
 
 
@@ -286,6 +307,8 @@ def _collect_polled_upcoming_candidates(
 def _collect_brief_inbox_items(
     deduped_polled: dict[tuple[str, str], InboxItem],
     upcoming_seen_keys: set[tuple[str, str]],
+    *,
+    max_snippet_chars: int = _DEFAULT_BRIEF_SNIPPET_CHARS,
 ) -> tuple[list[dict[str, Any]], int, bool]:
     """Build bounded active non-calendar inbox items not already listed in upcoming_events."""
     candidates: list[dict[str, Any]] = []
@@ -296,7 +319,7 @@ def _collect_brief_inbox_items(
             continue
         if item.kind == "calendar_event":
             continue
-        candidates.append(_compact_brief_inbox_item(item))
+        candidates.append(_compact_brief_inbox_item(item, max_snippet_chars=max_snippet_chars))
 
     total = len(candidates)
     return candidates[:_DAILY_BRIEF_MAX_INBOX], total, total > _DAILY_BRIEF_MAX_INBOX
@@ -409,7 +432,11 @@ def _build_brief_coverage_notes(
     return notes[:_DAILY_BRIEF_MAX_COVERAGE_NOTES]
 
 
-def sanitize_brief_sections_for_payload(brief_context: dict[str, Any]) -> dict[str, list[Any]]:
+def sanitize_brief_sections_for_payload(
+    brief_context: dict[str, Any],
+    *,
+    max_snippet_chars: int = _DEFAULT_BRIEF_SNIPPET_CHARS,
+) -> dict[str, list[Any]]:
     """Return bounded, sanitized Daily Brief sections ready for payload rendering."""
     sections: dict[str, list[Any]] = {}
     coverage_notes = brief_context.get("coverage_notes")
@@ -425,7 +452,11 @@ def sanitize_brief_sections_for_payload(brief_context: dict[str, Any]) -> dict[s
     dict_sections: tuple[tuple[str, int, Callable[[dict[str, Any]], dict[str, Any]]], ...] = (
         ("source_health", _DAILY_BRIEF_MAX_SOURCES, _sanitize_brief_source_health_entry),
         ("upcoming_events", _DAILY_BRIEF_MAX_UPCOMING, _sanitize_brief_upcoming_entry),
-        ("active_inbox_items", _DAILY_BRIEF_MAX_INBOX, _sanitize_brief_inbox_entry),
+        (
+            "active_inbox_items",
+            _DAILY_BRIEF_MAX_INBOX,
+            lambda entry: _sanitize_brief_inbox_entry(entry, max_snippet_chars=max_snippet_chars),
+        ),
         ("pending_timers", _DAILY_BRIEF_MAX_TIMERS, _sanitize_brief_timer_entry),
     )
     for section_key, max_items, sanitizer in dict_sections:
@@ -647,8 +678,11 @@ def build_daily_brief_context(
     upcoming_events = [entry[3] for entry in selected_upcoming]
     upcoming_seen_keys = {(entry[1], entry[2]) for entry in selected_upcoming}
 
+    preset = resolve_triage_context_preset(route.settings.get("triage_context_detail"))
     active_inbox_items, active_inbox_total, active_inbox_truncated = _collect_brief_inbox_items(
-        deduped_polled, upcoming_seen_keys
+        deduped_polled,
+        upcoming_seen_keys,
+        max_snippet_chars=preset.max_snippet_length,
     )
     pending_timers, pending_timers_total, pending_timers_truncated = _collect_brief_pending_timers(
         store, route.route_id

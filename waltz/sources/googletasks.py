@@ -24,10 +24,10 @@ from waltz.sources.connector_port import (
     extract_connector_error,
     normalize_connector_tool_name,
 )
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH as MAX_SNIPPET_LENGTH
 
 GOOGLETASKS_LIST_ALL_TASKS_TOOL = normalize_connector_tool_name("googletasks", "LIST_ALL_TASKS")
 GOOGLETASKS_GET_TASK_TOOL = normalize_connector_tool_name("googletasks", "GET_TASK")
-MAX_SNIPPET_LENGTH = 200
 
 
 def _extract_tasks_payload(response: Any) -> tuple[list[dict[str, Any]] | None, bool | None]:
@@ -94,6 +94,7 @@ class GoogleTasksSource:
         track_vanished: bool = True,
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_total_items: int = 100,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "googletasks",
     ) -> None:
         self.name = name
@@ -109,6 +110,7 @@ class GoogleTasksSource:
         )
         self._max_results = max(1, int(max_results))
         self._max_total_items = max(1, int(max_total_items))
+        self._max_snippet_length = max(0, int(max_snippet_length))
         self._connector_alias, self._extra_params = resolve_connector_alias(
             connector_alias, extra_params
         )
@@ -144,7 +146,7 @@ class GoogleTasksSource:
         normalized_due_at = parsed_due_date.isoformat() if parsed_due_date is not None else due
         parent = str(raw.get("parent") or "")
         notes = str(raw.get("notes") or "")
-        snippet = notes[:MAX_SNIPPET_LENGTH]
+        snippet = notes[: self._max_snippet_length]
 
         stable_fields = {
             "id": task_id,

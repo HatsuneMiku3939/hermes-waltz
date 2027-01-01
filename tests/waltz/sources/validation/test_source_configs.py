@@ -404,6 +404,24 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
                         validate_source_configs({source_name: {field: bad_value}}, available)
                     self.assertIn(f"source_configs.{source_name}.{field}", str(ctx.exception))
 
+    def test_validate_source_configs_rejects_max_snippet_length(self) -> None:
+        available = SourceRegistry().available_types()
+        for source_name, bad_val in (
+            ("gmail", 5000),
+            ("gmail", None),
+            ("notion", 800),
+            ("phone_reminders", 200),
+        ):
+            with self.subTest(source=source_name, bad_val=bad_val):
+                with self.assertRaises(ValueError) as ctx:
+                    validate_source_configs(
+                        {source_name: {"max_snippet_length": bad_val}},
+                        available,
+                    )
+                msg = str(ctx.exception)
+                self.assertIn(f"source_configs.{source_name}.max_snippet_length", msg)
+                self.assertIn("triage_context_detail", msg)
+
 
 class TestDeepMergeSourceConfigs(unittest.TestCase):
     def test_promotes_legacy_connector_alias_without_mutating_existing(self) -> None:

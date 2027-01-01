@@ -8,7 +8,13 @@ from datetime import datetime
 from typing import Any
 
 from waltz.kernel.formatting import UNTRUSTED_CLOSE, UNTRUSTED_OPEN
-from waltz.kernel.models import InboxItem, RouteConfig, TriageDecision, compute_snapshot_hash
+from waltz.kernel.models import (
+    InboxItem,
+    RouteConfig,
+    TriageDecision,
+    compute_snapshot_hash,
+    resolve_triage_context_preset,
+)
 from waltz.kernel.payload import (
     PayloadSynthesisInput,
     compute_digest_hash,
@@ -26,7 +32,7 @@ MAX_PREVIEW_ITEMS = 10
 MAX_LIST_INBOX_LIMIT = 50
 MAX_QUERY_CHARS = 200
 ALLOWED_DRAFT_SETTINGS_KEYS: frozenset[str] = frozenset(
-    {"triage_instructions", "triage_rules", "auto_actions"}
+    {"triage_instructions", "triage_rules", "auto_actions", "triage_context_detail"}
 )
 
 _REPLAY_ITEM_STATUSES: frozenset[str] = frozenset({"changed", "remind_due"})
@@ -341,14 +347,38 @@ def preview_triage(
         )
 
     started_iso = format_utc_timestamp(now_utc)
-    snapshot = store.load_reference_context_snapshot(
+    baseline_preset = resolve_triage_context_preset(route.settings.get("triage_context_detail"))
+    baseline_snapshot = store.load_reference_context_snapshot(
         route.route_id,
         now_utc=now_utc,
+        max_timers=baseline_preset.reference_max_timers,
         route_timezone=route.timezone,
+        max_snippet_chars=baseline_preset.reference_snippet_chars,
+    )
+    draft_preset = (
+        resolve_triage_context_preset(draft_route.settings.get("triage_context_detail"))
+        if draft_route is not None
+        else None
+    )
+    draft_ref_snapshot = (
+        baseline_snapshot
+        if draft_preset is None or draft_preset == baseline_preset
+        else store.load_reference_context_snapshot(
+            route.route_id,
+            now_utc=now_utc,
+            max_timers=draft_preset.reference_max_timers,
+            route_timezone=route.timezone,
+            max_snippet_chars=draft_preset.reference_snippet_chars,
+        )
     )
     results: list[ItemPreviewResult] = []
     for item in items:
-        reference_context = snapshot.assemble(changed_items=[item])
+        reference_context = baseline_snapshot.assemble(
+            changed_items=[item],
+            max_upcoming=baseline_preset.reference_max_upcoming,
+            max_related=baseline_preset.reference_max_related,
+            max_timers=baseline_preset.reference_max_timers,
+        )
         digest_hash = compute_digest_hash(
             route_id=route.route_id,
             changed_items=[item],
@@ -365,15 +395,25 @@ def preview_triage(
             started_iso=started_iso,
             digest_hash=digest_hash,
         )
-        if draft_route is None:
+        if draft_route is None or draft_preset is None:
             results.append(ItemPreviewResult(item=item, preview=baseline, diff=None))
             continue
 
+        draft_reference_context = (
+            reference_context
+            if draft_preset == baseline_preset
+            else draft_ref_snapshot.assemble(
+                changed_items=[item],
+                max_upcoming=draft_preset.reference_max_upcoming,
+                max_related=draft_preset.reference_max_related,
+                max_timers=draft_preset.reference_max_timers,
+            )
+        )
         draft_snapshot = _build_item_snapshot(
             store,
             draft_route,
             item,
-            reference_context=reference_context,
+            reference_context=draft_reference_context,
             started_iso=started_iso,
             digest_hash=digest_hash,
         )

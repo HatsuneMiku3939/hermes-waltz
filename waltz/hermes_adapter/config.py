@@ -6,12 +6,13 @@ import json
 from typing import Any
 
 from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
     MAX_TRIAGE_TIMEOUT_SEC,
     MIN_TRIAGE_TIMEOUT_SEC,
 )
-from waltz.sources.validation import validate_triage_mode
+from waltz.sources.validation import validate_triage_context_detail, validate_triage_mode
 
 
 def _parse_hermes_bin(raw: Any) -> str:
@@ -25,6 +26,13 @@ def parse_default_triage_mode(raw: Any) -> str:
         return validate_triage_mode(raw)
     except ValueError:
         return DEFAULT_TRIAGE_MODE
+
+
+def parse_default_triage_context_detail(raw: Any) -> str:
+    try:
+        return validate_triage_context_detail(raw)
+    except ValueError:
+        return DEFAULT_TRIAGE_CONTEXT_DETAIL
 
 
 def parse_default_triage_timeout_sec(raw: Any) -> int:
@@ -99,11 +107,14 @@ def _source_config_signature(
     sources: tuple[str, ...],
     source_configs: dict[str, Any] | None,
     custom_sources: list[dict[str, Any]] | None = None,
-) -> tuple[tuple[str, ...], str, str]:
+    *,
+    max_snippet_length: int | None = None,
+) -> tuple[tuple[str, ...], str, str, int | None]:
     normalized_configs = source_configs if isinstance(source_configs, dict) else {}
     normalized_custom = custom_sources if isinstance(custom_sources, list) else []
     return (
         tuple(sources),
         json.dumps(normalized_configs, sort_keys=True, default=str),
         json.dumps(normalized_custom, sort_keys=True, default=str),
+        max_snippet_length,
     )

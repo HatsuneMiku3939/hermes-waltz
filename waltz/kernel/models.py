@@ -213,7 +213,73 @@ DEFAULT_QUIET_HOURS_START = "23:00"
 DEFAULT_QUIET_HOURS_END = "07:00"
 DEFAULT_TRIAGE_MODE = "light"
 VALID_TRIAGE_MODES: tuple[str, ...] = ("light", "full")
+DEFAULT_TRIAGE_CONTEXT_DETAIL = "medium"
+VALID_TRIAGE_CONTEXT_DETAILS: tuple[str, ...] = ("low", "medium", "high")
 DEFAULT_TRIAGE_TIMEOUT_SEC = 300
+
+
+@dataclass(frozen=True)
+class TriageContextPreset:
+    """Preset budgets for snippet length, reference context packing, and auto-action previews."""
+
+    name: str
+    max_snippet_length: int
+    reference_context_max_chars: int
+    reference_max_upcoming: int
+    reference_max_related: int
+    reference_max_timers: int
+    reference_snippet_chars: int
+    auto_action_instruction_chars: int
+    auto_actions_context_chars: int
+
+
+TRIAGE_CONTEXT_PRESETS: dict[str, TriageContextPreset] = {
+    "low": TriageContextPreset(
+        name="low",
+        max_snippet_length=200,
+        reference_context_max_chars=1500,
+        reference_max_upcoming=5,
+        reference_max_related=3,
+        reference_max_timers=3,
+        reference_snippet_chars=120,
+        auto_action_instruction_chars=160,
+        auto_actions_context_chars=1500,
+    ),
+    "medium": TriageContextPreset(
+        name="medium",
+        max_snippet_length=400,
+        reference_context_max_chars=3000,
+        reference_max_upcoming=10,
+        reference_max_related=5,
+        reference_max_timers=5,
+        reference_snippet_chars=160,
+        auto_action_instruction_chars=300,
+        auto_actions_context_chars=3000,
+    ),
+    "high": TriageContextPreset(
+        name="high",
+        max_snippet_length=800,
+        reference_context_max_chars=6000,
+        reference_max_upcoming=15,
+        reference_max_related=10,
+        reference_max_timers=10,
+        reference_snippet_chars=300,
+        auto_action_instruction_chars=500,
+        auto_actions_context_chars=6000,
+    ),
+}
+
+
+def resolve_triage_context_preset(raw: Any) -> TriageContextPreset:
+    """Resolve a triage_context_detail setting to its preset, defaulting to 'medium'."""
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        preset = TRIAGE_CONTEXT_PRESETS.get(normalized)
+        if preset is not None:
+            return preset
+    return TRIAGE_CONTEXT_PRESETS[DEFAULT_TRIAGE_CONTEXT_DETAIL]
+
+
 MIN_TRIAGE_TIMEOUT_SEC = 10
 MAX_TRIAGE_TIMEOUT_SEC = 1800
 MAX_INSTRUCTIONS_LEN = 10_000
@@ -256,6 +322,7 @@ def default_route_settings() -> dict[str, Any]:
         "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
         "triage_enabled": True,
         "triage_mode": DEFAULT_TRIAGE_MODE,
+        "triage_context_detail": DEFAULT_TRIAGE_CONTEXT_DETAIL,
         "triage_timeout_sec": DEFAULT_TRIAGE_TIMEOUT_SEC,
         "triage_model": "",
         "triage_provider": "",
@@ -444,6 +511,8 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         allowed = ", ".join(VALID_TRIAGE_MODES)
         raise ValueError(f"Invalid 'triage_mode': {raw_triage_mode!r}. Must be one of: {allowed}.")
 
+    triage_context_detail = resolve_triage_context_preset(raw.get("triage_context_detail")).name
+
     raw_triage_timeout = raw.get("triage_timeout_sec")
     if isinstance(raw_triage_timeout, bool) or not isinstance(raw_triage_timeout, int):
         triage_timeout_sec = DEFAULT_TRIAGE_TIMEOUT_SEC
@@ -486,6 +555,7 @@ def normalize_route_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         "brief_instructions": brief_instructions,
         "triage_enabled": triage_enabled,
         "triage_mode": triage_mode,
+        "triage_context_detail": triage_context_detail,
         "triage_timeout_sec": triage_timeout_sec,
         "triage_model": triage_model,
         "triage_provider": triage_provider,

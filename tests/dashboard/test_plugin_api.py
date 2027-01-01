@@ -207,6 +207,7 @@ class TestWaltzDashboardService(unittest.TestCase):
                 "brief_instructions": DEFAULT_BRIEF_INSTRUCTIONS,
                 "triage_enabled": True,
                 "triage_mode": "light",
+                "triage_context_detail": "medium",
                 "triage_timeout_sec": 300,
                 "triage_model": "",
                 "triage_provider": "",
@@ -758,6 +759,27 @@ class TestWaltzDashboardRouter(unittest.TestCase):
             json={"source_configs": {"gmail": {"extra_params": "not-a-dict"}}},
         )
         self.assertEqual(bad_extra.status_code, 400)
+
+    def test_fastapi_triage_context_detail_round_trip_and_validation(self) -> None:
+        ok_resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"triage_context_detail": "high"},
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(ok_resp.json()["route"]["settings"]["triage_context_detail"], "high")
+
+        overview = self.client.get("/api/plugins/hermes-waltz/overview")
+        self.assertEqual(overview.status_code, 200)
+        self.assertEqual(
+            overview.json()["routes"][0]["route"]["settings"]["triage_context_detail"],
+            "high",
+        )
+
+        bad_resp = self.client.put(
+            "/api/plugins/hermes-waltz/routes/personal",
+            json={"triage_context_detail": "invalid"},
+        )
+        self.assertEqual(bad_resp.status_code, 400)
 
     def test_fastapi_track_vanished_and_max_refetch_round_trip(self) -> None:
         resp = self.client.put(

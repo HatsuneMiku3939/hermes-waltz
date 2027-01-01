@@ -7,7 +7,12 @@ from typing import Any
 
 from waltz.kernel.models import InboxItem
 from waltz.kernel.ports import Clock, SystemClock
-from waltz.sources.item_mapping import FieldMapping, discover_items, normalize_mapped_items
+from waltz.sources.item_mapping import (
+    MAX_SNIPPET_LENGTH,
+    FieldMapping,
+    discover_items,
+    normalize_mapped_items,
+)
 from waltz.sources.tool_policy import extract_tool_error
 
 
@@ -26,12 +31,14 @@ class _GenericToolSource:
         params: dict[str, Any] | None = None,
         field_mapping: FieldMapping | None = None,
         clock: Clock | None = None,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
     ) -> None:
         self.name = name.strip()
         self._tool = tool.strip()
         self._params: dict[str, Any] = dict(params) if isinstance(params, dict) else {}
         self._mapping = field_mapping if field_mapping is not None else FieldMapping()
         self._clock: Clock = clock if clock is not None else SystemClock()
+        self._max_snippet_length = max(0, int(max_snippet_length))
 
     def _validate_policy(self) -> dict[str, Any] | None:
         return None
@@ -79,6 +86,7 @@ class _GenericToolSource:
                 source_name=self.name,
                 item_kind=self._item_kind,
                 mapping=self._mapping,
+                max_snippet_length=self._max_snippet_length,
             )
             return inbox_items, None
         except Exception as exc:

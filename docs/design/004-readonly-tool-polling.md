@@ -68,7 +68,7 @@ Every plain MCP or plugin tool configured in `custom_sources` must pass determin
 
 - **Profile binding**: Every tool dispatch executes inside `bind_profile_scope(self._owner_home)` without mutating `os.environ`, ensuring `ctx.call_mcp` and `ctx.dispatch_tool` resolve credentials and `mcp_allowlist` against the owning profile only.
 - **Error redaction**: All adapter errors, exceptions, and invalid-response diagnostics pass through a shared secret-redaction and single-line truncation helper before entering `source_errors`, logs, or briefings.
-- **Untrusted output bounds**: Tool outputs are untrusted external data. Shared item normalization caps item count per poll (`MAX_ITEMS_PER_POLL = 200`), `item_id` length (`MAX_ID_LENGTH = 256`), `title` length (`MAX_TITLE_LENGTH = 300`), `snippet` length (`MAX_SNIPPET_LENGTH = 200`), and `participants` count (`MAX_PARTICIPANTS = 15`). Triage continues wrapping every `InboxItem` inside `<untrusted_external_excerpt>`.
+- **Untrusted output bounds**: Tool outputs are untrusted external data. Shared item normalization caps item count per poll (`MAX_ITEMS_PER_POLL = 200`), `item_id` length (`MAX_ID_LENGTH = 256`), `title` length (`MAX_TITLE_LENGTH = 300`), `snippet` length (default `MAX_SNIPPET_LENGTH = 400`, configurable per route via `triage_context_detail` preset `low`=200 / `medium`=400 / `high`=800), and `participants` count (`MAX_PARTICIPANTS = 15`). Triage continues wrapping every `InboxItem` inside `<untrusted_external_excerpt>`.
 
 ---
 

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_TRIAGE_CONTEXT_DETAIL,
   MAX_AUTO_ACTION_INSTRUCTION,
   MAX_AUTO_ACTION_TITLE,
   MAX_AUTO_ACTIONS,
@@ -11,6 +12,8 @@ import {
   MAX_TRIAGE_TIMEOUT_SEC,
   MAX_WORKSPACE_DIR,
   MIN_TRIAGE_TIMEOUT_SEC,
+  TRIAGE_CONTEXT_DETAIL_OPTIONS,
+  normalizeTriageContextDetail,
 } from '../../constants.mjs'
 import {
   extractHostedConnectorAlias,
@@ -587,9 +590,21 @@ function validateTriageAndActionSettings(draft) {
     return { ok: false, error: 'Triage provider must not start with "-".' }
   }
 
+  const rawContextDetail =
+    draft.triageContextDetail === undefined || draft.triageContextDetail === null
+      ? DEFAULT_TRIAGE_CONTEXT_DETAIL
+      : normalizeTriageContextDetail(draft.triageContextDetail, '')
+  if (!rawContextDetail) {
+    return {
+      ok: false,
+      error: `Triage context detail must be one of: ${TRIAGE_CONTEXT_DETAIL_OPTIONS.join(', ')}.`,
+    }
+  }
+
   return {
     ok: true,
     value: {
+      triage_context_detail: rawContextDetail,
       triage_timeout_sec: triageTimeoutResult.value,
       triage_model: trimmedTriageModel,
       triage_provider: trimmedTriageProvider,

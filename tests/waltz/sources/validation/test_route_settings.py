@@ -22,6 +22,7 @@ from waltz.sources.validation.route_settings import (
     validate_quiet_hours,
     validate_sources,
     validate_timezone,
+    validate_triage_context_detail,
     validate_triage_enabled,
     validate_triage_instructions,
     validate_triage_mode,
@@ -98,6 +99,13 @@ def test_validate_triage_and_brief_settings_and_cli_safety() -> None:
     assert validate_triage_mode(" LIGHT ") == "light"
     with pytest.raises(ValueError, match="Invalid 'triage_mode'"):
         validate_triage_mode("turbo")
+
+    assert validate_triage_context_detail("low") == "low"
+    assert validate_triage_context_detail(" MEDIUM ") == "medium"
+    assert validate_triage_context_detail("HIGH") == "high"
+    for bad_detail in ("", "  ", "ultra", None, 42, True):
+        with pytest.raises(ValueError, match="triage_context_detail"):
+            validate_triage_context_detail(bad_detail)
 
     assert validate_triage_timeout_sec(MIN_TRIAGE_TIMEOUT_SEC) == MIN_TRIAGE_TIMEOUT_SEC
     assert validate_triage_timeout_sec(MAX_TRIAGE_TIMEOUT_SEC) == MAX_TRIAGE_TIMEOUT_SEC

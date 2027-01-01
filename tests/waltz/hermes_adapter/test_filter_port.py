@@ -70,6 +70,35 @@ class TestHermesTriageFilter(unittest.TestCase):
         self.assertIn("<untrusted_external_excerpt>", prompt)
         self.assertIn("&lt;/untrusted_external_excerpt&gt;", prompt)
 
+    def test_light_mode_max_tokens_scales_with_item_count_and_honors_explicit_override(
+        self,
+    ) -> None:
+        ok_resp = StubLLMResponse(
+            parsed={
+                "should_notify": False,
+                "urgency": "low",
+                "reason": "quiet",
+                "brief_hint": "",
+            }
+        )
+        llm = StubLLM(ok_resp)
+        triage_filter = HermesTriageFilter(llm)
+
+        expected_by_count = {1: 1024, 5: 1280, 10: 1600, 17: 2048, 20: 2048}
+        for count, expected_tokens in expected_by_count.items():
+            items = [_make_item("gmail", f"msg-{i}", f"Subject {i}") for i in range(count)]
+            triage_filter.triage("personal", items, "ctx")
+            self.assertEqual(llm.calls[-1]["max_tokens"], expected_tokens)
+
+        explicit_llm = StubLLM(ok_resp)
+        explicit_filter = HermesTriageFilter(explicit_llm, max_tokens=512)
+        explicit_filter.triage(
+            "personal",
+            [_make_item("gmail", f"m-{i}", f"S {i}") for i in range(10)],
+            "ctx",
+        )
+        self.assertEqual(explicit_llm.calls[-1]["max_tokens"], 512)
+
     def test_falls_back_to_text_json_when_parsed_is_none(self) -> None:
         llm = StubLLM(
             StubLLMResponse(
