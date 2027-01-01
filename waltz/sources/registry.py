@@ -24,27 +24,39 @@ from waltz.sources.plugin_port import PluginToolPort
 SourceFactory = Callable[..., SourceAdapter]
 
 
+def _extract_hosted_connector_options(
+    source_name: str,
+    config: dict[str, Any],
+    connector: ConnectorPort | None,
+) -> tuple[ConnectorPort, dict[str, Any] | None, str | None]:
+    """Validate connector presence and extract common hosted connector options."""
+    if connector is None:
+        raise ValueError(f"Source '{source_name}' requires a ConnectorPort instance.")
+    raw_extra = config.get("extra_params")
+    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
+    raw_alias = config.get("connector_alias")
+    connector_alias = raw_alias if isinstance(raw_alias, str) else None
+    return connector, extra_params, connector_alias
+
+
 def _build_googlecalendar(
     config: dict[str, Any],
     connector: ConnectorPort | None,
     clock: Clock | None,
 ) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'googlecalendar' requires a ConnectorPort instance.")
+    bound_connector, extra_params, connector_alias = _extract_hosted_connector_options(
+        "googlecalendar", config, connector
+    )
     single_events = bool(config.get("single_events", True))
     if "order_by" in config:
         raw_order = config["order_by"]
         order_by = None if raw_order in (None, "") else str(raw_order)
     else:
         order_by = "startTime"
-    raw_extra = config.get("extra_params")
-    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
-    raw_alias = config.get("connector_alias")
-    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     track_vanished = bool(config.get("track_vanished", True))
     max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GoogleCalendarSource(
-        connector=connector,
+        connector=bound_connector,
         clock=clock,
         calendar_id=str(config.get("calendar_id", "primary")),
         lookahead_hours=int(config.get("lookahead_hours", 24)),
@@ -64,21 +76,18 @@ def _build_gmail(
     connector: ConnectorPort | None,
     clock: Clock | None,
 ) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'gmail' requires a ConnectorPort instance.")
+    bound_connector, extra_params, connector_alias = _extract_hosted_connector_options(
+        "gmail", config, connector
+    )
     if "query" in config:
         raw_query = config["query"]
         query = None if raw_query in (None, "") else str(raw_query)
     else:
         query = DEFAULT_GMAIL_QUERY
-    raw_extra = config.get("extra_params")
-    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
-    raw_alias = config.get("connector_alias")
-    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     track_vanished = bool(config.get("track_vanished", False))
     max_refetch_per_poll = int(config.get("max_refetch_per_poll", DEFAULT_MAX_REFETCH_PER_POLL))
     return GmailSource(
-        connector=connector,
+        connector=bound_connector,
         clock=clock,
         user_id=str(config.get("user_id", "me")),
         max_results=int(config.get("max_results", 10)),
@@ -96,18 +105,15 @@ def _build_googletasks(
     connector: ConnectorPort | None,
     clock: Clock | None,
 ) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'googletasks' requires a ConnectorPort instance.")
+    bound_connector, extra_params, connector_alias = _extract_hosted_connector_options(
+        "googletasks", config, connector
+    )
     raw_due = config.get("due_lookahead_days")
     due_lookahead_days = int(raw_due) if raw_due is not None else None
     raw_filter = config.get("tasklist_filter")
     tasklist_filter = list(raw_filter) if isinstance(raw_filter, list | tuple) else None
-    raw_extra = config.get("extra_params")
-    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
-    raw_alias = config.get("connector_alias")
-    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     return GoogleTasksSource(
-        connector=connector,
+        connector=bound_connector,
         clock=clock,
         show_completed=bool(config.get("show_completed", False)),
         show_assigned=bool(config.get("show_assigned", False)),
@@ -127,14 +133,11 @@ def _build_linear(
     connector: ConnectorPort | None,
     clock: Clock | None,
 ) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'linear' requires a ConnectorPort instance.")
-    raw_extra = config.get("extra_params")
-    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
-    raw_alias = config.get("connector_alias")
-    connector_alias = raw_alias if isinstance(raw_alias, str) else None
+    bound_connector, extra_params, connector_alias = _extract_hosted_connector_options(
+        "linear", config, connector
+    )
     return LinearSource(
-        connector=connector,
+        connector=bound_connector,
         clock=clock,
         assignee_id=str(config.get("assignee_id", "me")),
         project_id=str(config.get("project_id", "")),
@@ -153,20 +156,17 @@ def _build_notion(
     connector: ConnectorPort | None,
     clock: Clock | None,
 ) -> SourceAdapter:
-    if connector is None:
-        raise ValueError("Source 'notion' requires a ConnectorPort instance.")
+    bound_connector, extra_params, connector_alias = _extract_hosted_connector_options(
+        "notion", config, connector
+    )
     raw_dbs = config.get("database_ids")
     database_ids = list(raw_dbs) if isinstance(raw_dbs, list | tuple) else []
     raw_filter = config.get("filter")
     filter_spec = dict(raw_filter) if isinstance(raw_filter, dict) else None
-    raw_extra = config.get("extra_params")
-    extra_params = dict(raw_extra) if isinstance(raw_extra, dict) else None
-    raw_alias = config.get("connector_alias")
-    connector_alias = raw_alias if isinstance(raw_alias, str) else None
     raw_lifecycle_map = config.get("lifecycle_map")
     lifecycle_map = dict(raw_lifecycle_map) if isinstance(raw_lifecycle_map, dict) else None
     return NotionSource(
-        connector=connector,
+        connector=bound_connector,
         clock=clock,
         database_ids=database_ids,
         filter_spec=filter_spec,

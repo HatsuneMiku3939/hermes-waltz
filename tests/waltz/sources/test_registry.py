@@ -76,29 +76,71 @@ class TestSourceRegistry(unittest.TestCase):
 
     def test_raises_clear_errors_for_missing_connector_or_unknown_type(self) -> None:
         registry = SourceRegistry()
-        with self.assertRaises(ValueError) as ctx_cal:
-            registry.build("googlecalendar")
-        self.assertIn("ConnectorPort", str(ctx_cal.exception))
-
-        with self.assertRaises(ValueError) as ctx_gmail:
-            registry.build({"type": "gmail"})
-        self.assertIn("ConnectorPort", str(ctx_gmail.exception))
-
-        with self.assertRaises(ValueError) as ctx_gt:
-            registry.build("googletasks")
-        self.assertIn("ConnectorPort", str(ctx_gt.exception))
-
-        with self.assertRaises(ValueError) as ctx_linear:
-            registry.build("linear")
-        self.assertIn("ConnectorPort", str(ctx_linear.exception))
-
-        with self.assertRaises(ValueError) as ctx_notion:
-            registry.build("notion")
-        self.assertIn("ConnectorPort", str(ctx_notion.exception))
+        for source_name, spec in (
+            ("googlecalendar", "googlecalendar"),
+            ("gmail", {"type": "gmail"}),
+            ("googletasks", "googletasks"),
+            ("linear", "linear"),
+            ("notion", "notion"),
+        ):
+            with self.subTest(source=source_name):
+                with self.assertRaises(ValueError) as ctx:
+                    registry.build(spec)
+                self.assertIn(f"Source '{source_name}'", str(ctx.exception))
+                self.assertIn("ConnectorPort", str(ctx.exception))
 
         with self.assertRaises(ValueError) as ctx_unknown:
             registry.build("nonexistent")
         self.assertIn("Unknown source type", str(ctx_unknown.exception))
+
+    def test_hosted_builders_normalize_extra_params_and_connector_alias(self) -> None:
+        registry = SourceRegistry()
+        conn = StubConnector()
+        hosted_sources = (
+            ("gmail", GmailSource),
+            ("googlecalendar", GoogleCalendarSource),
+            ("googletasks", GoogleTasksSource),
+            ("linear", LinearSource),
+            ("notion", NotionSource),
+        )
+
+        for source_name, expected_cls in hosted_sources:
+            with self.subTest(source=source_name, case="dict_extra_params_and_string_alias"):
+                caller_extra = {"region": "us", "limit": 5}
+                adapter = registry.build(
+                    {
+                        "type": source_name,
+                        "extra_params": caller_extra,
+                        "connector_alias": "work",
+                    },
+                    connector=conn,
+                )
+                self.assertIsInstance(adapter, expected_cls)
+                assert isinstance(adapter, expected_cls)
+                caller_extra["mutated"] = True
+                self.assertEqual(adapter._extra_params, {"region": "us", "limit": 5})
+                self.assertEqual(adapter._connector_alias, "work")
+
+            with self.subTest(source=source_name, case="non_dict_extra_params_and_non_str_alias"):
+                adapter = registry.build(
+                    {
+                        "type": source_name,
+                        "extra_params": "not-a-dict",
+                        "connector_alias": 123,
+                    },
+                    connector=conn,
+                )
+                self.assertIsInstance(adapter, expected_cls)
+                assert isinstance(adapter, expected_cls)
+                self.assertEqual(adapter._extra_params, {})
+                self.assertIsNone(adapter._connector_alias)
+
+            with self.subTest(source=source_name, case="omitted_extra_params_and_alias"):
+                adapter = registry.build({"type": source_name}, connector=conn)
+                self.assertIsInstance(adapter, expected_cls)
+                assert isinstance(adapter, expected_cls)
+                self.assertEqual(adapter._extra_params, {})
+                self.assertIsNone(adapter._connector_alias)
 
     def test_supports_registering_custom_source_adapter(self) -> None:
         class CustomWebhookSource:

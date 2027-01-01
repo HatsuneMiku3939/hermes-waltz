@@ -19,7 +19,11 @@ from waltz.sources import (
 from waltz.sources.connector_port import is_not_found_connector_error
 from waltz.sources.gmail import GMAIL_FETCH_MESSAGE_TOOL
 from waltz.sources.googlecalendar import GOOGLECALENDAR_EVENTS_GET_TOOL
-from waltz.sources.validation import validate_source_configs
+from waltz.sources.validation import (
+    HOSTED_CONNECTOR_SOURCES,
+    deep_merge_source_configs,
+    validate_source_configs,
+)
 
 
 class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
@@ -397,6 +401,123 @@ class TestVanishedRefetchSourcesAndValidation(unittest.TestCase):
                     with self.assertRaises(ValueError) as ctx:
                         validate_source_configs({source_name: {field: bad_value}}, available)
                     self.assertIn(f"source_configs.{source_name}.{field}", str(ctx.exception))
+
+
+class TestDeepMergeSourceConfigs(unittest.TestCase):
+    def test_promotes_legacy_connector_alias_without_mutating_existing(self) -> None:
+        for source_name in sorted(HOSTED_CONNECTOR_SOURCES):
+            with self.subTest(source=source_name):
+                existing_extra = {"connector_alias": "work", "region": "us"}
+                existing = {source_name: {"extra_params": existing_extra, "max_results": 10}}
+
+                merged = deep_merge_source_configs(existing, {source_name: {"max_results": 25}})
+
+                self.assertEqual(merged[source_name]["connector_alias"], "work")
+                self.assertEqual(merged[source_name]["extra_params"], {"region": "us"})
+                self.assertEqual(merged[source_name]["max_results"], 25)
+                # Caller's existing dict and nested extra_params must not be mutated.
+                self.assertEqual(
+                    existing,
+                    {
+                        source_name: {
+                            "extra_params": {"connector_alias": "work", "region": "us"},
+                            "max_results": 10,
+                        }
+                    },
+                )
+                self.assertIs(existing[source_name]["extra_params"], existing_extra)
+                self.assertEqual(existing_extra, {"connector_alias": "work", "region": "us"})
+
+    def test_does_not_promote_legacy_alias_when_clearing_legacy_only_extra_params(self) -> None:
+        for source_name in sorted(HOSTED_CONNECTOR_SOURCES):
+            with self.subTest(source=source_name):
+                existing = {
+                    source_name: {
+                        "extra_params": {"connector_alias": "work", "foo": "bar"},
+                        "max_results": 10,
+                    }
+                }
+
+                merged = deep_merge_source_configs(existing, {source_name: {"extra_params": None}})
+
+                self.assertNotIn("connector_alias", merged[source_name])
+                self.assertIsNone(merged[source_name]["extra_params"])
+                self.assertEqual(merged[source_name]["max_results"], 10)
+                self.assertEqual(
+                    existing[source_name]["extra_params"],
+                    {"connector_alias": "work", "foo": "bar"},
+                )
+
+    def test_clears_existing_top_level_alias_when_incoming_uses_legacy_extra_params(self) -> None:
+        existing = {
+            "gmail": {
+                "connector_alias": "old-top",
+                "extra_params": {"existing_key": "keep"},
+            }
+        }
+
+        merged = deep_merge_source_configs(
+            existing,
+            {"gmail": {"extra_params": {"connector_alias": "new-legacy", "new_key": "added"}}},
+        )
+
+        self.assertNotIn("connector_alias", merged["gmail"])
+        self.assertEqual(
+            merged["gmail"]["extra_params"],
+            {
+                "existing_key": "keep",
+                "connector_alias": "new-legacy",
+                "new_key": "added",
+            },
+        )
+        self.assertEqual(existing["gmail"]["connector_alias"], "old-top")
+
+    def test_preserves_top_level_alias_over_stale_legacy_and_shallow_merges_extra_params(
+        self,
+    ) -> None:
+        existing_extra = {"connector_alias": "stale-legacy", "a": 1, "b": 2}
+        existing = {
+            "notion": {
+                "connector_alias": "primary",
+                "extra_params": existing_extra,
+            }
+        }
+
+        merged = deep_merge_source_configs(
+            existing,
+            {"notion": {"extra_params": {"b": 20, "c": 30}}},
+        )
+
+        self.assertEqual(merged["notion"]["connector_alias"], "primary")
+        self.assertEqual(merged["notion"]["extra_params"], {"a": 1, "b": 20, "c": 30})
+        self.assertEqual(existing_extra, {"connector_alias": "stale-legacy", "a": 1, "b": 2})
+
+    def test_skips_hosted_alias_normalization_for_non_hosted_sources_and_validates_inputs(
+        self,
+    ) -> None:
+        existing = {
+            "phone_reminders": {
+                "extra_params": {"connector_alias": "ignored", "keep": True},
+            }
+        }
+
+        merged = deep_merge_source_configs(
+            existing,
+            {"phone_reminders": {"extra_params": {"added": 1}}},
+        )
+
+        self.assertNotIn("connector_alias", merged["phone_reminders"])
+        self.assertEqual(
+            merged["phone_reminders"]["extra_params"],
+            {"connector_alias": "ignored", "keep": True, "added": 1},
+        )
+
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            deep_merge_source_configs({}, ["not-a-dict"])
+        with self.assertRaisesRegex(ValueError, "non-empty source name"):
+            deep_merge_source_configs({}, {"   ": {"max_results": 5}})
+        with self.assertRaisesRegex(ValueError, "source_configs.gmail"):
+            deep_merge_source_configs({}, {" Gmail ": "not-a-dict"})
 
 
 if __name__ == "__main__":
