@@ -258,6 +258,157 @@ class TestSourceRegistry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PluginToolPort"):
             registry.build({"type": "plugin", "name": "x", "tool": "t"})
 
+    def test_build_and_build_many_propagate_max_snippet_length_and_preserve_3arg_factories(
+        self,
+    ) -> None:
+        long_text = "S" * 900
+
+        class MultiStubConnector(StubConnector):
+            def call_readonly(
+                self, tool: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                del arguments, call_id
+                if "gmail" in tool:
+                    return {
+                        "response": {
+                            "successful": True,
+                            "data": {"messages": [{"id": "m1", "preview": long_text}]},
+                        }
+                    }
+                if "googletasks" in tool:
+                    return {
+                        "response": {
+                            "successful": True,
+                            "data": {
+                                "tasks": [{"id": "t1", "tasklist_id": "tl1", "notes": long_text}]
+                            },
+                        }
+                    }
+                if "linear" in tool:
+                    return {
+                        "response": {
+                            "successful": True,
+                            "data": {"issues": [{"id": "l1", "description": long_text}]},
+                        }
+                    }
+                if "notion" in tool:
+                    return {
+                        "response": {
+                            "successful": True,
+                            "data": {
+                                "results": [
+                                    {
+                                        "id": "p1",
+                                        "properties": {
+                                            "Notes": {
+                                                "type": "rich_text",
+                                                "rich_text": [{"plain_text": long_text}],
+                                            }
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                return {
+                    "response": {
+                        "successful": True,
+                        "data": {"items": [{"id": "c1", "body": long_text}]},
+                    }
+                }
+
+        class StubMcpPort:
+            def call_readonly(
+                self, server: str, tool: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                del server, tool, arguments, call_id
+                return {"ok": True, "result": {"items": [{"id": "mcp1", "body": long_text}]}}
+
+        class StubPluginPort:
+            def call_readonly(
+                self, tool: str, arguments: dict[str, Any], call_id: str
+            ) -> dict[str, Any]:
+                del arguments, call_id
+                if tool == "mobile_reminders_list":
+                    return {
+                        "status": "succeeded",
+                        "reminders": [{"id": "r1", "title": "Rem", "notes": long_text}],
+                    }
+                if tool == "mobile_calendar_events":
+                    return {
+                        "status": "succeeded",
+                        "events": [{"id": "e1", "summary": "Cal", "notes": long_text}],
+                    }
+                return {"ok": True, "result": {"items": [{"id": "plg1", "body": long_text}]}}
+
+        registry = SourceRegistry()
+        conn = MultiStubConnector()
+        mcp_port = StubMcpPort()
+        plugin_port = StubPluginPort()
+
+        specs: list[Any] = [
+            "gmail",
+            "googletasks",
+            {"type": "linear", "assignee_id": ""},
+            {"type": "notion", "database_ids": ["260beeb057b480dfacc9c3620f730dee"]},
+            "phone_reminders",
+            "phone_calendar",
+            {
+                "type": "connector",
+                "name": "csrc",
+                "tool": "connectors__github__LIST_ISSUES",
+                "snippet_field": "body",
+            },
+            {
+                "type": "mcp",
+                "name": "msrc",
+                "server": "github",
+                "tool": "list_issues",
+                "snippet_field": "body",
+            },
+            {
+                "type": "plugin",
+                "name": "psrc",
+                "tool": "feed_list_items",
+                "snippet_field": "body",
+            },
+        ]
+
+        for cap in (200, 800):
+            adapters = registry.build_many(
+                specs,
+                connector=conn,
+                mcp_port=mcp_port,
+                plugin_port=plugin_port,
+                max_snippet_length=cap,
+            )
+            for adapter in adapters:
+                items, err = adapter.poll()
+                self.assertIsNone(err, msg=f"{adapter.name} failed: {err}")
+                self.assertEqual(len(items), 1)
+                self.assertEqual(
+                    len(items[0].metadata["snippet"]),
+                    cap,
+                    msg=f"{adapter.name} did not honor max_snippet_length={cap}",
+                )
+
+        # 3-arg custom factory remains compatible and receives max_snippet_length via config dict.
+        seen_cfg: dict[str, Any] = {}
+
+        class DummySrc:
+            name = "custom3"
+
+            def poll(self) -> tuple[list[InboxItem], str | None]:
+                return [], None
+
+        def custom_factory(cfg: dict[str, Any], _conn: Any, _clock: Any) -> DummySrc:
+            seen_cfg.update(cfg)
+            return DummySrc()
+
+        registry.register("custom3", custom_factory)
+        registry.build("custom3", max_snippet_length=800)
+        self.assertEqual(seen_cfg.get("max_snippet_length"), 800)
+
 
 if __name__ == "__main__":
     unittest.main()

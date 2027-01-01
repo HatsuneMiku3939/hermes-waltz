@@ -60,6 +60,77 @@ def test_load_hermes_memory_context_reads_and_truncates(tmp_path: Path) -> None:
     assert load_hermes_memory_context(tmp_path, max_chars=3) == "###"
 
 
+def test_load_hermes_memory_context_honors_profile_config_yaml_and_per_file_limits(
+    tmp_path: Path,
+) -> None:
+    profile_a = tmp_path / "profile_a"
+    profile_b = tmp_path / "profile_b"
+    (profile_a / "memories").mkdir(parents=True)
+    (profile_b / "memories").mkdir(parents=True)
+
+    # Large USER.md must NOT crowd out MEMORY.md under default limits (1375 / 2200).
+    (profile_a / "memories" / "USER.md").write_text("U" * 5000, encoding="utf-8")
+    (profile_a / "memories" / "MEMORY.md").write_text("M" * 5000, encoding="utf-8")
+    default_out = load_hermes_memory_context(profile_a)
+    assert "### USER.md\n" in default_out
+    assert "### MEMORY.md\n" in default_out
+    user_section, mem_section = default_out.split("\n\n### MEMORY.md\n")
+    user_body = user_section.removeprefix("### USER.md\n")
+    assert len(user_body) == 1375
+    assert user_body.endswith("...")
+    assert len(mem_section) == 2200
+    assert mem_section.endswith("...")
+
+    # Profile A disables USER.md and sets memory_char_limit=120; Profile B sets user_char_limit=80 and disables MEMORY.md.
+    (profile_a / "config.yaml").write_text(
+        "memory:\n  user_profile_enabled: false\n  memory_enabled: true\n  memory_char_limit: 120\n",
+        encoding="utf-8",
+    )
+    (profile_b / "memories" / "USER.md").write_text("B" * 500, encoding="utf-8")
+    (profile_b / "memories" / "MEMORY.md").write_text("SECRET_B_MEM", encoding="utf-8")
+    (profile_b / "config.yaml").write_text(
+        "memory:\n  user_profile_enabled: true\n  user_char_limit: 80\n  memory_enabled: false\n",
+        encoding="utf-8",
+    )
+
+    out_a = load_hermes_memory_context(profile_a)
+    assert "### USER.md" not in out_a
+    assert "### MEMORY.md\n" in out_a
+    assert len(out_a.removeprefix("### MEMORY.md\n")) == 120
+
+    out_b = load_hermes_memory_context(profile_b)
+    assert "### USER.md\n" in out_b
+    assert "### MEMORY.md" not in out_b
+    assert "SECRET_B_MEM" not in out_b
+    assert len(out_b.removeprefix("### USER.md\n")) == 80
+
+    # Clamp at 50_000 chars.
+    (profile_b / "memories" / "USER.md").write_text("C" * 55_000, encoding="utf-8")
+    (profile_b / "config.yaml").write_text(
+        "memory:\n  user_char_limit: 999999\n  memory_enabled: false\n",
+        encoding="utf-8",
+    )
+    clamped = load_hermes_memory_context(profile_b).removeprefix("### USER.md\n")
+    assert len(clamped) == 50_000
+    assert clamped.endswith("...")
+
+    # Malformed YAML and bad types safely fall back to defaults.
+    (profile_a / "config.yaml").write_text(":::bad: [yaml", encoding="utf-8")
+    fallback_malformed = load_hermes_memory_context(profile_a)
+    assert "### USER.md\n" in fallback_malformed
+    assert "### MEMORY.md\n" in fallback_malformed
+
+    (profile_a / "config.yaml").write_text(
+        'memory:\n  user_profile_enabled: "false"\n  user_char_limit: true\n'
+        "  memory_enabled: 0\n  memory_char_limit: -50\n",
+        encoding="utf-8",
+    )
+    fallback_types = load_hermes_memory_context(profile_a)
+    u_part, m_part = fallback_types.split("\n\n### MEMORY.md\n")
+    assert len(u_part.removeprefix("### USER.md\n")) == 1375
+    assert len(m_part) == 2200
+
+
 def test_build_light_and_full_triage_prompts() -> None:
     item = _sample_item("Quarterly update")
     light = build_light_triage_prompt(

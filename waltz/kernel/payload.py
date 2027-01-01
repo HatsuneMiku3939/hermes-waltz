@@ -24,6 +24,7 @@ from waltz.kernel.models import (
     compute_snapshot_hash,
     normalize_remind_before_map,
     parse_triggered_reminders,
+    resolve_triage_context_preset,
 )
 from waltz.kernel.store import WaltzStore, bound_followup_metadata
 from waltz.kernel.triage import filter_source_scoped_rules
@@ -365,6 +366,7 @@ def _format_brief_context_lines(
     *,
     started_iso: str,
     is_retry: bool,
+    max_snippet_chars: int | None = None,
 ) -> list[str]:
     lines: list[str] = ["brief_context:"]
     snapshot_at = sanitize_single_line(
@@ -377,7 +379,11 @@ def _format_brief_context_lines(
     else:
         lines.append(f"  snapshot_at: {snapshot_at}")
 
-    sanitized_sections = sanitize_brief_sections_for_payload(brief_context)
+    sanitized_sections = (
+        sanitize_brief_sections_for_payload(brief_context)
+        if max_snippet_chars is None
+        else sanitize_brief_sections_for_payload(brief_context, max_snippet_chars=max_snippet_chars)
+    )
     for section_key in (
         "coverage_notes",
         "source_health",
@@ -541,11 +547,13 @@ def synthesize_payload(
         )
     )
     if effective_is_brief and spec.brief_context is not None:
+        preset = resolve_triage_context_preset(spec.route.settings.get("triage_context_detail"))
         lines.extend(
             _format_brief_context_lines(
                 spec.brief_context,
                 started_iso=spec.started_iso,
                 is_retry=spec.is_retry,
+                max_snippet_chars=preset.max_snippet_length,
             )
         )
     if spec.due_timers and store is not None:

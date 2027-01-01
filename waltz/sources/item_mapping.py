@@ -7,12 +7,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from waltz.kernel.lifecycle import normalize_lifecycle_map
-from waltz.kernel.models import InboxItem, compute_snapshot_hash
+from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
+    TRIAGE_CONTEXT_PRESETS,
+    InboxItem,
+    compute_snapshot_hash,
+)
 
 MAX_ITEMS_PER_POLL = 200
 MAX_ID_LENGTH = 256
 MAX_TITLE_LENGTH = 300
-MAX_SNIPPET_LENGTH = 200
+MAX_SNIPPET_LENGTH = TRIAGE_CONTEXT_PRESETS[DEFAULT_TRIAGE_CONTEXT_DETAIL].max_snippet_length
 MAX_PARTICIPANTS = 15
 MAX_METADATA_FIELD_LENGTH = 256
 
@@ -193,9 +198,11 @@ def normalize_mapped_items(
     item_kind: str,
     mapping: FieldMapping,
     max_items: int = MAX_ITEMS_PER_POLL,
+    max_snippet_length: int = MAX_SNIPPET_LENGTH,
 ) -> list[InboxItem]:
     """Convert raw untrusted dicts into bounded, stable-hash InboxItem records."""
     inbox_items: list[InboxItem] = []
+    snippet_cap = max(0, int(max_snippet_length))
     lifecycle_lookup = dict(mapping.lifecycle_map) if mapping.lifecycle_map else {}
     for raw in raw_items:
         if len(inbox_items) >= max_items:
@@ -229,8 +236,8 @@ def normalize_mapped_items(
                     break
 
         snippet = ""
-        if mapping.snippet_field:
-            snippet = extract_field_str(raw, mapping.snippet_field)[:MAX_SNIPPET_LENGTH]
+        if mapping.snippet_field and snippet_cap > 0:
+            snippet = extract_field_str(raw, mapping.snippet_field)[:snippet_cap]
 
         if mapping.status_field:
             status = extract_field_str(raw, mapping.status_field).strip()[

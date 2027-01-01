@@ -42,6 +42,23 @@ const MAX_TRIAGE_RULE_INSTRUCTION = 3000
 const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
 const MIN_TRIAGE_TIMEOUT_SEC = 10
 const MAX_TRIAGE_TIMEOUT_SEC = 1800
+const DEFAULT_TRIAGE_CONTEXT_DETAIL = 'medium'
+const TRIAGE_CONTEXT_DETAIL_PRESETS = [
+  { value: 'low', label: 'Low (200 chars)' },
+  { value: 'medium', label: 'Medium (400 chars, default)' },
+  { value: 'high', label: 'High (800 chars)' },
+]
+const TRIAGE_CONTEXT_DETAIL_OPTIONS = TRIAGE_CONTEXT_DETAIL_PRESETS.map(
+  (preset) => preset.value
+)
+
+function normalizeTriageContextDetail(raw, fallback = DEFAULT_TRIAGE_CONTEXT_DETAIL) {
+  if (typeof raw !== 'string') {
+    return fallback
+  }
+  const normalized = raw.trim().toLowerCase()
+  return TRIAGE_CONTEXT_DETAIL_OPTIONS.includes(normalized) ? normalized : fallback
+}
 const RUNS_PAGE_SIZE = 20
 const DEFAULT_BRIEF_INSTRUCTIONS =
   "Summarize today's schedule in chronological order, highlight urgent unread emails and active follow-up timers, and keep the briefing concise."
@@ -1483,6 +1500,7 @@ function initialDraft(route) {
     quietEnd: typeof quiet.end === 'string' && quiet.end ? quiet.end : '07:00',
     triageEnabled: typeof settings.triage_enabled === 'boolean' ? settings.triage_enabled : true,
     triageMode: settings.triage_mode === 'full' ? 'full' : 'light',
+    triageContextDetail: normalizeTriageContextDetail(settings.triage_context_detail),
     triageTimeoutSec:
       typeof settings.triage_timeout_sec === 'number' &&
       Number.isInteger(settings.triage_timeout_sec)
@@ -2811,9 +2829,21 @@ function validateTriageAndActionSettings(draft) {
     return { ok: false, error: 'Triage provider must not start with "-".' }
   }
 
+  const rawContextDetail =
+    draft.triageContextDetail === undefined || draft.triageContextDetail === null
+      ? DEFAULT_TRIAGE_CONTEXT_DETAIL
+      : normalizeTriageContextDetail(draft.triageContextDetail, '')
+  if (!rawContextDetail) {
+    return {
+      ok: false,
+      error: `Triage context detail must be one of: ${TRIAGE_CONTEXT_DETAIL_OPTIONS.join(', ')}.`,
+    }
+  }
+
   return {
     ok: true,
     value: {
+      triage_context_detail: rawContextDetail,
       triage_timeout_sec: triageTimeoutResult.value,
       triage_model: trimmedTriageModel,
       triage_provider: trimmedTriageProvider,
@@ -3335,6 +3365,40 @@ function ScheduleDeliverySection({
                 className: 'hw-hint',
                 children:
                   'Light uses ctx.llm with a compact excerpt of USER.md & MEMORY.md. Full invokes hermes chat -q in read-only mode with full memory, AGENTS.md, and skills.',
+              }),
+            ],
+          }),
+          jsxs('label', {
+            className: 'hw-field',
+            children: [
+              jsx('span', {
+                className: 'hw-label',
+                children: 'Triage Context Detail',
+              }),
+              jsxs('select', {
+                className: 'hw-select',
+                value: normalizeTriageContextDetail(draft.triageContextDetail),
+                onChange: (e) => {
+                  updateDraft({
+                    triageContextDetail: normalizeTriageContextDetail(e.target.value),
+                  })
+                },
+                'aria-label': `Triage context detail for ${routeId}`,
+                children: TRIAGE_CONTEXT_DETAIL_PRESETS.map((preset) =>
+                  jsx(
+                    'option',
+                    {
+                      value: preset.value,
+                      children: preset.label,
+                    },
+                    preset.value
+                  )
+                ),
+              }),
+              jsx('span', {
+                className: 'hw-hint',
+                children:
+                  'Controls snippet length during source ingestion and Daily Briefs, plus <reference_context> and auto-action preview budgets.',
               }),
             ],
           }),

@@ -31,6 +31,7 @@ class GenericConnectorSource(_GenericToolSource):
         params: dict[str, Any] | None = None,
         field_mapping: FieldMapping | None = None,
         clock: Clock | None = None,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
     ) -> None:
         super().__init__(
             tool=tool,
@@ -38,6 +39,7 @@ class GenericConnectorSource(_GenericToolSource):
             params=params,
             field_mapping=field_mapping,
             clock=clock,
+            max_snippet_length=max_snippet_length,
         )
         self._connector = connector
 

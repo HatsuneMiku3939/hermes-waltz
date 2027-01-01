@@ -13,6 +13,23 @@ export const MAX_TRIAGE_RULE_INSTRUCTION = 3000
 export const DEFAULT_TRIAGE_TIMEOUT_SEC = 300
 export const MIN_TRIAGE_TIMEOUT_SEC = 10
 export const MAX_TRIAGE_TIMEOUT_SEC = 1800
+export const DEFAULT_TRIAGE_CONTEXT_DETAIL = 'medium'
+export const TRIAGE_CONTEXT_DETAIL_PRESETS = [
+  { value: 'low', label: 'Low (200 chars)' },
+  { value: 'medium', label: 'Medium (400 chars, default)' },
+  { value: 'high', label: 'High (800 chars)' },
+]
+export const TRIAGE_CONTEXT_DETAIL_OPTIONS = TRIAGE_CONTEXT_DETAIL_PRESETS.map(
+  (preset) => preset.value
+)
+
+export function normalizeTriageContextDetail(raw, fallback = DEFAULT_TRIAGE_CONTEXT_DETAIL) {
+  if (typeof raw !== 'string') {
+    return fallback
+  }
+  const normalized = raw.trim().toLowerCase()
+  return TRIAGE_CONTEXT_DETAIL_OPTIONS.includes(normalized) ? normalized : fallback
+}
 export const RUNS_PAGE_SIZE = 20
 export const DEFAULT_BRIEF_INSTRUCTIONS =
   "Summarize today's schedule in chronological order, highlight urgent unread emails and active follow-up timers, and keep the briefing concise."

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from waltz.hermes_adapter.profile_scope import resolve_hermes_home
 from waltz.kernel.models import InboxItem
+
+logger = logging.getLogger(__name__)
 
 UNTRUSTED_OPEN = "<untrusted_external_excerpt>"
 UNTRUSTED_CLOSE = "</untrusted_external_excerpt>"
@@ -16,6 +19,72 @@ MEMORY_OPEN = "<hermes_memory_context>"
 MEMORY_CLOSE = "</hermes_memory_context>"
 DEFAULT_MEMORY_MAX_CHARS = 2500
 MEMORY_FILES = ("USER.md", "MEMORY.md")
+_DEFAULT_USER_CHAR_LIMIT = 1375
+_DEFAULT_MEMORY_CHAR_LIMIT = 2200
+_MAX_MEMORY_FILE_CHAR_LIMIT = 50_000
+
+
+def _safe_load_yaml(text: str) -> Any:
+    """Parse YAML using Hermes's hermes_yaml.safe_load with PyYAML fallback."""
+    try:
+        from hermes_yaml import safe_load
+    except ImportError:
+        try:
+            from yaml import safe_load
+        except ImportError:
+            return None
+    return safe_load(text)
+
+
+def _parse_memory_enabled_flag(raw: Any, default: bool = True) -> bool:
+    return raw if isinstance(raw, bool) else default
+
+
+def _parse_memory_char_limit(raw: Any, default: int) -> int:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return min(raw, _MAX_MEMORY_FILE_CHAR_LIMIT)
+    return default
+
+
+def _load_profile_memory_limits(base_home: Path) -> list[tuple[str, bool, int]]:
+    """Read profile-scoped memory enable flags and char limits from base_home/config.yaml."""
+    user_enabled = True
+    user_limit = _DEFAULT_USER_CHAR_LIMIT
+    memory_enabled = True
+    memory_limit = _DEFAULT_MEMORY_CHAR_LIMIT
+
+    config_path = base_home / "config.yaml"
+    try:
+        if config_path.is_file():
+            raw_text = config_path.read_text(encoding="utf-8", errors="replace")
+            parsed = _safe_load_yaml(raw_text)
+            if isinstance(parsed, dict):
+                memory_cfg = parsed.get("memory")
+                if isinstance(memory_cfg, dict):
+                    user_enabled = _parse_memory_enabled_flag(
+                        memory_cfg.get("user_profile_enabled"), default=True
+                    )
+                    user_limit = _parse_memory_char_limit(
+                        memory_cfg.get("user_char_limit"), default=_DEFAULT_USER_CHAR_LIMIT
+                    )
+                    memory_enabled = _parse_memory_enabled_flag(
+                        memory_cfg.get("memory_enabled"), default=True
+                    )
+                    memory_limit = _parse_memory_char_limit(
+                        memory_cfg.get("memory_char_limit"), default=_DEFAULT_MEMORY_CHAR_LIMIT
+                    )
+    except Exception as exc:
+        logger.warning(
+            "Failed to load Hermes memory limits from %s; falling back to defaults: %s",
+            config_path,
+            exc,
+        )
+
+    return [
+        ("USER.md", user_enabled, user_limit),
+        ("MEMORY.md", memory_enabled, memory_limit),
+    ]
+
 
 TRIAGE_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -137,17 +206,20 @@ def format_untrusted_item(item: InboxItem) -> str:
 
 def load_hermes_memory_context(
     hermes_home: Path | str | None = None,
-    max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
+    max_chars: int | None = None,
 ) -> str:
-    """Load a compact excerpt of USER.md and MEMORY.md from Hermes memories dir."""
-    if max_chars <= 0:
+    """Load profile-scoped excerpts of USER.md and MEMORY.md honoring config.yaml limits."""
+    if max_chars is not None and max_chars <= 0:
         return ""
 
     base_home = resolve_hermes_home(hermes_home)
-
     memories_dir = base_home / "memories"
+    file_specs = _load_profile_memory_limits(base_home)
+
     sections: list[str] = []
-    for filename in MEMORY_FILES:
+    for filename, enabled, char_limit in file_specs:
+        if not enabled:
+            continue
         file_path = memories_dir / filename
         try:
             if not file_path.is_file():
@@ -155,14 +227,21 @@ def load_hermes_memory_context(
             content = file_path.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             continue
-        if content:
-            sections.append(f"### {filename}\n{content}")
+        if not content:
+            continue
+        if len(content) > char_limit:
+            content = (
+                content[: char_limit - 3].rstrip() + "..."
+                if char_limit > 3
+                else content[:char_limit]
+            )
+        sections.append(f"### {filename}\n{content}")
 
     if not sections:
         return ""
 
     combined = "\n\n".join(sections)
-    if len(combined) <= max_chars:
+    if max_chars is None or len(combined) <= max_chars:
         return combined
     if max_chars <= 3:
         return combined[:max_chars]

@@ -31,9 +31,24 @@ test('initialDraft builds normalized route draft with defaults', () => {
   assert.equal(draft.dailyBriefTime, '08:00')
   assert.equal(draft.timezone, 'Asia/Seoul')
   assert.equal(draft.triageMode, 'full')
+  assert.equal(draft.triageContextDetail, 'medium')
   assert.equal(draft.triageTimeoutSec, '120')
   assert.equal(draft.gmailQuery, 'in:inbox')
   assert.equal(draft.gmailMaxResults, '15')
+
+  const highDraft = initialDraft({
+    route_id: 'work',
+    sources: [],
+    settings: { triage_context_detail: ' HIGH ' },
+  })
+  assert.equal(highDraft.triageContextDetail, 'high')
+
+  const invalidDraft = initialDraft({
+    route_id: 'work',
+    sources: [],
+    settings: { triage_context_detail: 'extreme' },
+  })
+  assert.equal(invalidDraft.triageContextDetail, 'medium')
 })
 
 test('rule and custom source draft normalizers preserve valid entries and generate defaults', () => {

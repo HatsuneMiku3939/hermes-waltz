@@ -39,7 +39,12 @@ from waltz.hermes_adapter.profile_scope import resolve_hermes_home
 from waltz.hermes_adapter.scheduler_runner import _SchedulerRunnerMixin
 from waltz.hermes_adapter.tools import _ToolsAdapterMixin
 from waltz.kernel.engine import WaltzKernel
-from waltz.kernel.models import DEFAULT_TRIAGE_TIMEOUT_SEC
+from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
+    DEFAULT_TRIAGE_TIMEOUT_SEC,
+    TRIAGE_CONTEXT_PRESETS,
+    resolve_triage_context_preset,
+)
 from waltz.kernel.ports import Clock, SystemClock
 from waltz.kernel.scheduler import WaltzScheduler
 from waltz.kernel.store import WaltzStore
@@ -160,7 +165,9 @@ class WaltzPluginRuntime(
 
         self._routes_config = _normalize_routes_config(ctx.get_config("routes", {}))
         self._configured_source_names: dict[str, tuple[str, ...]] = {}
-        self._configured_source_signatures: dict[str, tuple[tuple[str, ...], str, str]] = {}
+        self._configured_source_signatures: dict[
+            str, tuple[tuple[str, ...], str, str, int | None]
+        ] = {}
         raw_tick = ctx.get_config("tick_interval_sec", 30.0)
         self._tick_interval_sec = max(0.05, float(raw_tick))
         raw_max_concurrent = (
@@ -188,6 +195,7 @@ class WaltzPluginRuntime(
         for route in self.store.list_routes():
             source_configs = route.settings.get("source_configs")
             custom_sources = route.settings.get("custom_sources")
+            preset = resolve_triage_context_preset(route.settings.get("triage_context_detail"))
             specs = build_source_specs(route.sources, source_configs)
             try:
                 self._configure_route_sources(
@@ -196,6 +204,7 @@ class WaltzPluginRuntime(
                     source_configs=source_configs,
                     custom_sources=custom_sources,
                     route_sources=route.sources,
+                    max_snippet_length=preset.max_snippet_length,
                     skip_unknown=True,
                 )
                 configured_ids.add(route.route_id)
@@ -206,12 +215,20 @@ class WaltzPluginRuntime(
                     exc,
                 )
 
+        default_detail = self.ctx.get_config(
+            "default_triage_context_detail", DEFAULT_TRIAGE_CONTEXT_DETAIL
+        )
         for route_id, cfg in self._routes_config.items():
             if route_id in configured_ids:
                 continue
             specs = cfg.get("sources") or []
+            preset = resolve_triage_context_preset(cfg.get("triage_context_detail", default_detail))
             try:
-                self._configure_route_sources(route_id, specs)
+                self._configure_route_sources(
+                    route_id,
+                    specs,
+                    max_snippet_length=preset.max_snippet_length,
+                )
                 configured_ids.add(route_id)
             except Exception as exc:
                 logger.warning(
@@ -228,6 +245,7 @@ class WaltzPluginRuntime(
         source_configs: dict[str, Any] | None = None,
         custom_sources: list[dict[str, Any]] | None = None,
         route_sources: tuple[str, ...] | None = None,
+        max_snippet_length: int | None = None,
         skip_unknown: bool = False,
     ) -> tuple[str, ...]:
         if skip_unknown:
@@ -251,12 +269,18 @@ class WaltzPluginRuntime(
                     continue
                 filtered_specs.append(spec)
             source_specs = filtered_specs
+        effective_snippet_length = (
+            max_snippet_length
+            if max_snippet_length is not None
+            else TRIAGE_CONTEXT_PRESETS[DEFAULT_TRIAGE_CONTEXT_DETAIL].max_snippet_length
+        )
         builtin_adapters = self.registry.build_many(
             source_specs,
             connector=self.connector,
             clock=self.clock,
             mcp_port=self.mcp_port,
             plugin_port=self.builtin_plugin_port,
+            max_snippet_length=effective_snippet_length,
         )
         custom_specs = [
             {
@@ -273,6 +297,7 @@ class WaltzPluginRuntime(
                 clock=self.clock,
                 mcp_port=self.mcp_port,
                 plugin_port=self.plugin_port,
+                max_snippet_length=effective_snippet_length,
             )
             if custom_specs
             else []
@@ -287,6 +312,7 @@ class WaltzPluginRuntime(
             sig_sources,
             source_configs,
             custom_sources,
+            max_snippet_length=effective_snippet_length,
         )
         return builtin_names
 
@@ -296,7 +322,15 @@ class WaltzPluginRuntime(
             return
         source_configs = route.settings.get("source_configs")
         custom_sources = route.settings.get("custom_sources")
-        signature = _source_config_signature(route.sources, source_configs, custom_sources)
+        max_snippet_length = resolve_triage_context_preset(
+            route.settings.get("triage_context_detail")
+        ).max_snippet_length
+        signature = _source_config_signature(
+            route.sources,
+            source_configs,
+            custom_sources,
+            max_snippet_length=max_snippet_length,
+        )
         if self._configured_source_signatures.get(route_id) == signature:
             return
         specs = build_source_specs(route.sources, source_configs)
@@ -307,6 +341,7 @@ class WaltzPluginRuntime(
                 source_configs=source_configs,
                 custom_sources=custom_sources,
                 route_sources=route.sources,
+                max_snippet_length=max_snippet_length,
                 skip_unknown=True,
             )
         except Exception as exc:

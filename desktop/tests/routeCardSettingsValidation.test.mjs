@@ -642,4 +642,19 @@ test('buildRouteSettingsPayload validates triage, instructions, workspaceDir, an
     ),
     { ok: false, error: `Triage provider must be at most ${MAX_TRIAGE_PROVIDER} characters.` }
   )
+
+  // Triage context detail presets
+  for (const preset of ['low', 'medium', 'high']) {
+    const okPreset = buildRouteSettingsPayload(
+      { ...baseDraft, triageContextDetail: preset },
+      route,
+      []
+    )
+    assert.equal(okPreset.ok, true)
+    assert.equal(okPreset.body.triage_context_detail, preset)
+  }
+  assert.deepEqual(
+    buildRouteSettingsPayload({ ...baseDraft, triageContextDetail: 'ultra' }, route, []),
+    { ok: false, error: 'Triage context detail must be one of: low, medium, high.' }
+  )
 })

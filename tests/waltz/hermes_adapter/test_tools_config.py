@@ -86,3 +86,69 @@ def test_handle_bind_and_configure_enforce_full_triage_write_boundary(tmp_path: 
         assert updated["route"]["settings"]["triage_enabled"] is False
     finally:
         runtime.close()
+
+
+def test_handle_bind_resolves_triage_context_detail_before_seed_and_configure_rebuilds_live(
+    tmp_path: Path,
+) -> None:
+    long_preview = "X" * 700
+
+    class StubGmailConnector:
+        def call_readonly(self, tool: str, arguments: dict, call_id: str) -> dict:
+            del tool, arguments, call_id
+            return {
+                "response": {
+                    "successful": True,
+                    "data": {
+                        "messages": [
+                            {
+                                "id": "msg-seed",
+                                "subject": "Seeded",
+                                "messageTimestamp": "2026-12-20T09:00:00Z",
+                                "preview": long_preview,
+                            }
+                        ]
+                    },
+                }
+            }
+
+    ctx = StubPluginContext(
+        tmp_path,
+        config={"default_triage_context_detail": "high"},
+    )
+    runtime = WaltzPluginRuntime(ctx, connector=StubGmailConnector())
+    runtime.register_tools()
+    try:
+        bind_resp = json.loads(
+            runtime.handle_bind(
+                {
+                    "route_id": "personal",
+                    "session_key": "discord:chan-1",
+                    "sources": ["gmail"],
+                    "seed": True,
+                }
+            )
+        )
+        assert bind_resp["ok"] is True
+        seeded = runtime.store.get_inbox_event("personal", "gmail", "msg-seed")
+        assert seeded is not None
+        # Initial seed=True poll must already use the 'high' (800-char) snippet cap!
+        assert len(seeded.metadata["snippet"]) == 700
+
+        # Switching to 'low' via waltz_configure triggers live source rebuild via signature change.
+        cfg_resp = json.loads(
+            runtime.handle_configure(
+                {
+                    "route_id": "personal",
+                    "triage_context_detail": "low",
+                }
+            )
+        )
+        assert cfg_resp["ok"] is True
+        assert cfg_resp["route"]["settings"]["triage_context_detail"] == "low"
+        adapters = runtime.kernel._sources_by_route["personal"]
+        items, err = adapters[0].poll()
+        assert err is None
+        assert len(items[0].metadata["snippet"]) == 200
+    finally:
+        runtime.close()

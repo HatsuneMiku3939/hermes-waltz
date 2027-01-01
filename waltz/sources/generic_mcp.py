@@ -6,7 +6,7 @@ from typing import Any
 
 from waltz.kernel.ports import Clock
 from waltz.sources.generic_base import _GenericToolSource
-from waltz.sources.item_mapping import FieldMapping
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH, FieldMapping
 from waltz.sources.mcp_port import McpToolPort, validate_mcp_tool_policy
 
 
@@ -26,6 +26,7 @@ class GenericMcpSource(_GenericToolSource):
         params: dict[str, Any] | None = None,
         field_mapping: FieldMapping | None = None,
         clock: Clock | None = None,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
     ) -> None:
         super().__init__(
             tool=tool,
@@ -33,6 +34,7 @@ class GenericMcpSource(_GenericToolSource):
             params=params,
             field_mapping=field_mapping,
             clock=clock,
+            max_snippet_length=max_snippet_length,
         )
         self._mcp_port = mcp_port
         self._server = server.strip()

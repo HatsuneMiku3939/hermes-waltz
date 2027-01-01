@@ -157,7 +157,7 @@ class HermesTriageFilter:
         llm: Any = None,
         *,
         timeout: float = 30.0,
-        max_tokens: int | None = 256,
+        max_tokens: int | None = None,
         hermes_home: Path | str | None = None,
         hermes_bin: str = "hermes",
         full_timeout_sec: float = 300.0,
@@ -237,6 +237,12 @@ class HermesTriageFilter:
                 return stored
             return decision
 
+    def _resolve_light_max_tokens(self, item_count: int) -> int:
+        """Compute per-call Light-mode max_tokens, honoring any explicit integer override."""
+        if self._max_tokens is not None:
+            return self._max_tokens
+        return min(2048, max(1024, 1024 + 64 * max(0, item_count - 1)))
+
     def _triage_light(
         self,
         route_id: str,
@@ -270,7 +276,7 @@ class HermesTriageFilter:
             "input": [{"type": "text", "text": user_content}],
             "json_schema": TRIAGE_JSON_SCHEMA,
             "schema_name": "waltz_triage",
-            "max_tokens": self._max_tokens,
+            "max_tokens": self._resolve_light_max_tokens(len(items)),
             "timeout": (
                 float(triage_timeout_sec) if triage_timeout_sec is not None else self._timeout
             ),

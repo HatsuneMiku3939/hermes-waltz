@@ -22,14 +22,14 @@ from waltz.sources.connector_port import (
     ConnectorPort,
     normalize_connector_tool_name,
 )
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH as MAX_SNIPPET_LENGTH
 
 DEFAULT_GMAIL_QUERY = "in:inbox is:unread"
 GMAIL_FETCH_EMAILS_TOOL = normalize_connector_tool_name("gmail", "FETCH_EMAILS")
 GMAIL_FETCH_MESSAGE_TOOL = normalize_connector_tool_name("gmail", "FETCH_MESSAGE_BY_MESSAGE_ID")
-MAX_SNIPPET_LENGTH = 200
 
 
-def _extract_snippet(raw: dict[str, Any]) -> str:
+def _extract_snippet(raw: dict[str, Any], *, max_length: int = MAX_SNIPPET_LENGTH) -> str:
     """Extract and truncate a compact email snippet from preview or snippet fields."""
     preview = raw.get("preview")
     text = ""
@@ -43,7 +43,7 @@ def _extract_snippet(raw: dict[str, Any]) -> str:
         if isinstance(snippet, str):
             text = snippet
 
-    return text[:MAX_SNIPPET_LENGTH]
+    return text[: max(0, int(max_length))]
 
 
 def _extract_header(raw: dict[str, Any], header_name: str) -> str:
@@ -91,6 +91,7 @@ class GmailSource:
         max_total_items: int = 50,
         track_vanished: bool = False,
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "gmail",
     ) -> None:
         self.name = name
@@ -100,6 +101,7 @@ class GmailSource:
         self._max_results = max_results
         self._max_pages = max(1, int(max_pages))
         self._max_total_items = max(1, int(max_total_items))
+        self._max_snippet_length = max(0, int(max_snippet_length))
         self._query = query
         self._connector_alias, self._extra_params = resolve_connector_alias(
             connector_alias, extra_params
@@ -119,7 +121,7 @@ class GmailSource:
         timestamp = str(raw.get("messageTimestamp") or raw.get("internalDate") or "")
         subject = str(raw.get("subject") or "") or _extract_header(raw, "Subject")
         sender = str(raw.get("sender") or "") or _extract_header(raw, "From")
-        snippet = _extract_snippet(raw)
+        snippet = _extract_snippet(raw, max_length=self._max_snippet_length)
         unread = "UNREAD" in labels
         participants = [sender.strip()] if sender.strip() else []
 

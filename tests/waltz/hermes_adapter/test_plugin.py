@@ -634,11 +634,25 @@ class TestPluginRuntimeWiring(unittest.TestCase):
 
                 # Verify source_configs were passed to SourceRegistry.
                 self.assertIn(
-                    ("gmail", {"query": "from:boss@acme.com", "max_results": 5}),
+                    (
+                        "gmail",
+                        {
+                            "query": "from:boss@acme.com",
+                            "max_results": 5,
+                            "max_snippet_length": 400,
+                        },
+                    ),
                     built_configs,
                 )
                 self.assertIn(
-                    ("googlecalendar", {"calendar_id": "work", "lookahead_hours": 12}),
+                    (
+                        "googlecalendar",
+                        {
+                            "calendar_id": "work",
+                            "lookahead_hours": 12,
+                            "max_snippet_length": 400,
+                        },
+                    ),
                     built_configs,
                 )
 
@@ -664,9 +678,19 @@ class TestPluginRuntimeWiring(unittest.TestCase):
                     "2026-12-14T17:05:00+00:00",
                 )
                 runtime.handle_wake_now({"route_id": "personal"})
-                self.assertIn(("gmail", {"query": "label:vip", "max_results": 20}), built_configs)
                 self.assertIn(
-                    ("googlecalendar", {"calendar_id": "primary", "lookahead_hours": 24}),
+                    ("gmail", {"query": "label:vip", "max_results": 20, "max_snippet_length": 400}),
+                    built_configs,
+                )
+                self.assertIn(
+                    (
+                        "googlecalendar",
+                        {
+                            "calendar_id": "primary",
+                            "lookahead_hours": 24,
+                            "max_snippet_length": 400,
+                        },
+                    ),
                     built_configs,
                 )
             finally:

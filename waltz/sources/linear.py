@@ -25,11 +25,11 @@ from waltz.sources.connector_port import (
     extract_connector_error,
     normalize_connector_tool_name,
 )
+from waltz.sources.item_mapping import MAX_SNIPPET_LENGTH as MAX_SNIPPET_LENGTH
 
 LINEAR_LIST_ISSUES_TOOL = normalize_connector_tool_name("linear", "LIST_LINEAR_ISSUES")
 LINEAR_GET_ISSUE_TOOL = normalize_connector_tool_name("linear", "GET_LINEAR_ISSUE")
 LINEAR_GET_CURRENT_USER_TOOL = normalize_connector_tool_name("linear", "GET_CURRENT_USER")
-MAX_SNIPPET_LENGTH = 200
 _COMPLETED_STATE_TYPES: frozenset[str] = frozenset({"completed", "canceled"})
 
 
@@ -141,6 +141,7 @@ class LinearSource:
         max_refetch_per_poll: int = DEFAULT_MAX_REFETCH_PER_POLL,
         max_pages: int = 5,
         max_total_items: int = 100,
+        max_snippet_length: int = MAX_SNIPPET_LENGTH,
         name: str = "linear",
     ) -> None:
         self.name = name
@@ -152,6 +153,7 @@ class LinearSource:
         self._max_results = max(1, int(max_results))
         self._max_pages = max(1, int(max_pages))
         self._max_total_items = max(1, int(max_total_items))
+        self._max_snippet_length = max(0, int(max_snippet_length))
         self._connector_alias, self._extra_params = resolve_connector_alias(
             connector_alias, extra_params
         )
@@ -209,7 +211,7 @@ class LinearSource:
         due_date = str(raw.get("dueDate") or raw.get("due_date") or "")
         url = str(raw.get("url") or "")
         description = str(raw.get("description") or "")
-        snippet = description[:MAX_SNIPPET_LENGTH]
+        snippet = description[: self._max_snippet_length]
         archived = bool(raw.get("archivedAt") or raw.get("archived_at"))
 
         stable_fields = {

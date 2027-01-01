@@ -687,7 +687,7 @@ class TestKernelTriage(KernelTestCase):
         flt = FakeFilter(TriageDecision(should_notify=False, urgency="low", reason="quiet"))
         dlv = FakeDelivery(accept=True)
 
-        long_instruction = "Draft a polite VIP reply and tag it. " + ("X" * 300)
+        long_instruction = "Draft a polite VIP reply and tag it. " + ("X" * 400)
 
         with WaltzStore(":memory:") as store:
             kernel = WaltzKernel(
@@ -752,8 +752,8 @@ class TestKernelTriage(KernelTestCase):
             self.assertNotIn("Auto-RSVP standups", ctx1)
             self.assertNotIn("aa-disabled", ctx1)
             self.assertNotIn("Disabled Auto-Action", ctx1)
-            # Instruction preview is bounded at 200 chars.
-            self.assertNotIn("X" * 210, ctx1)
+            # Instruction preview is bounded at the medium preset's 300 chars.
+            self.assertNotIn("X" * 310, ctx1)
 
             # 2. Unchanged poll remains 0-call Quiet Gate.
             res2 = kernel.wake_route("personal", trigger="poll")

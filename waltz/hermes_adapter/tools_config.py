@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from waltz.hermes_adapter.config import (
     build_source_specs,
+    parse_default_triage_context_detail,
     parse_default_triage_mode,
     parse_default_triage_timeout_sec,
 )
@@ -16,9 +17,11 @@ from waltz.hermes_adapter.filter_port import WALTZ_FULL_TRIAGE_ACTIVE_ENV
 from waltz.hermes_adapter.tools_common import error_json, json_dumps, wake_result_to_dict
 from waltz.kernel.engine import WaltzKernel
 from waltz.kernel.models import (
+    DEFAULT_TRIAGE_CONTEXT_DETAIL,
     DEFAULT_TRIAGE_MODE,
     DEFAULT_TRIAGE_TIMEOUT_SEC,
     RouteConfig,
+    resolve_triage_context_preset,
 )
 from waltz.kernel.ports import Clock
 from waltz.kernel.store import WaltzStore, format_utc_timestamp
@@ -100,6 +103,7 @@ class ConfigToolsMixin:
             source_configs: dict[str, Any] | None = None,
             custom_sources: list[dict[str, Any]] | None = None,
             route_sources: tuple[str, ...] | None = None,
+            max_snippet_length: int | None = None,
             skip_unknown: bool = False,
         ) -> tuple[str, ...]: ...
         def _sync_route_sources_from_store(self, route_id: str) -> None: ...
@@ -313,6 +317,28 @@ class ConfigToolsMixin:
         if workspace_error is not None:
             return workspace_error
 
+        if existing is None:
+            raw_triage_context_detail = args.get(
+                "triage_context_detail",
+                route_defaults.get(
+                    "triage_context_detail",
+                    self.ctx.get_config(
+                        "default_triage_context_detail",
+                        DEFAULT_TRIAGE_CONTEXT_DETAIL,
+                    ),
+                ),
+            )
+            existing_settings["triage_context_detail"] = parse_default_triage_context_detail(
+                raw_triage_context_detail
+            )
+        elif "triage_context_detail" in args and args["triage_context_detail"] is not None:
+            existing_settings["triage_context_detail"] = parse_default_triage_context_detail(
+                args["triage_context_detail"]
+            )
+        resolved_snippet_length = resolve_triage_context_preset(
+            existing_settings.get("triage_context_detail")
+        ).max_snippet_length
+
         try:
             source_specs = _persist_hosted_connector_specs(
                 source_specs, existing_settings, self.registry.available_types()
@@ -328,6 +354,7 @@ class ConfigToolsMixin:
                 route_sources=(
                     existing.sources if (sources_omitted and existing is not None) else None
                 ),
+                max_snippet_length=resolved_snippet_length,
                 skip_unknown=sources_omitted,
             )
         except Exception as exc:

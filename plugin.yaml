@@ -48,6 +48,14 @@ config_schema:
     type: str
     default: "light"
     description: "Default triage mode for newly bound routes ('light' or 'full')."
+  default_triage_context_detail:
+    type: str
+    enum:
+      - low
+      - medium
+      - high
+    default: "medium"
+    description: "Default triage context detail preset for newly bound routes ('low', 'medium', or 'high')."
   default_triage_timeout_sec:
     type: int
     default: 300

@@ -37,7 +37,7 @@ class TestGenericConnectorSource(unittest.TestCase):
             "title": "Fix login timeout",
             "updated_at": "2026-12-14T08:00:00Z",
             "state": "open",
-            "body": "B" * 300,
+            "body": "B" * 500,
             "volatile_etag": "etag-1",
         }
         issue_v1_volatile = {**issue_v1, "volatile_etag": "etag-2", "views": 99}
@@ -88,7 +88,7 @@ class TestGenericConnectorSource(unittest.TestCase):
         self.assertEqual(items1[0].metadata["title"], "Fix login timeout")
         self.assertEqual(items1[0].metadata["timestamp"], "2026-12-14T08:00:00Z")
         self.assertEqual(items1[0].metadata["status"], "open")
-        self.assertEqual(len(items1[0].metadata["snippet"]), 200)
+        self.assertEqual(len(items1[0].metadata["snippet"]), 400)
         self.assertEqual(items1[0].snapshot_hash, items2[0].snapshot_hash)
         self.assertNotEqual(items1[0].snapshot_hash, items3[0].snapshot_hash)
         self.assertEqual(conn1.calls[0][0], "connectors__github__LIST_ISSUES")

@@ -21,7 +21,7 @@ from waltz.sources import (
 class TestGmailSource(unittest.TestCase):
     def test_stable_hashing_snippet_truncation_and_unread_detection(self) -> None:
         clock = FakeClock(datetime(2026, 12, 14, 9, 0, 0, tzinfo=UTC))
-        long_preview = "A" * 350
+        long_preview = "A" * 500
         msg_unread = {
             "messageId": "msg-100",
             "threadId": "thr-10",
@@ -68,7 +68,7 @@ class TestGmailSource(unittest.TestCase):
         self.assertEqual(items1[0].kind, "email_message")
         self.assertTrue(items1[0].metadata["unread"])
         self.assertFalse(items3[0].metadata["unread"])
-        self.assertEqual(len(items1[0].metadata["snippet"]), 200)
+        self.assertEqual(len(items1[0].metadata["snippet"]), 400)
 
         tool_name, args, _ = conn1.calls[0]
         self.assertEqual(tool_name, GMAIL_FETCH_EMAILS_TOOL)
