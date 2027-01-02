@@ -21,6 +21,8 @@ const STYLE_VER = assetHash("style.css");
 const DEMO_VER = assetHash("demo.js");
 
 const REPO_URL = "https://github.com/HatsuneMiku3939/hermes-waltz";
+const SITE_URL = "https://hatsunemiku3939.github.io/hermes-waltz";
+const OG_IMAGE_URL = `${SITE_URL}/assets/discord-demo.gif`;
 const DISCUSSIONS_URL = `${REPO_URL}/discussions/categories/recipes-setups`;
 const FAVICON_DATA_URI =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23161221'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%235b46b8'/%3E%3C/svg%3E";
@@ -241,9 +243,13 @@ function renderMarkdown(md) {
   return html.join("\n");
 }
 
-function layout({ title, description, activeNav, rootPrefix, darkHeader = false, body }) {
+function layout({ title, description, activeNav, rootPrefix, canonicalPath = "/", darkHeader = false, jsonLd = null, body }) {
   const fullTitle = `${title} | Hermes Waltz`;
   const desc = description || "Your inbox, handled without the noise.";
+  const canonicalUrl = `${SITE_URL}${canonicalPath}`;
+  const jsonLdScript = jsonLd
+    ? `\n  <script type="application/ld+json">${JSON.stringify(jsonLd).replaceAll("</", "<\\/")}</script>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -251,12 +257,18 @@ function layout({ title, description, activeNav, rootPrefix, darkHeader = false,
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(fullTitle)}</title>
   <meta name="description" content="${escapeHtml(desc)}" />
+  <meta name="robots" content="index,follow" />
+  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Hermes Waltz" />
+  <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
   <meta property="og:title" content="${escapeHtml(fullTitle)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="${escapeHtml(OG_IMAGE_URL)}" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
   <meta name="twitter:description" content="${escapeHtml(desc)}" />
+  <meta name="twitter:image" content="${escapeHtml(OG_IMAGE_URL)}" />${jsonLdScript}
   <link rel="icon" href="${FAVICON_DATA_URI}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -511,12 +523,28 @@ function buildHome(useCases) {
       </div>
     </section>
   `;
+  const homeDescription =
+    "Proactive, quiet-by-default personal assistant plugin for Hermes Agent. Monitors Gmail, Calendar, Tasks, Linear, and Notion, stays silent when nothing matters, and wakes you only when action is needed.";
   return layout({
-    title: "Your inbox, handled without the noise",
-    description: "Hermes Waltz triages your mail, calendar, and tasks, and wakes your chat only when you need to decide.",
+    title: "Proactive Assistant Plugin for Hermes Agent",
+    description: homeDescription,
     activeNav: "home",
     rootPrefix: "",
+    canonicalPath: "/",
     darkHeader: true,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "Hermes Waltz",
+      applicationCategory: "ProductivityApplication",
+      operatingSystem: "Linux, macOS",
+      url: SITE_URL,
+      codeRepository: REPO_URL,
+      license: "https://opensource.org/licenses/MIT",
+      description: homeDescription,
+      keywords:
+        "Hermes Agent, proactive AI assistant, Hermes plugin, personal assistant, Gmail automation, Calendar monitoring",
+    },
     body,
   });
 }
@@ -629,9 +657,10 @@ Reply "save it" if you want me to turn this rule on.`;
   `;
   return layout({
     title: "Quickstart",
-    description: "Install Hermes Waltz and verify your first Gmail FYI cleanup in 5 minutes.",
+    description: "Install Hermes Waltz, a proactive Hermes Agent assistant plugin, and verify your first silent Gmail cleanup in 5 minutes.",
     activeNav: "quickstart",
     rootPrefix: "../",
+    canonicalPath: "/quickstart/",
     body,
   });
 }
@@ -673,9 +702,10 @@ function buildUseCasesIndex(useCases) {
   `;
   return layout({
     title: "Use cases",
-    description: "Verified daily workflows and example recipes for Hermes Waltz with inputs, outcomes, and stop conditions.",
+    description: "Verified daily workflows and example recipes for proactive Hermes Agent automation with Hermes Waltz, including inputs, outcomes, and stop conditions.",
     activeNav: "use-cases",
     rootPrefix: "../",
+    canonicalPath: "/use-cases/",
     body,
   });
 }
@@ -724,6 +754,7 @@ function buildUseCaseDetail(uc) {
     description: `${uc.meta.input_summary} to ${uc.meta.result_summary}`,
     activeNav: "use-cases",
     rootPrefix: "../../",
+    canonicalPath: `/use-cases/${uc.meta.slug}/`,
     body,
   });
 }
@@ -764,6 +795,22 @@ function main() {
   for (const uc of useCases) {
     writeOut(`use-cases/${uc.meta.slug}/index.html`, buildUseCaseDetail(uc));
   }
+
+  writeOut(
+    "robots.txt",
+    `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`
+  );
+
+  const sitemapUrls = [
+    `${SITE_URL}/`,
+    `${SITE_URL}/quickstart/`,
+    `${SITE_URL}/use-cases/`,
+    ...useCases.map((uc) => `${SITE_URL}/use-cases/${uc.meta.slug}/`),
+  ];
+  const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="https://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemapUrls
+    .map((url) => `  <url><loc>${escapeHtml(url)}</loc></url>`)
+    .join("\n")}\n</urlset>\n`;
+  writeOut("sitemap.xml", sitemapXml);
 
   console.log(`Built ${useCases.length} use cases into ${DIST_DIR}`);
 }
