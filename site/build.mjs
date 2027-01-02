@@ -460,109 +460,12 @@ function buildHome(useCases) {
             </div>
             <div class="shot-frame">
               <div class="shot-panel" data-shot-panel="chat">
-                <div class="dc-mock" aria-label="Sample Discord thread showing Hermes Waltz reminders, security alerts, and follow-up actions">
-                  <div class="dc-header">
-                    <span class="dc-channel"># waltz</span>
-                    <span class="dc-sep">&rsaquo;</span>
-                    <span class="dc-thread">personal</span>
-                  </div>
-                  <div class="dc-feed">
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
-                      <div class="dc-content">
-                        <div class="dc-meta">
-                          <span class="dc-author">Hermes</span>
-                          <span class="dc-bot-tag">APP</span>
-                          <span class="dc-time">Today at 11:02 AM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p><strong>14:00 Bouldering session reminder.</strong> Your calendar blocks until 15:00, but the gym confirmation email notes a 15:15 finish.</p>
-                          <p>You logged a heavy grip session two days ago. How are your fingers and forearms feeling today?</p>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--user" aria-hidden="true">Y</div>
-                      <div class="dc-content">
-                        <div class="dc-meta">
-                          <span class="dc-author">You</span>
-                          <span class="dc-time">Today at 11:19 AM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p>Feeling good, keeping today light with technique drills only.</p>
-                        </div>
-                        <div class="dc-reactions"><span class="dc-react">&#x2705; 1</span></div>
-                      </div>
-                    </div>
-
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
-                      <div class="dc-content">
-                        <div class="dc-reply">@You Feeling good, keeping today light with technique drills only.</div>
-                        <div class="dc-meta">
-                          <span class="dc-author">Hermes</span>
-                          <span class="dc-bot-tag">APP</span>
-                          <span class="dc-time">Today at 11:20 AM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p>Got it. Skipping the intense warmup plan for today.</p>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
-                      <div class="dc-content">
-                        <div class="dc-meta">
-                          <span class="dc-author">Hermes</span>
-                          <span class="dc-bot-tag">APP</span>
-                          <span class="dc-time">Today at 12:13 PM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p><strong>Notion security alert:</strong> New Android login detected. If this wasn't you, check your Notion app directly instead of clicking email links.</p>
-                          <ul>
-                            <li><strong>Desk lamp order:</strong> Delivery scheduled for Jan 10-13. Added <em>Check package on arrival</em> to Google Tasks.</li>
-                          </ul>
-                          <p class="dc-subtle">Both emails are still untouched in your inbox.</p>
-                        </div>
-                        <div class="dc-embed">
-                          <div class="dc-embed-title">Google Tasks</div>
-                          <div class="dc-embed-desc">Check package on arrival &middot; Due Jan 13</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--user" aria-hidden="true">Y</div>
-                      <div class="dc-content">
-                        <div class="dc-meta">
-                          <span class="dc-author">You</span>
-                          <span class="dc-time">Today at 12:18 PM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p>Archive the order email and keep the security alert.</p>
-                        </div>
-                        <div class="dc-reactions"><span class="dc-react">&#x2705; 1</span></div>
-                      </div>
-                    </div>
-
-                    <div class="dc-msg">
-                      <div class="dc-avatar dc-avatar--bot" aria-hidden="true">H</div>
-                      <div class="dc-content">
-                        <div class="dc-meta">
-                          <span class="dc-author">Hermes</span>
-                          <span class="dc-bot-tag">APP</span>
-                          <span class="dc-time">Today at 12:18 PM</span>
-                        </div>
-                        <div class="dc-text">
-                          <p>Archived the order confirmation and left the Notion login alert in your inbox.</p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="dc-composer">Message #personal</div>
-                </div>
+                <img
+                  src="assets/discord-demo.gif"
+                  alt="Sample Discord thread showing Hermes Waltz reminders, security alerts, automatic Google Tasks creation, and one-line email cleanup"
+                  width="587"
+                  height="749"
+                />
               </div>
               <div class="shot-panel" data-shot-panel="trace" hidden>
                 <img
