@@ -1358,5 +1358,69 @@ class TestDashboardHealthEndpoints(unittest.TestCase):
                 self.assertEqual(missing.status_code, 404)
 
 
+class TestDashboardExplainItemEndpoint(unittest.TestCase):
+    def test_explain_item_service_and_query_param_endpoint_with_special_ids(self) -> None:
+        from waltz.kernel.models import InboxItem, compute_snapshot_hash
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            _seed_sample_db(db_path)
+            special_id = "org/repo#42?tab=1"
+            with WaltzStore(db_path) as store:
+                store.upsert_and_diff_events(
+                    "personal",
+                    [
+                        InboxItem(
+                            source="github",
+                            item_id=special_id,
+                            kind="issue",
+                            snapshot_hash=compute_snapshot_hash({"id": special_id}),
+                            metadata={"title": "Special ID issue"},
+                        )
+                    ],
+                    "2026-12-14T12:01:00+00:00",
+                )
+
+            service = WaltzDashboardService(db_path=db_path)
+            direct = service.explain_item("personal", source="github", item_id=special_id)
+            self.assertTrue(direct["found"])
+            self.assertEqual(direct["item"]["item_id"], special_id)
+
+            with self.assertRaises(ValueError):
+                service.explain_item("personal", source="", item_id=special_id)
+            with self.assertRaises(ValueError):
+                service.explain_item("personal", source="github", item_id="")
+            with self.assertRaises(LookupError):
+                service.explain_item("missing", source="github", item_id=special_id)
+
+            if HAS_FASTAPI and FastAPI is not None and TestClient is not None:
+                app = FastAPI()
+                router = create_router(service)
+                assert router is not None
+                app.include_router(router, prefix="/api/plugins/hermes-waltz")
+                client = TestClient(app)
+
+                resp = client.get(
+                    "/api/plugins/hermes-waltz/routes/personal/items/explain",
+                    params={"source": "github", "item_id": special_id},
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertTrue(body["found"])
+                self.assertEqual(body["item"]["item_id"], special_id)
+
+                bad_resp = client.get(
+                    "/api/plugins/hermes-waltz/routes/personal/items/explain",
+                    params={"source": "github"},
+                )
+                self.assertEqual(bad_resp.status_code, 400)
+
+                missing_route = client.get(
+                    "/api/plugins/hermes-waltz/routes/unknown/items/explain",
+                    params={"source": "github", "item_id": special_id},
+                )
+                self.assertEqual(missing_route.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

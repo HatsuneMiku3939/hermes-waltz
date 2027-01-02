@@ -18,6 +18,7 @@ provides_tools:
   - waltz_list_inbox
   - waltz_preview_triage
   - waltz_health
+  - waltz_explain_item
 requires_env: []
 capabilities:
   - llm.model_override

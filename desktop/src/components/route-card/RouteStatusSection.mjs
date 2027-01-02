@@ -320,6 +320,7 @@ export function RouteHeaderSection({
 }
 
 export function RouteActivitySection({
+  ctx,
   routeId,
   sectionsOpen,
   toggleSection,
@@ -624,6 +625,18 @@ export function RouteActivitySection({
                                     loading: loadingRunId === run.id,
                                     error: runDetailErrors[run.id] || null,
                                     onRetry: () => void fetchRunDetail(run.id),
+                                    onExplainItem:
+                                      ctx && routeId
+                                        ? (source, itemId) =>
+                                            ctx.rest(
+                                              '/routes/' +
+                                                encodeURIComponent(routeId) +
+                                                '/items/explain?source=' +
+                                                encodeURIComponent(source) +
+                                                '&item_id=' +
+                                                encodeURIComponent(itemId)
+                                            )
+                                        : null,
                                   }),
                                 }),
                               },

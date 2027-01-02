@@ -1,15 +1,73 @@
 import { Badge, Button } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import {
   decisionVariant,
+  errorMessage,
   formatSourceError,
   formatTimestamp,
   itemStatusVariant,
 } from '../formatters.mjs'
+import { ItemExplainDrawer } from './ItemExplainDrawer.mjs'
 
-export function RunInspectorPanel({ detail, loading, error, onRetry }) {
+export function RunInspectorPanel({ detail, loading, error, onRetry, onExplainItem }) {
   const [showPayload, setShowPayload] = useState(false)
+  const [selectedItem, setSelectedItem] = useState(null)
+  const [explainData, setExplainData] = useState(null)
+  const [explainLoading, setExplainLoading] = useState(false)
+  const [explainError, setExplainError] = useState(null)
+  const explainSeqRef = useRef(0)
+
+  const clearItemExplain = () => {
+    explainSeqRef.current += 1
+    setSelectedItem(null)
+    setExplainData(null)
+    setExplainError(null)
+    setExplainLoading(false)
+  }
+
+  const loadItemExplain = async (source, itemId, title) => {
+    if (!onExplainItem || !source || !itemId) {
+      return
+    }
+    const seq = ++explainSeqRef.current
+    setSelectedItem({ source, itemId, title })
+    setExplainData(null)
+    setExplainLoading(true)
+    setExplainError(null)
+    try {
+      const data = await onExplainItem(source, itemId)
+      if (explainSeqRef.current !== seq) {
+        return
+      }
+      setExplainData(data)
+    } catch (err) {
+      if (explainSeqRef.current !== seq) {
+        return
+      }
+      setExplainData(null)
+      setExplainError(errorMessage(err, 'Failed to load item timeline.'))
+    } finally {
+      if (explainSeqRef.current === seq) {
+        setExplainLoading(false)
+      }
+    }
+  }
+
+  const handleItemClick = (item) => {
+    if (!onExplainItem || !item || !item.source || !item.item_id) {
+      return
+    }
+    if (
+      selectedItem &&
+      selectedItem.source === item.source &&
+      selectedItem.itemId === item.item_id
+    ) {
+      clearItemExplain()
+      return
+    }
+    void loadItemExplain(item.source, item.item_id, item.title || item.item_id)
+  }
 
   if (loading) {
     return jsx('div', {
@@ -259,11 +317,35 @@ export function RunInspectorPanel({ detail, loading, error, onRetry }) {
             : jsxs('div', {
                 className: 'hw-inspector-items',
                 children: [
-                  ...items.map((item, idx) =>
-                    jsxs(
+                  ...items.map((item, idx) => {
+                    const canExplain = Boolean(onExplainItem && item.source && item.item_id)
+                    const isSelected = Boolean(
+                      selectedItem &&
+                        selectedItem.source === item.source &&
+                        selectedItem.itemId === item.item_id
+                    )
+                    const itemClass = canExplain
+                      ? isSelected
+                        ? 'hw-inspector-item hw-inspector-item-clickable hw-inspector-item-selected'
+                        : 'hw-inspector-item hw-inspector-item-clickable'
+                      : 'hw-inspector-item'
+                    return jsxs(
                       'div',
                       {
-                        className: 'hw-inspector-item',
+                        className: itemClass,
+                        role: canExplain ? 'button' : undefined,
+                        tabIndex: canExplain ? 0 : undefined,
+                        'aria-expanded': canExplain ? isSelected : undefined,
+                        title: canExplain ? 'Click to inspect item Why timeline' : undefined,
+                        onClick: canExplain ? () => handleItemClick(item) : undefined,
+                        onKeyDown: canExplain
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                handleItemClick(item)
+                              }
+                            }
+                          : undefined,
                         children: [
                           jsxs('div', {
                             className: 'hw-inspector-item-main',
@@ -306,7 +388,24 @@ export function RunInspectorPanel({ detail, loading, error, onRetry }) {
                       },
                       `${item.source || 'src'}-${item.item_id || idx}-${idx}`
                     )
-                  ),
+                  }),
+                  selectedItem
+                    ? jsx(ItemExplainDrawer, {
+                        source: selectedItem.source,
+                        itemId: selectedItem.itemId,
+                        title: selectedItem.title,
+                        data: explainData,
+                        loading: explainLoading,
+                        error: explainError,
+                        onClose: clearItemExplain,
+                        onRetry: () =>
+                          void loadItemExplain(
+                            selectedItem.source,
+                            selectedItem.itemId,
+                            selectedItem.title
+                          ),
+                      })
+                    : null,
                   fetchedCount > items.length
                     ? jsx('span', {
                         className: 'hw-hint',

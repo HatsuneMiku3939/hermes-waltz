@@ -18,6 +18,7 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 from waltz.hermes_adapter.db_path import resolve_active_db_path  # noqa: E402
+from waltz.kernel.explain import explain_item  # noqa: E402
 from waltz.kernel.health import evaluate_route_health  # noqa: E402
 from waltz.kernel.models import TimerRecord, parse_duration_minutes  # noqa: E402
 from waltz.kernel.store import (  # noqa: E402
@@ -334,6 +335,32 @@ class WaltzDashboardService:
             raise LookupError(f"Unknown run: {run_id}")
         return detail
 
+    def explain_item(
+        self,
+        route_id: str,
+        *,
+        source: str,
+        item_id: str,
+    ) -> dict[str, Any]:
+        """Return chronological 'Why' replay for a tracked item on an existing route."""
+        clean_source = source.strip() if isinstance(source, str) else ""
+        clean_item_id = item_id.strip() if isinstance(item_id, str) else ""
+        if not clean_source:
+            raise ValueError("Query parameter 'source' must be a non-empty string.")
+        if not clean_item_id:
+            raise ValueError("Query parameter 'item_id' must be a non-empty string.")
+
+        path = self._resolve_existing_db_path(route_id)
+        with WaltzStore(path) as store:
+            if store.get_route(route_id) is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            return explain_item(
+                store,
+                route_id,
+                source=clean_source,
+                item_id=clean_item_id,
+            )
+
 
 _default_service = WaltzDashboardService()
 
@@ -432,6 +459,19 @@ def create_router(service: WaltzDashboardService | None = None) -> Any:
     def get_run_detail(route_id: str, run_id: int) -> dict[str, Any]:
         try:
             return svc.get_run_detail(route_id, run_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.get("/routes/{route_id}/items/explain")
+    def get_item_explain(
+        route_id: str,
+        source: str = "",
+        item_id: str = "",
+    ) -> dict[str, Any]:
+        try:
+            return svc.explain_item(route_id, source=source, item_id=item_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 from waltz.hermes_adapter.profile_scope import bind_profile_scope
 from waltz.hermes_adapter.tools_common import error_json, json_dumps
+from waltz.kernel.explain import explain_item
 from waltz.kernel.formatting import extract_item_title
 from waltz.kernel.lifecycle import extract_item_lifecycle
 from waltz.kernel.models import InboxItem, RouteConfig
@@ -392,3 +393,46 @@ class SandboxToolsMixin:
                     "results": _serialize_preview_results(preview_results),
                 }
             )
+
+    def handle_explain_item(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_explain_item (read-only chronological 'Why' replay)."""
+        del kwargs
+        with self._profile_scope_cm():
+            route, err = self._resolve_route_for_read(args.get("route_id"))
+            if err is not None or route is None:
+                return err or error_json("UNKNOWN_ROUTE", "Route not found.")
+
+            raw_item_id = args.get("item_id")
+            if raw_item_id is not None and not isinstance(raw_item_id, str):
+                return error_json("INVALID_ARGUMENT", "'item_id' must be a string.")
+            item_id = raw_item_id.strip() if isinstance(raw_item_id, str) else ""
+
+            raw_source = args.get("source")
+            if raw_source is not None and not isinstance(raw_source, str):
+                return error_json("INVALID_ARGUMENT", "'source' must be a string.")
+            source = raw_source.strip() if isinstance(raw_source, str) else ""
+
+            raw_query = args.get("query")
+            if raw_query is not None and not isinstance(raw_query, str):
+                return error_json("INVALID_ARGUMENT", "'query' must be a string.")
+            query = raw_query.strip() if isinstance(raw_query, str) else ""
+            if len(query) > MAX_QUERY_CHARS:
+                return error_json(
+                    "INVALID_ARGUMENT",
+                    f"'query' must be at most {MAX_QUERY_CHARS} characters.",
+                )
+
+            if not item_id and not query:
+                return error_json(
+                    "INVALID_ARGUMENT",
+                    "Provide at least one of 'item_id' or 'query'.",
+                )
+
+            result = explain_item(
+                self.store,
+                route.route_id,
+                item_id=item_id or None,
+                source=source or None,
+                query=query or None,
+            )
+            return json_dumps({"ok": True, **result})

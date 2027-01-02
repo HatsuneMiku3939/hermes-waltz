@@ -25,6 +25,7 @@ export const MODULE_ORDER = [
   'drafts.mjs',
   'components/CollapsibleSection.mjs',
   'components/OperatorDocsPanel.mjs',
+  'components/ItemExplainDrawer.mjs',
   'components/RunInspectorPanel.mjs',
   'components/route-card/ruleHelpers.mjs',
   'components/route-card/settingsValidation.mjs',
@@ -70,7 +71,7 @@ import {
   Textarea,
   host,
 } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 `
 

@@ -13,6 +13,7 @@ from waltz.hermes_adapter.scheduler_runner import _is_hermes_paused
 from waltz.hermes_adapter.tool_schemas import (
     WALTZ_BIND_SCHEMA,
     WALTZ_CONFIGURE_SCHEMA,
+    WALTZ_EXPLAIN_ITEM_SCHEMA,
     WALTZ_FOLLOWUP_SCHEMA,
     WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
     WALTZ_HEALTH_SCHEMA,
@@ -172,6 +173,19 @@ class _ToolsAdapterMixin(ConfigToolsMixin, SandboxToolsMixin):
                 "Full Triage background runs."
             ),
             emoji="🩺",
+        )
+        self.ctx.register_tool(
+            name="waltz_explain_item",
+            toolset="waltz",
+            schema=WALTZ_EXPLAIN_ITEM_SCHEMA,
+            handler=self.handle_explain_item,
+            description=(
+                "Read-only, zero-LLM chronological 'Why' replay for a specific tracked inbox "
+                "item (ingestion, snapshot changes, matched triage rules, triage verdict, "
+                "remind_before/timers, and outbox delivery/retry outcomes). Never mutates "
+                "SQLite or wakes channels. Never call during Full Triage background runs."
+            ),
+            emoji="🔎",
         )
 
     def _evaluate_route_health(self, route: RouteConfig) -> RouteHealthReport:

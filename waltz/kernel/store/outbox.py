@@ -47,6 +47,22 @@ class _OutboxStoreMixin:
             return None
         return self._row_to_outbox(row)
 
+    def get_outbox_by_digest_hash(self, route_id: str, digest_hash: str) -> OutboxRecord | None:
+        """Return the OutboxRecord for (route_id, digest_hash), or None if not found."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM outbox
+                WHERE route_id = ? AND digest_hash = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (route_id, digest_hash),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_outbox(row)
+
     def list_outbox(self, route_id: str, *, status: str | None = None) -> list[OutboxRecord]:
         """List outbox rows for a route ordered by id ASC, optionally filtered by status."""
         with self._lock:

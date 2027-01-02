@@ -215,17 +215,11 @@ def _format_triage_auto_actions_section(
     return "\n".join(lines)
 
 
-def _compose_triage_context(
+def _match_source_scoped_rules(
     route_settings: dict[str, Any],
     changed_items: list[InboxItem],
-    *,
-    preset: TriageContextPreset | None = None,
-) -> str:
-    """Compose triage_instructions, source-matched triage_rules, and enabled auto_actions."""
-    effective_preset = preset or resolve_triage_context_preset(
-        route_settings.get("triage_context_detail")
-    )
-    triage_instructions = str(route_settings.get("triage_instructions", "") or "").strip()
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return source-matched (triage_rules, auto_actions) for changed_items."""
     present_sources = {
         item.source.strip().lower() for item in changed_items if item.source and item.source.strip()
     }
@@ -237,6 +231,26 @@ def _compose_triage_context(
         route_settings.get("auto_actions", []),
         present_sources,
     )
+    return matched_rules, matched_auto_actions
+
+
+def _compose_triage_context(
+    route_settings: dict[str, Any],
+    changed_items: list[InboxItem],
+    *,
+    preset: TriageContextPreset | None = None,
+    matched_rules: list[dict[str, Any]] | None = None,
+    matched_auto_actions: list[dict[str, Any]] | None = None,
+) -> str:
+    """Compose triage_instructions, source-matched triage_rules, and enabled auto_actions."""
+    effective_preset = preset or resolve_triage_context_preset(
+        route_settings.get("triage_context_detail")
+    )
+    triage_instructions = str(route_settings.get("triage_instructions", "") or "").strip()
+    if matched_rules is None or matched_auto_actions is None:
+        matched_rules, matched_auto_actions = _match_source_scoped_rules(
+            route_settings, changed_items
+        )
     sections: list[str] = []
     if triage_instructions:
         sections.append(f"triage_instructions: {triage_instructions}")
@@ -296,6 +310,8 @@ def build_triage_context(
     reference_context: dict[str, Any] | None = None,
     *,
     preset: TriageContextPreset | None = None,
+    matched_rules: list[dict[str, Any]] | None = None,
+    matched_auto_actions: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build Stage 3 triage context summary for a route and changed items."""
     effective_preset = preset or resolve_triage_context_preset(
@@ -307,7 +323,13 @@ def build_triage_context(
         f"changed_items={len(changed_items)} sources={','.join(sources)}"
     )
     parts = [base]
-    composed = _compose_triage_context(route.settings, changed_items, preset=effective_preset)
+    composed = _compose_triage_context(
+        route.settings,
+        changed_items,
+        preset=effective_preset,
+        matched_rules=matched_rules,
+        matched_auto_actions=matched_auto_actions,
+    )
     if composed:
         parts.append(composed)
     if reference_context:
@@ -414,6 +436,7 @@ def _apply_triage_decision(
     triage_provider: str,
     workspace_dir: str,
     ref_ctx_counts: dict[str, int],
+    matched_triage_rules: list[dict[str, str]],
 ) -> TriageStageOutcome:
     remind_before_map = normalize_remind_before_map(getattr(triage_decision, "remind_before", None))
     persisted_remind_before_map = (
@@ -438,6 +461,7 @@ def _apply_triage_decision(
         ref_ctx_counts=ref_ctx_counts,
         workspace_dir=workspace_dir,
         remind_before_map=persisted_remind_before_map,
+        matched_triage_rules=matched_triage_rules,
     )
     if not triage_decision.should_notify:
         store.mark_events_triaged_silent(route_id, ingest.changed_items)
@@ -476,11 +500,25 @@ def run_triage_stage(
     workspace_dir = str(settings.get("workspace_dir") or "").strip()
 
     preset = resolve_triage_context_preset(settings.get("triage_context_detail"))
+    matched_rules, matched_auto_actions = _match_source_scoped_rules(settings, changed_items)
+    matched_triage_rules = [
+        {
+            "id": str(rule.get("id", "") or "").strip(),
+            "title": str(rule.get("title", "") or "").strip(),
+        }
+        for rule in matched_rules
+    ]
     ref_ctx, ref_ctx_counts = _build_reference_context_for_triage(
         store, route, changed_items, started_dt=started_dt, preset=preset
     )
     context_summary = build_triage_context(
-        route, trigger, changed_items, reference_context=ref_ctx, preset=preset
+        route,
+        trigger,
+        changed_items,
+        reference_context=ref_ctx,
+        preset=preset,
+        matched_rules=matched_rules,
+        matched_auto_actions=matched_auto_actions,
     )
     try:
         triage_decision = call_filter_triage(
@@ -507,6 +545,7 @@ def run_triage_stage(
             selected_item_ids=[],
             ref_ctx_counts=ref_ctx_counts,
             workspace_dir=workspace_dir,
+            matched_triage_rules=matched_triage_rules,
         )
         return TriageStageOutcome(status="error", error_detail=reason)
 
@@ -520,4 +559,5 @@ def run_triage_stage(
         triage_provider=triage_provider,
         workspace_dir=workspace_dir,
         ref_ctx_counts=ref_ctx_counts,
+        matched_triage_rules=matched_triage_rules,
     )

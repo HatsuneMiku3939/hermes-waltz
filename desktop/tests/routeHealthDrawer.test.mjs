@@ -14,7 +14,7 @@ registerHooks({
     if (specifier === 'react') {
       return {
         shortCircuit: true,
-        url: 'data:text/javascript,export const useState = (init) => [init, () => {}];',
+        url: 'data:text/javascript,export const useState = (init) => [init, () => {}]; export const useRef = (init) => ({ current: init });',
       }
     }
     if (specifier === 'react/jsx-runtime') {
