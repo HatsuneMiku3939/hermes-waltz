@@ -800,12 +800,39 @@ export const CSS = `
 
 .hw-inspector-item-clickable {
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .hw-inspector-item-clickable:hover,
+.hw-inspector-item-clickable:focus-visible,
 .hw-inspector-item-selected {
   border-color: var(--ui-accent, var(--ui-text-primary));
   background: var(--ui-surface-background);
+}
+
+.hw-inspector-item-clickable:focus-visible {
+  outline: 2px solid var(--ui-accent, var(--ui-text-primary));
+  outline-offset: 1px;
+}
+
+.hw-explain-affordance {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hw-inspector-item-clickable:hover .hw-explain-affordance,
+.hw-inspector-item-clickable:focus-visible .hw-explain-affordance,
+.hw-explain-affordance-active {
+  border-color: var(--ui-accent, var(--ui-text-primary));
+  color: var(--ui-text-primary);
 }
 
 .hw-explain-drawer {
@@ -855,6 +882,8 @@ export const CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 420px;
+  overflow-y: auto;
 }
 
 .hw-explain-event {
@@ -892,6 +921,7 @@ export const CSS = `
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
   font-size: 11px;
   color: var(--ui-text-secondary);
 }

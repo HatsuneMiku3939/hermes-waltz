@@ -592,6 +592,65 @@ def _format_timer_entry(timer: TimerRecord) -> dict[str, Any]:
     }
 
 
+def _is_collapsible_unchanged_ingest(event: Mapping[str, Any]) -> bool:
+    return (
+        event.get("type") == "ingest"
+        and event.get("status") == "unchanged"
+        and event.get("snapshot_changed") is False
+    )
+
+
+def _collapse_unchanged_ingest_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge consecutive identical `unchanged` ingest events (>= 2) into summary entries."""
+    collapsed_timeline: list[dict[str, Any]] = []
+    run: list[dict[str, Any]] = []
+    run_key: tuple[Any, Any] | None = None
+
+    def _flush_run() -> None:
+        if not run:
+            return
+        if len(run) == 1:
+            collapsed_timeline.append(run[0])
+            run.clear()
+            return
+        first_ev = run[0]
+        last_ev = run[-1]
+        entry: dict[str, Any] = {
+            "type": "ingest",
+            "status": "unchanged",
+            "snapshot_changed": False,
+            "snapshot_hash": last_ev.get("snapshot_hash", ""),
+            "collapsed": True,
+            "count": len(run),
+            "first_run_id": first_ev.get("run_id"),
+            "last_run_id": last_ev.get("run_id"),
+            "run_id": last_ev.get("run_id"),
+            "first_timestamp": first_ev.get("timestamp", ""),
+            "last_timestamp": last_ev.get("timestamp", ""),
+            "timestamp": last_ev.get("timestamp", ""),
+            "trigger": last_ev.get("trigger", ""),
+        }
+        if "item_status" in last_ev:
+            entry["item_status"] = last_ev["item_status"]
+        collapsed_timeline.append(entry)
+        run.clear()
+
+    for event in events:
+        if _is_collapsible_unchanged_ingest(event):
+            key = (event.get("snapshot_hash"), event.get("item_status"))
+            if run and key != run_key:
+                _flush_run()
+            run.append(event)
+            run_key = key
+        else:
+            _flush_run()
+            run_key = None
+            collapsed_timeline.append(event)
+
+    _flush_run()
+    return collapsed_timeline
+
+
 def explain_item(
     store: WaltzStore,
     route_id: str,
@@ -600,6 +659,7 @@ def explain_item(
     source: str | None = None,
     query: str | None = None,
     max_runs_scan: int = DEFAULT_MAX_RUNS_SCAN,
+    collapse_unchanged: bool = True,
 ) -> dict[str, Any]:
     """Assemble a deterministic, read-only chronological 'Why' timeline for a tracked item."""
     clean_item_id = item_id.strip() if isinstance(item_id, str) else ""
@@ -664,6 +724,8 @@ def explain_item(
     ]
     combined.sort(key=lambda entry: (entry[0], entry[1]))
     timeline = [entry[2] for entry in combined]
+    if collapse_unchanged:
+        timeline = _collapse_unchanged_ingest_events(timeline)
 
     return {
         "found": True,

@@ -382,6 +382,15 @@ export function RunInspectorPanel({ detail, loading, error, onRetry, onExplainIt
                                     children: String(item.snapshot_hash),
                                   })
                                 : null,
+                              canExplain
+                                ? jsx('span', {
+                                    className: isSelected
+                                      ? 'hw-explain-affordance hw-explain-affordance-active'
+                                      : 'hw-explain-affordance',
+                                    'aria-hidden': 'true',
+                                    children: isSelected ? 'Why ▾' : 'Why ▸',
+                                  })
+                                : null,
                             ],
                           }),
                         ],
