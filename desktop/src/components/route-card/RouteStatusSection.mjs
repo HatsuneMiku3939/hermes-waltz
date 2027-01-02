@@ -9,9 +9,11 @@ import {
 } from '../../formatters.mjs'
 import { CollapsibleSection } from '../CollapsibleSection.mjs'
 import { RunInspectorPanel } from '../RunInspectorPanel.mjs'
+import { RouteBackupModal } from './RouteBackupModal.mjs'
 import { RouteHealthDrawer, RouteHealthPill } from './RouteHealthDrawer.mjs'
 
 export function RouteHeaderSection({
+  ctx,
   route,
   routeId,
   trackedCount,
@@ -43,6 +45,11 @@ export function RouteHeaderSection({
   healthError,
   onToggleHealth,
   onRefreshHealth,
+  exportingBackup,
+  backupOpen,
+  onExportBackup,
+  onToggleBackup,
+  onBackupApplied,
 }) {
   return jsxs('header', {
     className: 'hw-card-header',
@@ -121,6 +128,22 @@ export function RouteHeaderSection({
                 onClick: handleToggleAllSections,
                 children: allExpanded ? 'Collapse All' : 'Expand All',
               }),
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'outline',
+                disabled: exportingBackup || deleting,
+                onClick: () => void onExportBackup(),
+                children: exportingBackup ? 'Exporting…' : 'Export JSON',
+              }),
+              jsx(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: backupOpen ? 'default' : 'outline',
+                disabled: deleting,
+                onClick: onToggleBackup,
+                children: backupOpen ? 'Close Import' : 'Import JSON',
+              }),
               confirmingDelete
                 ? jsxs('div', {
                     className: 'hw-card-actions',
@@ -190,6 +213,14 @@ export function RouteHeaderSection({
             loading: healthLoading,
             error: healthError,
             onRefresh: onRefreshHealth,
+          })
+        : null,
+      backupOpen
+        ? jsx(RouteBackupModal, {
+            ctx,
+            routeId,
+            onApplied: onBackupApplied,
+            onClose: onToggleBackup,
           })
         : null,
       deliveryWarning

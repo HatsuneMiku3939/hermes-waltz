@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from waltz.sources.validation.apply import apply_route_update
+from waltz.sources.validation.backup import (
+    CONFIG_BACKUP_SCHEMA_VERSION,
+    MAX_CONFIG_BACKUP_BYTES,
+    ImportPreviewResult,
+    export_route_config,
+    prepare_route_import,
+)
 from waltz.sources.validation.custom_sources import validate_custom_sources
 from waltz.sources.validation.route_settings import (
     validate_brief_instructions,
@@ -32,11 +39,16 @@ from waltz.sources.validation.source_configs import (
 )
 
 __all__ = [
+    "CONFIG_BACKUP_SCHEMA_VERSION",
     "HOSTED_CONNECTOR_SOURCES",
+    "MAX_CONFIG_BACKUP_BYTES",
+    "ImportPreviewResult",
     "apply_route_update",
     "check_hosted_connector_bindings",
     "deep_merge_source_configs",
+    "export_route_config",
     "extract_connector_alias",
+    "prepare_route_import",
     "validate_auto_actions",
     "validate_brief_instructions",
     "validate_custom_sources",

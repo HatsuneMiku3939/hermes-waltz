@@ -16,10 +16,11 @@ import {
 import {
   errorMessage,
   formatPollInterval,
-  formatTimeUntil,
+  formatTimersSummary,
   normalizeSourceList,
   summarizeDeliveryHealth,
 } from '../formatters.mjs'
+import { exportRouteBackupJson } from './route-card/RouteBackupModal.mjs'
 import { RouteActivitySection, RouteHeaderSection } from './route-card/RouteStatusSection.mjs'
 import { ScheduleDeliverySection } from './route-card/ScheduleDeliverySection.mjs'
 import { SourceConfigSection } from './route-card/SourceConfigSection.mjs'
@@ -87,6 +88,29 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
   const [healthOpen, setHealthOpen] = useState(false)
   const [healthLoading, setHealthLoading] = useState(false)
   const [healthError, setHealthError] = useState(null)
+  const [exportingBackup, setExportingBackup] = useState(false)
+  const [backupOpen, setBackupOpen] = useState(false)
+
+  const handleExportBackup = async () => {
+    setExportingBackup(true)
+    setSaveFeedback(null)
+    try {
+      const { filename } = await exportRouteBackupJson(ctx, routeId)
+      setSaveFeedback({ kind: 'ok', text: `Exported ${filename}.` })
+    } catch (err) {
+      setSaveFeedback({ kind: 'error', text: errorMessage(err, 'Failed to export backup.') })
+    } finally {
+      setExportingBackup(false)
+    }
+  }
+
+  const handleBackupApplied = async (appliedRoute) => {
+    if (appliedRoute) {
+      setDraft(initialDraft(appliedRoute))
+    }
+    setSaveFeedback({ kind: 'ok', text: 'Backup applied.' })
+    await onRefresh()
+  }
 
   useEffect(() => {
     setHealthReport(entry.health && typeof entry.health === 'object' ? entry.health : null)
@@ -160,30 +184,13 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
   }
 
   const allSectionKeys = [
-    'schedule',
-    'dailyBrief',
-    'triage',
-    'triageRules',
-    'autoActions',
-    'inboxSources',
-    'customConnectors',
-    'timers',
-    'runs',
+    'schedule', 'dailyBrief', 'triage', 'triageRules', 'autoActions',
+    'inboxSources', 'customConnectors', 'timers', 'runs',
   ]
   const allExpanded = allSectionKeys.every((key) => Boolean(sectionsOpen[key]))
   const handleToggleAllSections = () => {
     const nextOpen = !allExpanded
-    setSectionsOpen({
-      schedule: nextOpen,
-      dailyBrief: nextOpen,
-      triage: nextOpen,
-      triageRules: nextOpen,
-      autoActions: nextOpen,
-      inboxSources: nextOpen,
-      customConnectors: nextOpen,
-      timers: nextOpen,
-      runs: nextOpen,
-    })
+    setSectionsOpen(Object.fromEntries(allSectionKeys.map((key) => [key, nextOpen])))
   }
 
   useEffect(() => {
@@ -625,29 +632,7 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
     customConnectorsSummary = `${countLabel} · ${namesLabel}`
   }
 
-  let soonestDueAt = null
-  let soonestMs = Infinity
-  for (const timer of activeTimers) {
-    if (!timer || !timer.due_at) {
-      continue
-    }
-    const ms = new Date(timer.due_at).getTime()
-    if (Number.isFinite(ms) && ms < soonestMs) {
-      soonestMs = ms
-      soonestDueAt = timer.due_at
-    }
-  }
-  let timersSummary = '0 active'
-  if (activeTimers.length > 0) {
-    if (soonestDueAt) {
-      const until = formatTimeUntil(soonestDueAt)
-      timersSummary = until
-        ? `${activeTimers.length} active · next in ${until}`
-        : `${activeTimers.length} active · next due now`
-    } else {
-      timersSummary = `${activeTimers.length} active`
-    }
-  }
+  const timersSummary = formatTimersSummary(activeTimers)
 
   const latestRun =
     runsOffset === 0 && runsPage.length > 0
@@ -671,6 +656,7 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
     className: 'hw-card',
     children: [
       jsx(RouteHeaderSection, {
+        ctx,
         route,
         routeId,
         trackedCount,
@@ -702,6 +688,11 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
         healthError,
         onToggleHealth: () => setHealthOpen((prev) => !prev),
         onRefreshHealth: handleRefreshHealth,
+        exportingBackup,
+        backupOpen,
+        onExportBackup: handleExportBackup,
+        onToggleBackup: () => setBackupOpen((prev) => !prev),
+        onBackupApplied: handleBackupApplied,
       }),
       jsxs('div', {
         className: 'hw-card-body',

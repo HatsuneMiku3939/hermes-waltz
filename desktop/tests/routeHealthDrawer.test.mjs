@@ -8,13 +8,13 @@ registerHooks({
     if (specifier === '@hermes/plugin-sdk') {
       return {
         shortCircuit: true,
-        url: 'data:text/javascript,export const Badge = "Badge"; export const Button = "Button"; export const Input = "Input";',
+        url: 'data:text/javascript,export const Badge = "Badge"; export const Button = "Button"; export const Checkbox = "Checkbox"; export const Input = "Input"; export const Textarea = "Textarea";',
       }
     }
     if (specifier === 'react') {
       return {
         shortCircuit: true,
-        url: 'data:text/javascript,export const useState = (init) => [init, () => {}]; export const useRef = (init) => ({ current: init });',
+        url: 'data:text/javascript,export const useState = (init) => [init, () => {}]; export const useCallback = (fn) => fn; export const useRef = (init) => ({ current: init });',
       }
     }
     if (specifier === 'react/jsx-runtime') {

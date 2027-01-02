@@ -1123,6 +1123,129 @@ export const CSS = `
   color: var(--ui-text-secondary);
   word-break: break-word;
 }
+
+.hw-backup-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+}
+
+.hw-backup-modal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-backup-modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--ui-text-primary);
+}
+
+.hw-backup-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-backup-file-input {
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hw-backup-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-backup-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-backup-warning-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-amber, var(--ui-yellow, var(--ui-stroke-secondary)));
+  background: var(--ui-surface-secondary);
+  font-size: 12px;
+}
+
+.hw-backup-warning-msg {
+  color: var(--ui-text-primary);
+  word-break: break-word;
+}
+
+.hw-backup-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ui-text-primary);
+  cursor: pointer;
+}
+
+.hw-backup-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+}
+
+.hw-backup-diff-title {
+  font-size: 12px;
+  color: var(--ui-text-primary);
+}
+
+.hw-backup-diff-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.hw-backup-diff-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.hw-backup-diff-key {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-backup-diff-val {
+  color: var(--ui-text-secondary);
+  word-break: break-word;
+}
 `
 
 export function installStyles() {
