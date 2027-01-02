@@ -14,6 +14,13 @@ Hermes provides the reasoning, tools, connectors, and approval policy. Your work
 
 [Showcase & Use Cases](https://hatsunemiku3939.github.io/hermes-waltz/) · [Quick Start](#installation-and-quick-start) · [Supported Connectors](#supported-inbox-connectors) · [Developer Guide (`DEVELOPMENT.md`)](DEVELOPMENT.md) · [Discussions](https://github.com/HatsuneMiku3939/hermes-waltz/discussions)
 
+<p align="center">
+  <img src="docs/assets/discord-demo.gif" alt="Hermes Waltz Discord example showing a bouldering reminder, security alert, automatic Google Task creation, and one-line email cleanup" width="520" />
+</p>
+<p align="center">
+  <sub>Synthetic example based on daily Discord use: calendar reminders cross-checked with mail, security alerts, automatic task creation, and one-line follow-up cleanup.</sub>
+</p>
+
 ---
 
 ## How It Works
@@ -180,8 +187,6 @@ Waltz validates read-only tool names at save time and before every poll. Externa
 | `waltz_preview_triage` | Preview triage context, wake payload, and rule diff for past or synthetic items without DB writes or external side effects |
 | `waltz_record_triage` | Internal tool called by `full` triage runs to persist structured decisions to SQLite |
 | `waltz_get_wake_payload` | Internal tool called by the bound session to read full wake payloads from a compact outbox pointer |
-| `waltz_list_inbox` | Read-only lookup and search over recent stored inbox events and run summaries for a bound route |
-| `waltz_preview_triage` | Read-only, zero-LLM preview of triage context, matched rules, and wake payload diff for draft settings |
 
 ---
 
