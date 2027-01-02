@@ -59,7 +59,7 @@ Waltz relies on the connectors, MCP servers, skills, and approval boundaries you
 ### 1. Install the Plugin and Webapp Sidebar
 
 ```bash
-git clone --branch v0.18.0 https://github.com/HatsuneMiku3939/hermes-waltz.git ~/.hermes/plugins/hermes-waltz
+git clone --branch v0.19.1 https://github.com/HatsuneMiku3939/hermes-waltz.git ~/.hermes/plugins/hermes-waltz
 mkdir -p ~/.hermes/desktop-plugins/hermes-waltz
 cp ~/.hermes/plugins/hermes-waltz/desktop/plugin.js ~/.hermes/desktop-plugins/hermes-waltz/plugin.js
 ```
@@ -191,6 +191,16 @@ Waltz validates read-only tool names at save time and before every poll. Externa
 | `waltz_explain_item` | Replay the chronological history of a tracked item (ingest, `snapshot_hash` changes, matched rules, triage verdict, reminders, delivery) with zero LLM calls or DB writes |
 | `waltz_record_triage` | Internal tool called by `full` triage runs to persist structured decisions to SQLite |
 | `waltz_get_wake_payload` | Internal tool called by the bound session to read full wake payloads from a compact outbox pointer |
+
+---
+
+## Roadmap
+
+Planned areas of work (subject to change; feedback welcome in [GitHub Discussions](https://github.com/HatsuneMiku3939/hermes-waltz/discussions)):
+
+- **Observe (Trial) Mode & Automation Discovery:** Test proposed triage rules and auto-actions against live polls in dry-run trace mode before promoting them to active.
+- **Silent Feed & Noise Control:** Non-intrusive background feed for useful low-urgency updates, plus per-thread/item mute and auto-decay.
+- **Working Context & Open Loops:** Lightweight cross-source ledger linking goals, decisions, and waiting items across connectors to improve daily briefs and triage context.
 
 ---
 
