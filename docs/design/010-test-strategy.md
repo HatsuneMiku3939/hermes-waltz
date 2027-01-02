@@ -89,14 +89,17 @@ Evaluating how well a real LLM interprets prompts or tool schemas belongs to the
 
 ## 4. CI Gate Policy
 
-Because L2 and L3 run with zero secrets, zero live external APIs, and deterministic loopback fixtures, `compat/` can run as a GitHub Actions gate in this public repository.
+Because L2 and L3 run with zero secrets, zero live external APIs, and deterministic loopback fixtures, `compat/` runs as part of the required GitHub Actions gate in this public repository.
 
-| Gate | Trigger | Scope | Status |
-| --- | --- | --- | --- |
-| **Lint, Typecheck & Kernel Boundary** | PR & push to `master` | `ruff`, `mypy --strict`, zero Hermes imports in `waltz/kernel/` | Required |
-| **L1 Offline Unit Suite** | PR & push to `master` | `pytest` on `tests/` (Python 3.11, 3.12, 3.13) | Required |
-| **L2 + L3 Compat E2E (`compat-e2e`)** | PR & push to `master` | Pinned Hermes tag (`actions/cache` for upstream venv) + `compat/run.py --suite all` | Roll out non-blocking first; promote to Required after clean observation window |
-| **Upstream Hermes Release Check** | Manual (`workflow_dispatch`) or scheduled | Target upcoming/latest Hermes release tag | Advisory |
+Jobs run in fail-fast cost order so cheap static checks block heavier suites early, and a final static aggregator job (`ci-gate`, check name `CI Required Checks`) feeds `master` branch protection so future Python or Hermes matrix version bumps do not break required-check matching.
+
+| Stage | Gate | Trigger | Scope | Status |
+| --- | --- | --- | --- | --- |
+| **1 (Fast)** | **Lint, Manifest & JS/Site Checks** (`lint`, `manifest`, `dashboard-js`) | PR & push to `master` | `ruff`, `mypy --strict`, zero Hermes imports in `waltz/kernel/`, `plugin.yaml`, desktop/site syntax and tests | Required (via `CI Required Checks`) |
+| **2 (L1)** | **L1 Offline Unit Suite** (`python-tests`) | After Stage 1 | `pytest` on `tests/` (Python 3.11, 3.12, 3.13) | Required (via `CI Required Checks`) |
+| **3 (L2 + L3)** | **L2 + L3 Compat E2E** (`compat-e2e`) | After Stage 2 | Pinned Hermes release matrix (`actions/cache` for upstream venv) + `compat/run.py --suite all` | Required (via `CI Required Checks`) |
+| **4 (Gate)** | **`CI Required Checks`** (`ci-gate`) | After Stages 1–3 (`!cancelled()`) | Static branch-protection aggregator verifying all stages succeeded | Required on `master` |
+| **Manual** | **Upstream Hermes Release Check** | Manual (`workflow_dispatch`) | Target upcoming/latest Hermes release tag (`inputs.hermes_tag`) | Advisory |
 
 ---
 

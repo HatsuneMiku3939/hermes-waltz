@@ -81,6 +81,7 @@ jobs:
 
   python-tests:
     name: Python tests (${{ matrix.python-version }})
+    needs: [lint, manifest, dashboard-js]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -191,6 +192,7 @@ jobs:
 
   compat-e2e:
     name: Hermes Compat & Fake-LLM E2E (${{ matrix.hermes_tag }})
+    needs: [python-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -256,3 +258,36 @@ jobs:
           name: compat-e2e-report-${{ env.HERMES_COMPAT_TAG }}
           path: ${{ runner.temp }}/waltz-compat/compat-report.json
           if-no-files-found: ignore
+
+  ci-gate:
+    name: CI Required Checks
+    needs: [lint, manifest, dashboard-js, python-tests, compat-e2e]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required CI stages succeeded
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          MANIFEST_RESULT: ${{ needs.manifest.result }}
+          DASHBOARD_JS_RESULT: ${{ needs.dashboard-js.result }}
+          PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
+          COMPAT_E2E_RESULT: ${{ needs.compat-e2e.result }}
+        run: |
+          set -euo pipefail
+          echo "lint: ${LINT_RESULT}"
+          echo "manifest: ${MANIFEST_RESULT}"
+          echo "dashboard-js: ${DASHBOARD_JS_RESULT}"
+          echo "python-tests: ${PYTHON_TESTS_RESULT}"
+          echo "compat-e2e: ${COMPAT_E2E_RESULT}"
+          for result in \
+            "${LINT_RESULT}" \
+            "${MANIFEST_RESULT}" \
+            "${DASHBOARD_JS_RESULT}" \
+            "${PYTHON_TESTS_RESULT}" \
+            "${COMPAT_E2E_RESULT}"; do
+            if [ "${result}" != "success" ]; then
+              echo "Required CI gate failed: at least one stage did not succeed." >&2
+              exit 1
+            fi
+          done
+          echo "All required CI stages succeeded."
