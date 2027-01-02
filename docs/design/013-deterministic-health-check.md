@@ -1,6 +1,6 @@
 # 013 — Zero-LLM Deterministic Health Check (`waltz_health`)
 
-> **Status**: Proposed (v0.19.0)  
+> **Status**: Implemented (v0.19.0)  
 > **Related PRD**: [`docs/prd/002-settings-ui.md`](../prd/002-settings-ui.md)  
 > **Related Designs**: [`000-principles.md`](000-principles.md), [`001-architecture.md`](001-architecture.md), [`005-unreachable-channel-and-rebind.md`](005-unreachable-channel-and-rebind.md)
 
