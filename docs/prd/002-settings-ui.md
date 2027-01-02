@@ -17,10 +17,10 @@ An always-on personal assistant cannot require code edits, plugin redeployment, 
 
 | Surface | Entry Point | Scope |
 | --- | --- | --- |
-| **Hermes Webapp / Desktop Sidebar (`Waltz`)** | `desktop/plugin.js` (`SIDEBAR_NAV_AREA` `/hermes-waltz`, `ROUTES_AREA`, `PALETTE_AREA`) | Primary interactive UI for viewing/editing routes, sources, timers, run traces, and operator docs |
+| **Hermes Webapp / Desktop Sidebar (`Waltz`)** | `desktop/plugin.js` (`SIDEBAR_NAV_AREA` `/hermes-waltz`, `ROUTES_AREA`, `PALETTE_AREA`) | Primary interactive UI for viewing/editing routes, sources, timers, run traces, route health, JSON backup/restore, and operator docs |
 | **Legacy Hermes Dashboard** | `dashboard/manifest.json` + `dashboard/dist/index.js` | Compatible tab mounting the same FastAPI backend (`/api/plugins/hermes-waltz/*`) |
 | **Plugin Manifest Config (`config_schema`)** | `plugin.yaml` (`hermes plugins config hermes-waltz`) | Global plugin defaults (`tick_interval_sec`, `default_poll_interval_sec`, `default_timezone`) |
-| **Conversational Controls** | `waltz_bind`, `waltz_configure`, `waltz_status`, `waltz_followup`, `waltz_wake_now` | Natural-language setup and live adjustments inside any bound or unbound chat |
+| **Conversational Controls** | `waltz_bind`, `waltz_configure`, `waltz_status`, `waltz_health`, `waltz_followup`, `waltz_wake_now`, `waltz_list_inbox`, `waltz_preview_triage`, `waltz_explain_item` | Natural-language setup, live adjustments, read-only diagnostics, and sandbox/replay inside any bound or unbound chat |
 
 ## Per-Route Configuration Model
 
@@ -30,7 +30,9 @@ Each bound route (`personal`, `work`, etc.) is displayed as an independent card 
 - **`Save Settings`** (with unsaved-changes indicator `*` and `Unsaved` badge whenever the draft differs from persisted state): Persists route settings (`PUT /routes/{route_id}`) without scrolling to the bottom of the card.
 - **`Expand All` / `Collapse All`**: Toggles all 7 top-level collapsible sections (plus the nested `Triage Rules` and `Custom Connectors` sections) simultaneously.
 - **Two-Step Route Deletion**: Requires explicit inline confirmation (`Confirm Delete` / `Cancel`) before removing the route and its state (`DELETE /routes/{route_id}`).
+- **Route Settings Export / Import (JSON Backup & Restore, UI-Only)**: Exports a versioned JSON snapshot (`schema_version: 1`) of a route's portable configuration (`sources`, `poll_interval_sec`, `daily_brief_time`, `timezone`, and `settings`) while excluding runtime state (`inbox_events`, `runs`, `outbox`, `timers`, `seeded_at`, `last_daily_brief_date`, delivery health counters) and channel bindings (`session_key`). Both export and restore are **Webapp/Dashboard UI-only** operations backed by the Dashboard API (no chat tool surface); restore validates the payload through the same `RouteConfig` and read-only `tool_policy` pipeline, renders a pre-apply diff preview, warns on environment-specific mismatches (`workspace_dir`, `connector_alias`) with safe preservation/override handling, and keeps existing bindings and tracked runtime state intact.
 - **[BIND-002] Delivery Health Warning & Lossless Route Re-bind**: When `delivery_health.warning` is `true` (3 consecutive delivery failures or at least 1 expired outbox delivery), the card header displays a `Channel Unreachable` badge (or `Re-bound · Verifying` when `awaiting_verification` is `true` after a chat-initiated re-bind) and an alert banner showing failure/expiry counts, last error details, and a one-click **Copy Re-bind Prompt** button (`waltz_bind` with `must_exist=true`). Chat-initiated re-binding preserves existing route settings, `seeded_at`, tracked events, and timers (while rejecting `waltz_bind` from delegated subagents or Full Triage); `session_key` remains read-only in the Webapp, and once delivery succeeds on the new channel, the warning clears automatically.
+- **Deterministic Route Health Badge (`waltz_health`)**: Surfaces zero-LLM operational health checks in the route header (`healthy` / `degraded` / `unhealthy` badge with expandable diagnostic checks) covering concrete failure invariants: scheduler tick stalls, missing `workspace_dir` for `full` triage, outbox `pending` backlogs and delivery failures, repeated `TRIAGE_ERROR` loops, and consecutive per-source polling failures. The same deterministic summary appears in `waltz_status`, with full check details available via `waltz_health`; alert notifications fire once on healthy-to-degraded (or alert-set change) transitions to prevent repeated noise.
 
 Below the header, all settings and operational panels are organized into **7 collapsible sections** (plus nested collapsible **`Triage Rules`** inside **`Triage`** and **`Custom Connectors`** inside **`Inbox Sources`**). Each section header displays a chevron (`▾` / `▸`), title, and live collapsed status summary badge:
 
@@ -110,6 +112,7 @@ Below the header, all settings and operational panels are organized into **7 col
   - **Decision & Triage**: `decision`, `triage.mode` (`light` / `full`), `triage.workspace_dir`, `notify`, `urgency`, exact `reason`, and `selected_item_ids` (or why triage was skipped).
   - **Fetched Inbox Items**: Every item returned during that poll with status badges (`seeded`, `changed`, `historical_absorbed`, `unchanged`), `source`, `title`, `timestamp`, and `unread` flag.
   - **Due Timers**, **Source Errors**, and **Delivery** status with collapsible `payload_preview`.
+  - **Item-Level "Why" Replay**: Selecting a tracked item from the Run Trace opens a chronological read-only replay of that item's observed history (`seeded`/`changed` transitions, `snapshot_hash` changes, matched `triage_rules`, triage reasoning, `remind_before` scheduling/firing, and `outbox` delivery outcomes), matching the chat `waltz_explain_item` view.
   - Graceful fallback message for historical runs recorded before trace logging existed.
 
 ### 4. Operator Skill Viewer
