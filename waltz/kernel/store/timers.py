@@ -106,6 +106,24 @@ class _TimersStoreMixin:
                 ).fetchall()
         return [self._row_to_timer(row) for row in rows]
 
+    def list_timers_for_item(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+    ) -> list[TimerRecord]:
+        """List timers linked to (source, item_id) for route_id, ordered by created_at ASC."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM timers
+                WHERE route_id = ? AND LOWER(item_source) = LOWER(?) AND item_id = ?
+                ORDER BY created_at ASC, id ASC
+                """,
+                (route_id, source, item_id),
+            ).fetchall()
+        return [self._row_to_timer(row) for row in rows]
+
     def get_due_timers(self, route_id: str, now_utc: datetime) -> list[TimerRecord]:
         """Return all pending timers for route_id whose due_at <= now_utc."""
         utc_now = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)

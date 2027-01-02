@@ -12,7 +12,7 @@ After completing this plan, Hermes Waltz operators gain three deterministic, zer
 - [x] (2027-01-02 03:00Z) Authored `docs/design/012-route-config-export-import.md`, `docs/design/013-deterministic-health-check.md`, and Section 7 of `docs/design/011-triage-sandbox.md`; updated `docs/design/README.md`.
 - [x] (2027-01-02 03:05Z) Authored this ExecPlan (`docs/exec-plans/active/v0-19-0-ops-diagnostics-and-config-backup.md`) and incorporated advisor design review fixes (layer placement, exact schema keys, trace/outbox join rules, query-param explain route, and scheduler heartbeat/retry edge cases).
 - [x] (2027-01-02 03:45Z) Milestone 1 (PR 1): Implement zero-LLM deterministic health check (`waltz/kernel/health.py`, additive `routes` alert columns, `waltz_health`, `waltz_status` health summary, pointer-only transition alerting, Dashboard API, Desktop UI header badge, kernel import-graph prefix guard, L1/L2 tests).
-- [ ] Milestone 2 (PR 2): Implement item-level "Why" replay (`matched_triage_rules` & priority-ordered trace enrichment, store read helpers, `waltz/kernel/explain.py`, `waltz_explain_item`, Dashboard API query-param explain endpoint, Run Trace Inspector item click drawer, L1/L2 tests).
+- [x] (2027-01-02 04:15Z) Milestone 2 (PR 2): Implement item-level "Why" replay (`matched_triage_rules` & priority-ordered trace enrichment, store read helpers, `waltz/kernel/explain.py`, `waltz_explain_item`, Dashboard API query-param explain endpoint, Run Trace Inspector item click drawer, L1/L2 tests).
 - [ ] Milestone 3 (PR 3): Implement UI-only route config export/import (`waltz/sources/validation/backup.py`, Dashboard API `/export`, `/import/preview`, `/import` with `512 KiB` body cap, Desktop UI backup/restore modal with diff & mismatch warnings, L1 tests).
 - [ ] Milestone 4 (PR 4): Update operator skill (`skills/hermes-waltz/SKILL.md`), acceptance criteria map (`docs/testing/acceptance-criteria.md`), run full release readiness gates (`make check`, `hermes plugins validate .`, `compat-e2e`), and prepare v0.19.0 release.
 
@@ -143,7 +143,8 @@ All schema changes in this plan are strictly additive (`ALTER TABLE routes ADD C
 
 ## Artifacts and Notes
 
-Record concise test transcripts, PR links, and verification evidence here as milestones complete.
+- Milestone 1 (PR #234): Implemented per-route health diagnostics (`waltz/kernel/health.py`, `waltz_health`, `GET /routes/{route_id}/health`, `RouteHealthSection`, and transition alerting).
+- Milestone 2 (PR pending): Implemented item-level "Why" replay (`waltz/kernel/explain.py`, `waltz_explain_item`, priority-ordered trace enrichment with `matched_triage_rules` and `item_status`, read-only store helpers, `GET /routes/{route_id}/items/explain`, and clickable Run Trace Inspector `ItemExplainDrawer`). Verified with `node scripts/build_desktop_plugin.mjs --check`, `make check`, and `pytest -rs`.
 
 ## Interfaces and Dependencies
 

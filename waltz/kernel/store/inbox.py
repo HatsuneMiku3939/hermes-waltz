@@ -403,6 +403,97 @@ class _InboxStoreMixin:
             revision=int(row["revision"]),
         )
 
+    @staticmethod
+    def _row_to_inbox_event_state(row: sqlite3.Row) -> dict[str, Any]:
+        """Convert an inbox_events SQLite row into a full read-only state dict."""
+        try:
+            raw_meta = json.loads(row["metadata_json"])
+        except (ValueError, TypeError):
+            raw_meta = {}
+        metadata = raw_meta if isinstance(raw_meta, dict) else {}
+        try:
+            raw_remind = json.loads(row["remind_before_json"])
+        except (ValueError, TypeError):
+            raw_remind = []
+        try:
+            raw_reminded = json.loads(row["reminded_offsets_json"])
+        except (ValueError, TypeError):
+            raw_reminded = []
+        return {
+            "source": str(row["source"]),
+            "item_id": str(row["item_id"]),
+            "kind": str(row["kind"]),
+            "snapshot_hash": str(row["snapshot_hash"]),
+            "first_seen_at": str(row["first_seen_at"]),
+            "last_seen_at": str(row["last_seen_at"]),
+            "revision": int(row["revision"]),
+            "processed_revision": int(row["processed_revision"]),
+            "notified_revision": int(row["notified_revision"]),
+            "reported_hash": (
+                str(row["reported_hash"]) if row["reported_hash"] is not None else None
+            ),
+            "triaged_silent_hash": (
+                str(row["triaged_silent_hash"]) if row["triaged_silent_hash"] is not None else None
+            ),
+            "in_latest_poll": bool(row["in_latest_poll"]),
+            "remind_before": parse_remind_before_durations(raw_remind),
+            "reminded_offsets": parse_remind_before_durations(raw_reminded),
+            "metadata": metadata,
+        }
+
+    def get_inbox_event_state(
+        self,
+        route_id: str,
+        source: str,
+        item_id: str,
+    ) -> dict[str, Any] | None:
+        """Return full read-only inbox_events state for (route_id, source, item_id), or None."""
+        select_cols = """
+            SELECT source, item_id, kind, snapshot_hash, first_seen_at, last_seen_at,
+                   revision, processed_revision, notified_revision, reported_hash,
+                   triaged_silent_hash, in_latest_poll, remind_before_json,
+                   reminded_offsets_json, metadata_json
+            FROM inbox_events
+        """
+        with self._lock:
+            row = self._conn.execute(
+                f"{select_cols} WHERE route_id = ? AND source = ? AND item_id = ?",
+                (route_id, source, item_id),
+            ).fetchone()
+            if row is None:
+                row = self._conn.execute(
+                    f"""
+                    {select_cols}
+                    WHERE route_id = ? AND LOWER(source) = LOWER(?) AND item_id = ?
+                    LIMIT 1
+                    """,
+                    (route_id, source, item_id),
+                ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_inbox_event_state(row)
+
+    def find_inbox_events_by_item_id(
+        self,
+        route_id: str,
+        item_id: str,
+    ) -> list[dict[str, Any]]:
+        """Return all inbox_events rows matching item_id across sources for route_id."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT source, item_id, kind, snapshot_hash, first_seen_at, last_seen_at,
+                       revision, processed_revision, notified_revision, reported_hash,
+                       triaged_silent_hash, in_latest_poll, remind_before_json,
+                       reminded_offsets_json, metadata_json
+                FROM inbox_events
+                WHERE route_id = ? AND item_id = ?
+                ORDER BY last_seen_at DESC, source ASC
+                """,
+                (route_id, item_id),
+            ).fetchall()
+        return [self._row_to_inbox_event_state(row) for row in rows]
+
     def list_recent_inbox_events(
         self,
         route_id: str,

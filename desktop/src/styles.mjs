@@ -798,6 +798,95 @@ export const CSS = `
   word-break: break-word;
 }
 
+.hw-inspector-item-clickable {
+  cursor: pointer;
+}
+
+.hw-inspector-item-clickable:hover,
+.hw-inspector-item-selected {
+  border-color: var(--ui-accent, var(--ui-text-primary));
+  background: var(--ui-surface-background);
+}
+
+.hw-explain-drawer {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-left: 3px solid var(--ui-accent, var(--ui-stroke-secondary));
+  background: var(--ui-surface-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-explain-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-explain-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hw-explain-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-explain-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--ui-text-secondary);
+}
+
+.hw-explain-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-explain-event {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.hw-explain-event-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hw-explain-event-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hw-explain-reason {
+  color: var(--ui-text-secondary);
+  word-break: break-word;
+}
+
 .hw-inspector-item-meta {
   display: flex;
   flex-wrap: wrap;

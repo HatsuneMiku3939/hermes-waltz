@@ -542,3 +542,36 @@ WALTZ_PREVIEW_TRIAGE_SCHEMA: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+
+WALTZ_EXPLAIN_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "item_id": {
+            "type": "string",
+            "description": "Exact inbox item_id to explain (optional if 'query' is provided).",
+        },
+        "source": {
+            "type": "string",
+            "description": (
+                "Optional source filter (e.g. 'gmail', 'googlecalendar') to disambiguate "
+                "item_id or narrow query matches."
+            ),
+        },
+        "query": {
+            "type": "string",
+            "maxLength": 200,
+            "description": (
+                "Optional case-insensitive substring search (max 200 chars) to locate an item "
+                "when item_id is omitted."
+            ),
+        },
+        "route_id": {
+            "type": "string",
+            "description": (
+                "Optional logical route_id. Resolves to the route bound to the calling session "
+                "when omitted."
+            ),
+        },
+    },
+    "additionalProperties": False,
+}

@@ -759,6 +759,7 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
             ],
           }),
           jsx(RouteActivitySection, {
+            ctx,
             routeId,
             sectionsOpen,
             toggleSection,

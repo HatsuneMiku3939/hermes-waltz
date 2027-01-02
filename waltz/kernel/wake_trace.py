@@ -134,19 +134,31 @@ def build_initial_wake_trace(
         triage_trace["workspace_dir"] = workspace_dir
 
     trace_items: list[dict[str, Any]] = []
-    for item in polled_items[:MAX_TRACE_ITEMS]:
+    priority_items: list[tuple[InboxItem, str]] = []
+    unchanged_items: list[tuple[InboxItem, str]] = []
+    for item in polled_items:
+        resolved_status = (
+            "seeded" if seed else item_statuses.get((item.source, item.item_id), "unchanged")
+        )
+        if resolved_status == "unchanged":
+            unchanged_items.append((item, resolved_status))
+        else:
+            priority_items.append((item, resolved_status))
+
+    for item, resolved_status in (priority_items + unchanged_items)[:MAX_TRACE_ITEMS]:
         item_trace: dict[str, Any] = {
             "source": item.source,
             "item_id": item.item_id,
             "kind": item.kind,
             "title": extract_item_title(item),
-            "status": (
-                "seeded" if seed else item_statuses.get((item.source, item.item_id), "unchanged")
-            ),
+            "status": resolved_status,
             "snapshot_hash": item.snapshot_hash,
             "timestamp": str(item.metadata.get("timestamp") or item.metadata.get("start") or ""),
             "unread": item.metadata.get("unread"),
         }
+        raw_item_status = item.metadata.get("status")
+        if isinstance(raw_item_status, str) and raw_item_status.strip():
+            item_trace["item_status"] = raw_item_status.strip()
         due_extra = remind_due_meta.get((item.source, item.item_id))
         if due_extra:
             item_trace.update(due_extra)
@@ -181,6 +193,7 @@ def build_triage_ran_trace(
     ref_ctx_counts: dict[str, int],
     workspace_dir: str,
     remind_before_map: dict[str, list[int]] | None = None,
+    matched_triage_rules: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the triage sub-trace dict after a FilterPort decision or error."""
     entry: dict[str, Any] = {
@@ -195,6 +208,8 @@ def build_triage_ran_trace(
         "selected_item_ids": selected_item_ids,
         "reference_context_counts": ref_ctx_counts,
     }
+    if matched_triage_rules is not None:
+        entry["matched_triage_rules"] = matched_triage_rules
     if remind_before_map:
         entry["remind_before"] = {
             item_id: [format_duration_minutes(m) for m in offsets]
