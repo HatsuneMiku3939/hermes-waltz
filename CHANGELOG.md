@@ -2,6 +2,11 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.19.1] — 2027-01-02
+
+### Fixed
+- **Why Timeline Consecutive `unchanged` Collapse & Click Affordance (`#239`):** Collapsed consecutive identical `ingest(status="unchanged")` events in `waltz/kernel/explain.py` into a single summary entry (`collapsed: true`, `count`, `first_run_id`/`last_run_id`, `first_timestamp`/`last_timestamp`; opt-out via `collapse_unchanged=False`), reducing chat context bloat and long scroll on long-lived tracked items. Added explicit `Why ▸` / `Why ▾` click affordances on fetched items in `RunInspectorPanel`, compact `unchanged × N polls` range rendering in `ItemExplainDrawer`, and bounded `max-height: 420px` scrolling on `.hw-explain-timeline`.
+
 ## [0.19.0] — 2027-01-02
 
 ### Added
