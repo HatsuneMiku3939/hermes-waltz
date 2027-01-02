@@ -214,3 +214,37 @@ def test_cycle_detector_catches_cross_package_init_cycle(tmp_path: Path) -> None
     graph = _build_import_graph(root, tmp_path)
     cycles = _find_cycle_paths(graph)
     assert cycles == [["demo.pkg_a", "demo.pkg_a.mod", "demo.pkg_b", "demo.pkg_a"]]
+
+
+_FORBIDDEN_KERNEL_IMPORT_PREFIXES = (
+    "waltz.sources",
+    "waltz.hermes_adapter",
+    "hermes_cli",
+    "gateway",
+)
+
+
+def _matches_forbidden_prefix(module_name: str, prefixes: tuple[str, ...]) -> bool:
+    return any(module_name == prefix or module_name.startswith(f"{prefix}.") for prefix in prefixes)
+
+
+def test_kernel_modules_forbid_outer_layer_imports() -> None:
+    """Enforce that waltz/kernel/**/*.py never imports sources, adapter, or Hermes core."""
+    kernel_root = _WALTZ_ROOT / "kernel"
+    violations: list[str] = []
+    for path in sorted(kernel_root.rglob("*.py")):
+        rel = path.relative_to(_REPO_ROOT)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if _matches_forbidden_prefix(alias.name, _FORBIDDEN_KERNEL_IMPORT_PREFIXES):
+                        violations.append(f"{rel}:{node.lineno} imports {alias.name}")
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module
+                and _matches_forbidden_prefix(node.module, _FORBIDDEN_KERNEL_IMPORT_PREFIXES)
+            ):
+                violations.append(f"{rel}:{node.lineno} imports from {node.module}")
+    assert not violations, "Forbidden imports detected in waltz/kernel/:\n" + "\n".join(violations)

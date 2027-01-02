@@ -81,6 +81,35 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [copiedRebindPrompt, setCopiedRebindPrompt] = useState(false)
+  const [healthReport, setHealthReport] = useState(() =>
+    entry.health && typeof entry.health === 'object' ? entry.health : null
+  )
+  const [healthOpen, setHealthOpen] = useState(false)
+  const [healthLoading, setHealthLoading] = useState(false)
+  const [healthError, setHealthError] = useState(null)
+
+  useEffect(() => {
+    setHealthReport(entry.health && typeof entry.health === 'object' ? entry.health : null)
+    setHealthError(null)
+  }, [entry.health, refreshNonce])
+
+  const handleRefreshHealth = useCallback(async () => {
+    if (!routeId) {
+      return
+    }
+    setHealthLoading(true)
+    setHealthError(null)
+    try {
+      const data = await ctx.rest('/routes/' + encodeURIComponent(routeId) + '/health')
+      if (data && typeof data === 'object') {
+        setHealthReport(data)
+      }
+    } catch (err) {
+      setHealthError(errorMessage(err, 'Failed to refresh route health.'))
+    } finally {
+      setHealthLoading(false)
+    }
+  }, [ctx, routeId])
 
   const handleCopyRebindPrompt = async () => {
     if (!deliveryWarning) {
@@ -667,6 +696,12 @@ export function RouteCard({ ctx, entry, availableSources, modelOptions, onRefres
         stats24h,
         stats7d,
         pendingOutboxCount,
+        healthReport,
+        healthOpen,
+        healthLoading,
+        healthError,
+        onToggleHealth: () => setHealthOpen((prev) => !prev),
+        onRefreshHealth: handleRefreshHealth,
       }),
       jsxs('div', {
         className: 'hw-card-body',

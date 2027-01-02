@@ -18,6 +18,7 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 from waltz.hermes_adapter.db_path import resolve_active_db_path  # noqa: E402
+from waltz.kernel.health import evaluate_route_health  # noqa: E402
 from waltz.kernel.models import TimerRecord, parse_duration_minutes  # noqa: E402
 from waltz.kernel.store import (  # noqa: E402
     WaltzStore,
@@ -113,14 +114,29 @@ class WaltzDashboardService:
                 "routes": [],
             }
 
+        now_utc = self._now_utc()
         with WaltzStore(path) as store:
-            routes = [store.route_status(route.route_id) for route in store.list_routes()]
+            routes: list[dict[str, Any]] = []
+            for route in store.list_routes():
+                entry = store.route_status(route.route_id)
+                entry["health"] = evaluate_route_health(store, route, now=now_utc).to_dict()
+                routes.append(entry)
 
         return {
             "db_path": str(path),
             "available_sources": available_sources,
             "routes": routes,
         }
+
+    def get_route_health(self, route_id: str) -> dict[str, Any]:
+        """Return deterministic health report for an existing route."""
+        path = self._resolve_existing_db_path(route_id)
+
+        with WaltzStore(path) as store:
+            route = store.get_route(route_id)
+            if route is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            return evaluate_route_health(store, route, now=self._now_utc()).to_dict()
 
     def update_route(self, route_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Validate and persist editable route settings while preserving session/seed metadata."""
@@ -349,6 +365,13 @@ def create_router(service: WaltzDashboardService | None = None) -> Any:
     @api_router.get("/overview")
     def get_overview() -> dict[str, Any]:
         return svc.overview()
+
+    @api_router.get("/routes/{route_id}/health")
+    def get_route_health(route_id: str) -> dict[str, Any]:
+        try:
+            return svc.get_route_health(route_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @api_router.put("/routes/{route_id}")
     def put_route(

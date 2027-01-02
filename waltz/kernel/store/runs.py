@@ -236,6 +236,58 @@ class _RunsStoreMixin:
             return None
         return parse_utc_timestamp(row["finished_at"])
 
+    def list_recent_runs_for_health(
+        self,
+        route_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Return recent run summaries (newest first) needed by deterministic health checks."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT trigger, decision, started_at, source_errors_json, trace_json
+                FROM runs
+                WHERE route_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (route_id, limit),
+            ).fetchall()
+
+        summaries: list[dict[str, Any]] = []
+        for row in rows:
+            raw_errors = row["source_errors_json"]
+            source_errors: list[dict[str, Any]] = []
+            if isinstance(raw_errors, str) and raw_errors.strip():
+                try:
+                    loaded_errors = json.loads(raw_errors)
+                except (ValueError, TypeError):
+                    loaded_errors = []
+                if isinstance(loaded_errors, list):
+                    source_errors = [entry for entry in loaded_errors if isinstance(entry, dict)]
+
+            trace = self._parse_trace_json(row["trace_json"])
+            triage_block = trace.get("triage")
+            triage_ran = isinstance(triage_block, dict) and triage_block.get("ran") is True
+            raw_polled = trace.get("sources_polled")
+            sources_polled = (
+                [str(src) for src in raw_polled if isinstance(src, str) and src.strip()]
+                if isinstance(raw_polled, list)
+                else []
+            )
+            summaries.append(
+                {
+                    "trigger": str(row["trigger"] or ""),
+                    "decision": str(row["decision"] or ""),
+                    "started_at": str(row["started_at"] or ""),
+                    "source_errors": source_errors,
+                    "triage_ran": triage_ran,
+                    "sources_polled": sources_polled,
+                }
+            )
+        return summaries
+
     def list_runs(
         self,
         route_id: str,

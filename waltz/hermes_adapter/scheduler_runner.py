@@ -8,6 +8,7 @@ import contextvars
 import logging
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,10 +19,11 @@ from waltz.hermes_adapter.profile_scope import (
     is_module_missing,
 )
 from waltz.kernel.engine import WaltzKernel
+from waltz.kernel.health import evaluate_route_health, is_route_in_quiet_hours
 from waltz.kernel.models import WakeResult
-from waltz.kernel.ports import Clock
+from waltz.kernel.ports import Clock, DeliveryAdapter
 from waltz.kernel.scheduler import WaltzScheduler
-from waltz.kernel.store import WaltzStore
+from waltz.kernel.store import WaltzStore, format_utc_timestamp
 
 logger = logging.getLogger("waltz.hermes_adapter.plugin")
 
@@ -79,17 +81,24 @@ class _SchedulerRunnerMixin:
     _owner_home: Path
 
     if TYPE_CHECKING:
+        delivery_adapter: DeliveryAdapter
         _requires_task_multiplex: bool
         _retention_days: int
         _max_concurrent_routes: int
         _tick_interval_sec: float
         _last_prune_monotonic: float | None
+        _last_tick_at: datetime | None
         _scheduler_task: asyncio.Task[Any] | None
         _scheduler_thread: threading.Thread | None
         _stop_event: threading.Event
         _stopped: bool
 
         def _sync_route_sources_from_store(self, route_id: str) -> None: ...
+
+    @property
+    def last_tick_at(self) -> datetime | None:
+        """Return the UTC timestamp of the most recent active scheduler tick."""
+        return getattr(self, "_last_tick_at", None)
 
     def start_scheduler(self) -> None:
         """Spawn the background scheduler loop (asyncio task or daemon thread fallback)."""
@@ -164,6 +173,79 @@ class _SchedulerRunnerMixin:
         except Exception as exc:
             logger.warning("Waltz history pruning failed: %s", exc)
 
+    def _evaluate_health_transition_alerts(self) -> None:
+        """Evaluate route health and emit one-shot pointer-only transition alerts."""
+        now_utc = self.clock.now_utc()
+        self._last_tick_at = now_utc
+        now_iso = format_utc_timestamp(now_utc)
+        for route in self.store.list_routes():
+            try:
+                report = evaluate_route_health(
+                    self.store,
+                    route,
+                    now=now_utc,
+                    last_tick_at=self.last_tick_at,
+                    tick_interval_sec=self._tick_interval_sec,
+                    paused=False,
+                )
+                prev_fingerprint, _prev_alerted_at = self.store.get_health_alert_state(
+                    route.route_id
+                )
+                if report.alert_fingerprint is None:
+                    if prev_fingerprint is not None:
+                        self.store.clear_health_alert_state(route.route_id)
+                    continue
+
+                if report.alert_fingerprint == prev_fingerprint:
+                    continue
+
+                if any(
+                    check.code == "DELIVERY_UNREACHABLE" and check.status != "ok"
+                    for check in report.checks
+                ):
+                    continue
+
+                if is_route_in_quiet_hours(route, now_utc):
+                    continue
+
+                failing_codes = ",".join(
+                    check.code
+                    for check in report.checks
+                    if check.status != "ok" and check.code != "DELIVERY_UNREACHABLE"
+                )
+                content = (
+                    f"[hermes-waltz] route={route.route_id} trigger=health_alert "
+                    f"status={report.status} codes={failing_codes} — "
+                    f'Call waltz_health(route_id="{route.route_id}") for details.'
+                )
+                try:
+                    delivered = bool(self.delivery_adapter.deliver(route.session_key, content))
+                except Exception as exc:
+                    logger.warning(
+                        "Waltz health alert delivery raised for route %s: %s",
+                        route.route_id,
+                        exc,
+                    )
+                    delivered = False
+                if delivered:
+                    self.store.set_health_alert_state(
+                        route.route_id,
+                        report.alert_fingerprint,
+                        now_iso,
+                    )
+                else:
+                    self.store.record_direct_delivery_failure(
+                        route.route_id,
+                        now_iso=now_iso,
+                        error="Health alert delivery failed",
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Waltz health transition check failed for route %s: %s",
+                    route.route_id,
+                    exc,
+                )
+
     def run_scheduler_tick_sync(self) -> list[WakeResult]:
         """Run one scheduler tick synchronously, executing manual and scheduled due wakes."""
         with bind_profile_scope(
@@ -172,6 +254,7 @@ class _SchedulerRunnerMixin:
         ):
             if _is_hermes_paused(self._owner_home):
                 return []
+            self._last_tick_at = self.clock.now_utc()
             self._maybe_prune_history()
             tasks: list[tuple[str, str, bool]] = []
             manual_woken: set[str] = set()
@@ -188,6 +271,7 @@ class _SchedulerRunnerMixin:
                 tasks.append((wake.route_id, wake.trigger, wake.force_brief))
 
             if not tasks:
+                self._evaluate_health_transition_alerts()
                 return []
 
             if len(tasks) <= 1 or self._max_concurrent_routes <= 1:
@@ -196,6 +280,7 @@ class _SchedulerRunnerMixin:
                     result = self._execute_route_wake(route_id, trigger, force_brief)
                     if result is not None:
                         results.append(result)
+                self._evaluate_health_transition_alerts()
                 return results
 
             max_workers = min(self._max_concurrent_routes, len(tasks))
@@ -212,6 +297,7 @@ class _SchedulerRunnerMixin:
                     result = future.result()
                     if result is not None:
                         results.append(result)
+                self._evaluate_health_transition_alerts()
                 return results
 
     async def run_scheduler_tick(self) -> list[WakeResult]:

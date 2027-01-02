@@ -10,12 +10,14 @@ import {
   formatSummaryWindow,
   formatTimeUntil,
   formatTimestamp,
+  healthCheckVariant,
   itemStatusVariant,
   normalizeSourceList,
   normalizeSourceName,
   parseJsonObject,
   readSourceConfig,
   summarizeDeliveryHealth,
+  summarizeRouteHealth,
 } from '../src/formatters.mjs'
 
 test('normalizeSourceName and normalizeSourceList handle strings and objects', () => {
@@ -140,4 +142,43 @@ test('buildRebindPrompt and summarizeDeliveryHealth cover healthy, unreachable, 
   assert.equal(verifying.badgeVariant, 'outline')
   assert.equal(verifying.awaitingVerification, true)
   assert.match(verifying.title, /waiting for delivery verification/)
+})
+
+test('summarizeRouteHealth and healthCheckVariant cover healthy, degraded, and unhealthy states', () => {
+  assert.equal(summarizeRouteHealth(null), null)
+
+  const healthy = summarizeRouteHealth({
+    status: 'healthy',
+    summary: 'All 6 checks passing',
+    checks: [{ code: 'SCHEDULER_STALLED', status: 'ok', message: 'ok', details: {} }],
+  })
+  assert.equal(healthy.pillLabel, 'Healthy')
+  assert.equal(healthy.toneClass, 'hw-health-pill-healthy')
+  assert.equal(healthy.failingCount, 0)
+
+  const degraded = summarizeRouteHealth({
+    status: 'degraded',
+    summary: '1 warning: OUTBOX_BACKLOG',
+    checks: [
+      { code: 'OUTBOX_BACKLOG', status: 'warning', message: '3 pending', details: {} },
+      { code: 'SCHEDULER_STALLED', status: 'ok', message: 'ok', details: {} },
+    ],
+  })
+  assert.equal(degraded.pillLabel, 'Degraded (1)')
+  assert.equal(degraded.toneClass, 'hw-health-pill-degraded')
+
+  const unhealthy = summarizeRouteHealth({
+    status: 'unhealthy',
+    summary: '1 error, 1 warning',
+    checks: [
+      { code: 'WORKSPACE_DIR_MISSING', status: 'error', message: 'missing', details: {} },
+      { code: 'OUTBOX_BACKLOG', status: 'warning', message: '3 pending', details: {} },
+    ],
+  })
+  assert.equal(unhealthy.pillLabel, 'Unhealthy (2)')
+  assert.equal(unhealthy.toneClass, 'hw-health-pill-unhealthy')
+
+  assert.equal(healthCheckVariant('error'), 'destructive')
+  assert.equal(healthCheckVariant('warning'), 'outline')
+  assert.equal(healthCheckVariant('ok'), 'secondary')
 })

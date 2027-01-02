@@ -17,6 +17,7 @@ provides_tools:
   - waltz_get_wake_payload
   - waltz_list_inbox
   - waltz_preview_triage
+  - waltz_health
 requires_env: []
 capabilities:
   - llm.model_override

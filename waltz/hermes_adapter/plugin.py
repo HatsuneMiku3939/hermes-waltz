@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -183,6 +184,7 @@ class WaltzPluginRuntime(
         )
         self._retention_days = _parse_retention_days(raw_retention_days)
         self._last_prune_monotonic: float | None = None
+        self._last_tick_at: datetime | None = None
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._scheduler_thread: threading.Thread | None = None
         self._stop_event = threading.Event()

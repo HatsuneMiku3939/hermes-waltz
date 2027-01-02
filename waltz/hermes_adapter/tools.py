@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from waltz.hermes_adapter.context_guard import resolve_bound_session_key
 from waltz.hermes_adapter.sandbox_tools import SandboxToolsMixin
+from waltz.hermes_adapter.scheduler_runner import _is_hermes_paused
 from waltz.hermes_adapter.tool_schemas import (
     WALTZ_BIND_SCHEMA,
     WALTZ_CONFIGURE_SCHEMA,
     WALTZ_FOLLOWUP_SCHEMA,
     WALTZ_GET_WAKE_PAYLOAD_SCHEMA,
+    WALTZ_HEALTH_SCHEMA,
     WALTZ_LIST_INBOX_SCHEMA,
     WALTZ_PREVIEW_TRIAGE_SCHEMA,
     WALTZ_RECORD_TRIAGE_SCHEMA,
@@ -30,7 +33,9 @@ from waltz.hermes_adapter.tools_common import (
 )
 from waltz.hermes_adapter.tools_config import ConfigToolsMixin
 from waltz.kernel.engine import WaltzKernel
+from waltz.kernel.health import RouteHealthReport, evaluate_route_health
 from waltz.kernel.models import (
+    RouteConfig,
     TriageDecision,
     normalize_remind_before_map,
     parse_duration_minutes,
@@ -155,6 +160,55 @@ class _ToolsAdapterMixin(ConfigToolsMixin, SandboxToolsMixin):
             ),
             emoji="🧪",
         )
+        self.ctx.register_tool(
+            name="waltz_health",
+            toolset="waltz",
+            schema=WALTZ_HEALTH_SCHEMA,
+            handler=self.handle_health,
+            description=(
+                "Read-only, zero-LLM deterministic health check evaluating scheduler heartbeat, "
+                "workspace_dir, channel reachability, outbox backlog, triage error loops, and "
+                "consecutive source errors for one or all bound routes. Never call during "
+                "Full Triage background runs."
+            ),
+            emoji="🩺",
+        )
+
+    def _evaluate_route_health(self, route: RouteConfig) -> RouteHealthReport:
+        owner_home = getattr(self, "_owner_home", None)
+        paused = _is_hermes_paused(owner_home) if isinstance(owner_home, Path) else False
+        last_tick_at = getattr(self, "_last_tick_at", None)
+        raw_tick = getattr(self, "_tick_interval_sec", 60.0)
+        tick_interval_sec = float(raw_tick) if isinstance(raw_tick, (int, float)) else 60.0
+        return evaluate_route_health(
+            self.store,
+            route,
+            now=self.clock.now_utc(),
+            last_tick_at=last_tick_at,
+            tick_interval_sec=tick_interval_sec,
+            paused=paused,
+        )
+
+    def handle_health(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """Tool handler for waltz_health (read-only, zero-LLM deterministic health check)."""
+        del kwargs
+        with self._profile_scope_cm():
+            raw_route_id = args.get("route_id")
+            if raw_route_id is not None and not isinstance(raw_route_id, str):
+                return _error_json("INVALID_ARGUMENT", "'route_id' must be a string.")
+            if isinstance(raw_route_id, str) and raw_route_id.strip():
+                key = raw_route_id.strip()
+                route = self.store.get_route(key)
+                if route is None:
+                    return _error_json("UNKNOWN_ROUTE", f"Route '{key}' is not bound.")
+                report = self._evaluate_route_health(route)
+                return _json_dumps({"ok": True, **report.to_dict()})
+
+            routes_health = {
+                route.route_id: self._evaluate_route_health(route).to_dict()
+                for route in self.store.list_routes()
+            }
+            return _json_dumps({"ok": True, "routes": routes_health})
 
     def handle_status(self, args: dict[str, Any], **kwargs: Any) -> str:
         """Tool handler for waltz_status."""
@@ -166,12 +220,16 @@ class _ToolsAdapterMixin(ConfigToolsMixin, SandboxToolsMixin):
                 status = self.kernel.route_status(key)
             except KeyError:
                 return _error_json("UNKNOWN_ROUTE", f"Route '{key}' is not bound.")
+            route = self.store.get_route(key)
+            if route is not None:
+                status["health"] = self._evaluate_route_health(route).to_summary_dict()
             return _json_dumps({"ok": True, **status})
 
-        routes_status = {
-            route.route_id: self.kernel.route_status(route.route_id)
-            for route in self.store.list_routes()
-        }
+        routes_status: dict[str, Any] = {}
+        for route in self.store.list_routes():
+            entry = self.kernel.route_status(route.route_id)
+            entry["health"] = self._evaluate_route_health(route).to_summary_dict()
+            routes_status[route.route_id] = entry
         return _json_dumps({"ok": True, "routes": routes_status})
 
     def handle_followup(self, args: dict[str, Any], **kwargs: Any) -> str:

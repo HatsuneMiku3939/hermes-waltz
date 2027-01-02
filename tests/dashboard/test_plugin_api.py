@@ -1318,5 +1318,45 @@ class TestWaltzDashboardRouter(unittest.TestCase):
                     self.assertFalse(meta_a["pending_manual_wake"])
 
 
+class TestDashboardHealthEndpoints(unittest.TestCase):
+    def test_overview_includes_health_and_route_health_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            _seed_sample_db(db_path)
+            fixed_now = datetime(2026, 12, 14, 12, 5, 0, tzinfo=UTC)
+            service = WaltzDashboardService(db_path=db_path, now_fn=lambda: fixed_now)
+
+            overview = service.overview()
+            self.assertEqual(len(overview["routes"]), 1)
+            route_health = overview["routes"][0]["health"]
+            self.assertEqual(route_health["route_id"], "personal")
+            self.assertEqual(route_health["status"], "healthy")
+            self.assertEqual(len(route_health["checks"]), 6)
+
+            direct = service.get_route_health("personal")
+            self.assertEqual(direct["route_id"], "personal")
+            self.assertEqual(direct["status"], "healthy")
+
+            with self.assertRaises(LookupError):
+                service.get_route_health("unknown")
+
+            if HAS_FASTAPI and FastAPI is not None and TestClient is not None:
+                app = FastAPI()
+                router = create_router(service)
+                assert router is not None
+                app.include_router(router, prefix="/api/plugins/hermes-waltz")
+                client = TestClient(app)
+
+                resp = client.get("/api/plugins/hermes-waltz/routes/personal/health")
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertEqual(body["route_id"], "personal")
+                self.assertEqual(body["status"], "healthy")
+                self.assertEqual(len(body["checks"]), 6)
+
+                missing = client.get("/api/plugins/hermes-waltz/routes/missing/health")
+                self.assertEqual(missing.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

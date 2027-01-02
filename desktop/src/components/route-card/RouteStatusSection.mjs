@@ -9,6 +9,7 @@ import {
 } from '../../formatters.mjs'
 import { CollapsibleSection } from '../CollapsibleSection.mjs'
 import { RunInspectorPanel } from '../RunInspectorPanel.mjs'
+import { RouteHealthDrawer, RouteHealthPill } from './RouteHealthDrawer.mjs'
 
 export function RouteHeaderSection({
   route,
@@ -36,6 +37,12 @@ export function RouteHeaderSection({
   stats24h,
   stats7d,
   pendingOutboxCount,
+  healthReport,
+  healthOpen,
+  healthLoading,
+  healthError,
+  onToggleHealth,
+  onRefreshHealth,
 }) {
   return jsxs('header', {
     className: 'hw-card-header',
@@ -47,6 +54,11 @@ export function RouteHeaderSection({
             className: 'hw-card-title-group',
             children: [
               jsx('h2', { className: 'hw-route-title', children: routeId }),
+              jsx(RouteHealthPill, {
+                health: healthReport,
+                open: healthOpen,
+                onToggle: onToggleHealth,
+              }),
               jsx(Badge, {
                 variant: 'secondary',
                 children: `${trackedCount} tracked ${trackedCount === 1 ? 'event' : 'events'}`,
@@ -170,6 +182,14 @@ export function RouteHeaderSection({
                   })
                 : null,
             ],
+          })
+        : null,
+      healthOpen
+        ? jsx(RouteHealthDrawer, {
+            health: healthReport,
+            loading: healthLoading,
+            error: healthError,
+            onRefresh: onRefreshHealth,
           })
         : null,
       deliveryWarning

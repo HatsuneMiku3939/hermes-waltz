@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS routes (
     last_delivery_ok_at TEXT,
     last_delivery_error_at TEXT,
     last_delivery_error TEXT NOT NULL DEFAULT '',
-    rebound_at TEXT
+    rebound_at TEXT,
+    last_health_alert_fingerprint TEXT,
+    last_health_alert_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS inbox_events (
@@ -201,6 +203,10 @@ class _SchemaStoreMixin:
             )
         if "rebound_at" not in columns:
             self._conn.execute("ALTER TABLE routes ADD COLUMN rebound_at TEXT")
+        if "last_health_alert_fingerprint" not in columns:
+            self._conn.execute("ALTER TABLE routes ADD COLUMN last_health_alert_fingerprint TEXT")
+        if "last_health_alert_at" not in columns:
+            self._conn.execute("ALTER TABLE routes ADD COLUMN last_health_alert_at TEXT")
         run_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(runs)").fetchall()
         }

@@ -265,3 +265,55 @@ export function summarizeDeliveryHealth(deliveryHealth, routeId) {
     prompt: buildRebindPrompt(safeId),
   }
 }
+
+export function summarizeRouteHealth(health) {
+  if (!health || typeof health !== 'object') {
+    return null
+  }
+  const checks = Array.isArray(health.checks) ? health.checks : []
+  const errorCount = checks.filter((item) => item && item.status === 'error').length
+  const warningCount = checks.filter((item) => item && item.status === 'warning').length
+  const failingCount = errorCount + warningCount
+  const rawStatus = typeof health.status === 'string' ? health.status.toLowerCase() : ''
+  const status =
+    rawStatus === 'unhealthy' || rawStatus === 'degraded' || rawStatus === 'healthy'
+      ? rawStatus
+      : errorCount > 0
+        ? 'unhealthy'
+        : warningCount > 0
+          ? 'degraded'
+          : 'healthy'
+
+  let pillLabel = 'Healthy'
+  let toneClass = 'hw-health-pill-healthy'
+  if (status === 'unhealthy') {
+    pillLabel = `Unhealthy (${failingCount || 1})`
+    toneClass = 'hw-health-pill-unhealthy'
+  } else if (status === 'degraded') {
+    pillLabel = `Degraded (${failingCount || 1})`
+    toneClass = 'hw-health-pill-degraded'
+  }
+
+  return {
+    status,
+    summary: typeof health.summary === 'string' ? health.summary : '',
+    checkedAt: health.checked_at || null,
+    checks,
+    errorCount,
+    warningCount,
+    failingCount,
+    pillLabel,
+    toneClass,
+  }
+}
+
+export function healthCheckVariant(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'error') {
+    return 'destructive'
+  }
+  if (value === 'warning') {
+    return 'outline'
+  }
+  return 'secondary'
+}
