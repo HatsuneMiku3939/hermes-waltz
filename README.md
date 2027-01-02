@@ -1,6 +1,6 @@
 # Hermes Waltz
 
-A quiet-by-default personal assistant plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+**Proactive, quiet-by-default personal assistant plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).**
 
 Hermes Waltz polls your connected Inbox sources (Gmail, Google Calendar, Google Tasks, Linear, Notion, and custom MCP or plugin tools) on a schedule. When nothing changes, it runs zero LLM calls and sends zero messages. When something new arrives, it triages the item and takes the matching path:
 
