@@ -40,6 +40,7 @@ export const MODULE_ORDER = [
   'components/route-card/sources/LinearSourceSubpanel.mjs',
   'components/route-card/sources/NotionSourceSubpanel.mjs',
   'components/route-card/SourceConfigSection.mjs',
+  'components/route-card/RouteBackupModal.mjs',
   'components/route-card/RouteHealthDrawer.mjs',
   'components/route-card/RouteStatusSection.mjs',
   'components/RouteCard.mjs',

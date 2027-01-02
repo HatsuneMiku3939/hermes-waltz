@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 if TYPE_CHECKING:
     from fastapi import APIRouter as _FastAPIRouter
     from fastapi import HTTPException as _FastAPIHTTPException
+    from fastapi import Request
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 if str(PLUGIN_DIR) not in sys.path:
@@ -28,7 +30,12 @@ from waltz.kernel.store import (  # noqa: E402
     resolve_followup_item_link,
 )
 from waltz.sources.registry import SourceRegistry  # noqa: E402
-from waltz.sources.validation import apply_route_update  # noqa: E402
+from waltz.sources.validation import (  # noqa: E402
+    MAX_CONFIG_BACKUP_BYTES,
+    apply_route_update,
+    export_route_config,
+    prepare_route_import,
+)
 
 DEFAULT_AVAILABLE_SOURCES: tuple[str, ...] = (
     "googlecalendar",
@@ -162,6 +169,82 @@ class WaltzDashboardService:
             route_meta = store.get_route_meta(route_id)
 
         return {"ok": True, "route": route_meta}
+
+    @staticmethod
+    def _parse_import_request(body: Any) -> tuple[dict[str, Any], bool]:
+        if not isinstance(body, dict):
+            raise ValueError("Request body must be a JSON object.")
+        unknown_keys = sorted(
+            str(key) for key in body if key not in {"bundle", "apply_workspace_dir"}
+        )
+        if unknown_keys:
+            raise ValueError(f"Unsupported key(s) in import request: {', '.join(unknown_keys)}.")
+        bundle = body.get("bundle")
+        if not isinstance(bundle, dict):
+            raise ValueError("Request body must include a 'bundle' JSON object.")
+        apply_workspace_dir = body.get("apply_workspace_dir", False)
+        if not isinstance(apply_workspace_dir, bool):
+            raise ValueError("'apply_workspace_dir' must be a boolean.")
+        return bundle, apply_workspace_dir
+
+    def export_route_config(self, route_id: str) -> dict[str, Any]:
+        """Return portable schema_version=1 JSON configuration bundle for an existing route."""
+        path = self._resolve_existing_db_path(route_id)
+
+        with WaltzStore(path) as store:
+            route = store.get_route(route_id)
+            if route is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            return export_route_config(route, exported_at=self._now_iso())
+
+    def preview_route_import(self, route_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Validate and diff a route config backup bundle without mutating SQLite."""
+        bundle, apply_workspace_dir = self._parse_import_request(body)
+        path = self._resolve_existing_db_path(route_id)
+
+        with WaltzStore(path) as store:
+            existing = store.get_route(route_id)
+            if existing is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            result = prepare_route_import(
+                existing,
+                bundle,
+                self._registry.available_types(),
+                apply_workspace_dir=apply_workspace_dir,
+            )
+
+        return {
+            "ok": True,
+            "has_changes": result.has_changes,
+            "diff": result.diff,
+            "warnings": list(result.warnings),
+        }
+
+    def import_route_config(self, route_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Validate and apply a route config backup bundle while preserving bindings & state."""
+        bundle, apply_workspace_dir = self._parse_import_request(body)
+        path = self._resolve_existing_db_path(route_id)
+
+        with WaltzStore(path) as store:
+            existing = store.get_route(route_id)
+            if existing is None:
+                raise LookupError(f"Unknown route: {route_id}")
+            result = prepare_route_import(
+                existing,
+                bundle,
+                self._registry.available_types(),
+                apply_workspace_dir=apply_workspace_dir,
+            )
+            store.upsert_route(result.updated, self._now_iso())
+            route_meta = store.get_route_meta(route_id)
+
+        return {
+            "ok": True,
+            "route": route_meta,
+            "has_changes": result.has_changes,
+            "diff": result.diff,
+            "warnings": list(result.warnings),
+        }
 
     def request_wake(self, route_id: str) -> dict[str, Any]:
         """Queue a durable manual wake for an existing route."""
@@ -372,6 +455,9 @@ try:
     from fastapi import Body as _Body
     from fastapi import HTTPException as _HTTPException
 
+    if not TYPE_CHECKING:
+        from fastapi import Request
+
     APIRouter = _APIRouter
     Body = _Body
     HTTPException = _HTTPException
@@ -379,6 +465,29 @@ except ImportError:  # pragma: no cover - optional in minimal test environments
     APIRouter = None
     Body = None
     HTTPException = None
+    if not TYPE_CHECKING:
+        Request = None  # type: ignore[assignment,misc]
+
+
+async def _read_bounded_json_object(request: Any) -> dict[str, Any]:
+    """Read and parse a JSON object request body enforcing MAX_CONFIG_BACKUP_BYTES."""
+    assert HTTPException is not None
+    raw = await request.body()
+    if len(raw) > MAX_CONFIG_BACKUP_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Request body exceeds maximum allowed size of {MAX_CONFIG_BACKUP_BYTES} bytes.",
+        )
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Request body must be valid UTF-8 JSON: {exc}",
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+    return parsed
 
 
 def create_router(service: WaltzDashboardService | None = None) -> Any:
@@ -474,6 +583,33 @@ def create_router(service: WaltzDashboardService | None = None) -> Any:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.get("/routes/{route_id}/export")
+    def get_route_export(route_id: str) -> dict[str, Any]:
+        try:
+            return svc.export_route_config(route_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api_router.post("/routes/{route_id}/import/preview")
+    async def post_route_import_preview(route_id: str, request: Request) -> dict[str, Any]:
+        body = await _read_bounded_json_object(request)
+        try:
+            return svc.preview_route_import(route_id, body)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api_router.post("/routes/{route_id}/import")
+    async def post_route_import(route_id: str, request: Request) -> dict[str, Any]:
+        body = await _read_bounded_json_object(request)
+        try:
+            return svc.import_route_config(route_id, body)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return api_router
 

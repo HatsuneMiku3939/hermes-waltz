@@ -317,3 +317,28 @@ export function healthCheckVariant(status) {
   }
   return 'secondary'
 }
+
+export function formatTimersSummary(activeTimers) {
+  if (!Array.isArray(activeTimers) || activeTimers.length === 0) {
+    return '0 active'
+  }
+  let soonestDueAt = null
+  let soonestMs = Infinity
+  for (const timer of activeTimers) {
+    if (!timer || !timer.due_at) {
+      continue
+    }
+    const ms = new Date(timer.due_at).getTime()
+    if (Number.isFinite(ms) && ms < soonestMs) {
+      soonestMs = ms
+      soonestDueAt = timer.due_at
+    }
+  }
+  if (!soonestDueAt) {
+    return `${activeTimers.length} active`
+  }
+  const until = formatTimeUntil(soonestDueAt)
+  return until
+    ? `${activeTimers.length} active · next in ${until}`
+    : `${activeTimers.length} active · next due now`
+}

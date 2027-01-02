@@ -1422,5 +1422,162 @@ class TestDashboardExplainItemEndpoint(unittest.TestCase):
                 self.assertEqual(missing_route.status_code, 404)
 
 
+class TestDashboardRouteConfigBackupEndpoints(unittest.TestCase):
+    def test_export_preview_import_and_runtime_preservation(self) -> None:
+        from waltz.kernel.models import InboxItem, compute_snapshot_hash
+        from waltz.sources.validation import MAX_CONFIG_BACKUP_BYTES
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "waltz.db"
+            _seed_sample_db(db_path)
+            with WaltzStore(db_path) as store:
+                store.upsert_and_diff_events(
+                    "personal",
+                    [
+                        InboxItem(
+                            source="googlecalendar",
+                            item_id="evt-keep",
+                            kind="calendar_event",
+                            snapshot_hash=compute_snapshot_hash({"id": "evt-keep"}),
+                            metadata={"title": "Keep event"},
+                        )
+                    ],
+                    "2026-12-14T12:01:00+00:00",
+                )
+                store.enqueue_outbox(
+                    "personal",
+                    digest_hash="digest-keep",
+                    summary="Pending summary",
+                    payload_data={"summary": "Pending summary"},
+                    expires_at="2026-12-14T18:02:00+00:00",
+                    items=[],
+                    timer_ids=[],
+                    now_iso="2026-12-14T12:02:00+00:00",
+                )
+                store.set_health_alert_state(
+                    "personal",
+                    fingerprint="fp-keep",
+                    alerted_at="2026-12-14T12:03:00+00:00",
+                )
+
+            fixed_now = datetime(2026, 12, 14, 13, 0, 0, tzinfo=UTC)
+            service = WaltzDashboardService(db_path=db_path, now_fn=lambda: fixed_now)
+
+            exported = service.export_route_config("personal")
+            self.assertEqual(exported["schema_version"], 1)
+            self.assertEqual(exported["source_route_id"], "personal")
+            self.assertNotIn("session_key", exported)
+
+            modified = dict(exported)
+            modified["config"] = dict(exported["config"])
+            modified["config"]["poll_interval_sec"] = 900
+            modified["config"]["sources"] = ["googlecalendar", "gmail"]
+            modified["config"]["settings"] = dict(exported["config"]["settings"])
+            modified["config"]["settings"]["triage_model"] = "gpt-5.4"
+
+            # Preview must NOT mutate SQLite
+            preview = service.preview_route_import("personal", {"bundle": modified})
+            self.assertTrue(preview["ok"])
+            self.assertTrue(preview["has_changes"])
+            self.assertEqual(preview["diff"]["sources"], {"added": ["gmail"], "removed": []})
+            with WaltzStore(db_path) as store:
+                before_route = store.get_route("personal")
+                assert before_route is not None
+                self.assertEqual(before_route.poll_interval_sec, 600)
+
+            # Import persists updated config while preserving bindings and runtime state
+            applied = service.import_route_config("personal", {"bundle": modified})
+            self.assertTrue(applied["ok"])
+            self.assertTrue(applied["has_changes"])
+            self.assertEqual(applied["route"]["poll_interval_sec"], 900)
+            self.assertEqual(applied["route"]["sources"], ["googlecalendar", "gmail"])
+            self.assertEqual(applied["route"]["settings"]["triage_model"], "gpt-5.4")
+            self.assertEqual(applied["route"]["session_key"], "telegram:dm:12345")
+            self.assertEqual(applied["route"]["seeded_at"], "2026-12-14T00:01:00+00:00")
+            self.assertEqual(applied["route"]["last_daily_brief_date"], "2026-12-14")
+
+            with WaltzStore(db_path) as store:
+                status = store.route_status("personal")
+                self.assertEqual(status["tracked_events_count"], 1)
+                self.assertIsNotNone(
+                    store.get_inbox_event_state("personal", "googlecalendar", "evt-keep")
+                )
+                self.assertEqual(len(store.list_timers("personal")), 1)
+                runs, total_runs = store.list_runs("personal")
+                self.assertEqual(total_runs, 1)
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(status["pending_outbox_count"], 1)
+                fp, alerted_at = store.get_health_alert_state("personal")
+                self.assertEqual(fp, "fp-keep")
+                self.assertEqual(alerted_at, "2026-12-14T12:03:00+00:00")
+
+            with self.assertRaises(LookupError):
+                service.export_route_config("missing")
+            with self.assertRaises(ValueError):
+                service.preview_route_import("personal", {"bundle": {"schema_version": 2}})
+
+            if HAS_FASTAPI and FastAPI is not None and TestClient is not None:
+                app = FastAPI()
+                router = create_router(service)
+                assert router is not None
+                app.include_router(router, prefix="/api/plugins/hermes-waltz")
+                client = TestClient(app)
+
+                exp_resp = client.get("/api/plugins/hermes-waltz/routes/personal/export")
+                self.assertEqual(exp_resp.status_code, 200)
+                self.assertEqual(exp_resp.json()["schema_version"], 1)
+
+                missing_exp = client.get("/api/plugins/hermes-waltz/routes/unknown/export")
+                self.assertEqual(missing_exp.status_code, 404)
+
+                # Oversized raw body -> 413 before JSON parsing
+                oversized_raw = b" " * (MAX_CONFIG_BACKUP_BYTES + 1)
+                too_big_preview = client.post(
+                    "/api/plugins/hermes-waltz/routes/personal/import/preview",
+                    content=oversized_raw,
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(too_big_preview.status_code, 413)
+
+                too_big_import = client.post(
+                    "/api/plugins/hermes-waltz/routes/personal/import",
+                    content=oversized_raw,
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(too_big_import.status_code, 413)
+
+                # Invalid JSON -> 400
+                bad_json = client.post(
+                    "/api/plugins/hermes-waltz/routes/personal/import/preview",
+                    content=b"{not-json",
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(bad_json.status_code, 400)
+
+                # Unknown route -> 404
+                unknown_imp = client.post(
+                    "/api/plugins/hermes-waltz/routes/unknown/import",
+                    json={"bundle": exp_resp.json()},
+                )
+                self.assertEqual(unknown_imp.status_code, 404)
+
+                # Valid preview & import via HTTP
+                http_bundle = exp_resp.json()
+                http_bundle["config"]["timezone"] = "America/New_York"
+                prev_resp = client.post(
+                    "/api/plugins/hermes-waltz/routes/personal/import/preview",
+                    json={"bundle": http_bundle},
+                )
+                self.assertEqual(prev_resp.status_code, 200)
+                self.assertTrue(prev_resp.json()["has_changes"])
+
+                imp_resp = client.post(
+                    "/api/plugins/hermes-waltz/routes/personal/import",
+                    json={"bundle": http_bundle},
+                )
+                self.assertEqual(imp_resp.status_code, 200)
+                self.assertEqual(imp_resp.json()["route"]["timezone"], "America/New_York")
+
+
 if __name__ == "__main__":
     unittest.main()
