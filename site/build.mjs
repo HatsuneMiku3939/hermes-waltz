@@ -258,6 +258,7 @@ function layout({ title, description, activeNav, rootPrefix, canonicalPath = "/"
   <title>${escapeHtml(fullTitle)}</title>
   <meta name="description" content="${escapeHtml(desc)}" />
   <meta name="robots" content="index,follow" />
+  <meta name="google-site-verification" content="cJvuB66UWHbTuPbsLnX-VxBesw67JAsHkL5lhx2ah_4" />
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Hermes Waltz" />
