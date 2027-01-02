@@ -978,6 +978,135 @@ const CSS = `
   color: var(--ui-text-quaternary);
   text-align: right;
 }
+
+.hw-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.hw-health-pill:hover {
+  background: var(--ui-surface-secondary);
+}
+
+.hw-health-pill:focus-visible {
+  outline: 2px solid var(--ui-accent, var(--ui-text-primary));
+  outline-offset: 1px;
+}
+
+.hw-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ui-text-quaternary);
+  flex-shrink: 0;
+}
+
+.hw-health-pill-healthy {
+  color: var(--ui-green, var(--ui-accent, var(--ui-text-secondary)));
+  border-color: var(--ui-green, var(--ui-stroke-secondary));
+}
+
+.hw-health-pill-healthy .hw-health-dot {
+  background: var(--ui-green, var(--ui-accent, var(--ui-text-secondary)));
+}
+
+.hw-health-pill-degraded {
+  color: var(--ui-amber, var(--ui-yellow, var(--ui-text-primary)));
+  border-color: var(--ui-amber, var(--ui-yellow, var(--ui-stroke-secondary)));
+}
+
+.hw-health-pill-degraded .hw-health-dot {
+  background: var(--ui-amber, var(--ui-yellow, var(--ui-text-primary)));
+}
+
+.hw-health-pill-unhealthy {
+  color: var(--ui-red, var(--ui-text-primary));
+  border-color: var(--ui-red, var(--ui-stroke-secondary));
+}
+
+.hw-health-pill-unhealthy .hw-health-dot {
+  background: var(--ui-red, var(--ui-text-primary));
+}
+
+.hw-health-chevron {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.hw-health-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+}
+
+.hw-health-drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-health-drawer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-text-primary);
+}
+
+.hw-health-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-health-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  font-size: 12px;
+}
+
+.hw-health-check-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hw-health-check-code {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-health-check-msg {
+  color: var(--ui-text-secondary);
+  word-break: break-word;
+}
 `
 
 function installStyles() {
@@ -1263,6 +1392,58 @@ function summarizeDeliveryHealth(deliveryHealth, routeId) {
     metaParts,
     prompt: buildRebindPrompt(safeId),
   }
+}
+
+function summarizeRouteHealth(health) {
+  if (!health || typeof health !== 'object') {
+    return null
+  }
+  const checks = Array.isArray(health.checks) ? health.checks : []
+  const errorCount = checks.filter((item) => item && item.status === 'error').length
+  const warningCount = checks.filter((item) => item && item.status === 'warning').length
+  const failingCount = errorCount + warningCount
+  const rawStatus = typeof health.status === 'string' ? health.status.toLowerCase() : ''
+  const status =
+    rawStatus === 'unhealthy' || rawStatus === 'degraded' || rawStatus === 'healthy'
+      ? rawStatus
+      : errorCount > 0
+        ? 'unhealthy'
+        : warningCount > 0
+          ? 'degraded'
+          : 'healthy'
+
+  let pillLabel = 'Healthy'
+  let toneClass = 'hw-health-pill-healthy'
+  if (status === 'unhealthy') {
+    pillLabel = `Unhealthy (${failingCount || 1})`
+    toneClass = 'hw-health-pill-unhealthy'
+  } else if (status === 'degraded') {
+    pillLabel = `Degraded (${failingCount || 1})`
+    toneClass = 'hw-health-pill-degraded'
+  }
+
+  return {
+    status,
+    summary: typeof health.summary === 'string' ? health.summary : '',
+    checkedAt: health.checked_at || null,
+    checks,
+    errorCount,
+    warningCount,
+    failingCount,
+    pillLabel,
+    toneClass,
+  }
+}
+
+function healthCheckVariant(status) {
+  const value = String(status || '').toLowerCase()
+  if (value === 'error') {
+    return 'destructive'
+  }
+  if (value === 'warning') {
+    return 'outline'
+  }
+  return 'secondary'
 }
 
 // --- drafts.mjs ---
@@ -4933,6 +5114,136 @@ function SourceConfigSection({
   })
 }
 
+// --- components/route-card/RouteHealthDrawer.mjs ---
+
+function formatHealthCheckDetails(details) {
+  if (!details || typeof details !== 'object') {
+    return ''
+  }
+  const parts = []
+  if (details.paused === true) {
+    parts.push('paused')
+  }
+  if (typeof details.mode === 'string' && details.mode) {
+    parts.push(`mode=${details.mode}`)
+  }
+  if (typeof details.age_sec === 'number' && typeof details.threshold_sec === 'number') {
+    parts.push(`age=${Math.round(details.age_sec)}s / ${details.threshold_sec}s`)
+  }
+  if (typeof details.pending_count === 'number' && details.pending_count > 0) {
+    parts.push(`pending=${details.pending_count}`)
+  }
+  if (typeof details.consecutive_triage_errors === 'number' && details.consecutive_triage_errors > 0) {
+    parts.push(`streak=${details.consecutive_triage_errors}`)
+  }
+  if (Array.isArray(details.failing_sources) && details.failing_sources.length > 0) {
+    parts.push(`failing=${details.failing_sources.join(', ')}`)
+  }
+  if (typeof details.workspace_dir === 'string' && details.workspace_dir) {
+    parts.push(`dir=${details.workspace_dir}`)
+  }
+  return parts.join(' · ')
+}
+
+function RouteHealthPill({ health, open, onToggle }) {
+  const info = summarizeRouteHealth(health)
+  if (!info) {
+    return null
+  }
+  return jsxs('button', {
+    type: 'button',
+    className: `hw-health-pill ${info.toneClass}`,
+    'aria-expanded': open,
+    title: info.summary || 'Toggle deterministic route health diagnostics',
+    onClick: onToggle,
+    children: [
+      jsx('span', { className: 'hw-health-dot', 'aria-hidden': 'true' }),
+      jsx('span', { children: info.pillLabel }),
+      jsx('span', {
+        className: 'hw-health-chevron',
+        'aria-hidden': 'true',
+        children: open ? '▾' : '▸',
+      }),
+    ],
+  })
+}
+
+function RouteHealthDrawer({ health, loading, error, onRefresh }) {
+  const info = summarizeRouteHealth(health)
+  if (!info) {
+    return null
+  }
+  return jsxs('div', {
+    className: 'hw-health-drawer',
+    role: 'region',
+    'aria-label': 'Route health diagnostics',
+    children: [
+      jsxs('div', {
+        className: 'hw-health-drawer-head',
+        children: [
+          jsxs('div', {
+            className: 'hw-health-drawer-summary',
+            children: [
+              jsx('strong', { children: 'Health Diagnostics' }),
+              info.summary ? jsx('span', { className: 'hw-hint', children: info.summary }) : null,
+              info.checkedAt
+                ? jsx('span', {
+                    className: 'hw-hint',
+                    children: `Checked ${formatTimestamp(info.checkedAt)}`,
+                  })
+                : null,
+            ],
+          }),
+          jsx(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            disabled: loading,
+            onClick: () => void onRefresh(),
+            children: loading ? 'Refreshing…' : 'Refresh',
+          }),
+        ],
+      }),
+      error
+        ? jsx('div', {
+            role: 'alert',
+            className: 'hw-status-err',
+            children: error,
+          })
+        : null,
+      jsx('div', {
+        className: 'hw-health-check-list',
+        children: info.checks.map((check) => {
+          const detailsText = formatHealthCheckDetails(check.details)
+          return jsxs(
+            'div',
+            {
+              className: 'hw-health-check-row',
+              children: [
+                jsxs('div', {
+                  className: 'hw-health-check-main',
+                  children: [
+                    jsx(Badge, {
+                      variant: healthCheckVariant(check.status),
+                      children: String(check.status || 'ok').toUpperCase(),
+                    }),
+                    jsx('code', { className: 'hw-mono hw-health-check-code', children: check.code }),
+                    jsx('span', { className: 'hw-health-check-msg', children: check.message }),
+                  ],
+                }),
+                detailsText
+                  ? jsx('span', { className: 'hw-mono hw-hint', children: detailsText })
+                  : null,
+              ],
+            },
+            check.code
+          )
+        }),
+      }),
+    ],
+  })
+}
+
 // --- components/route-card/RouteStatusSection.mjs ---
 
 function RouteHeaderSection({
@@ -4961,6 +5272,12 @@ function RouteHeaderSection({
   stats24h,
   stats7d,
   pendingOutboxCount,
+  healthReport,
+  healthOpen,
+  healthLoading,
+  healthError,
+  onToggleHealth,
+  onRefreshHealth,
 }) {
   return jsxs('header', {
     className: 'hw-card-header',
@@ -4972,6 +5289,11 @@ function RouteHeaderSection({
             className: 'hw-card-title-group',
             children: [
               jsx('h2', { className: 'hw-route-title', children: routeId }),
+              jsx(RouteHealthPill, {
+                health: healthReport,
+                open: healthOpen,
+                onToggle: onToggleHealth,
+              }),
               jsx(Badge, {
                 variant: 'secondary',
                 children: `${trackedCount} tracked ${trackedCount === 1 ? 'event' : 'events'}`,
@@ -5095,6 +5417,14 @@ function RouteHeaderSection({
                   })
                 : null,
             ],
+          })
+        : null,
+      healthOpen
+        ? jsx(RouteHealthDrawer, {
+            health: healthReport,
+            loading: healthLoading,
+            error: healthError,
+            onRefresh: onRefreshHealth,
           })
         : null,
       deliveryWarning
@@ -5631,6 +5961,35 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [copiedRebindPrompt, setCopiedRebindPrompt] = useState(false)
+  const [healthReport, setHealthReport] = useState(() =>
+    entry.health && typeof entry.health === 'object' ? entry.health : null
+  )
+  const [healthOpen, setHealthOpen] = useState(false)
+  const [healthLoading, setHealthLoading] = useState(false)
+  const [healthError, setHealthError] = useState(null)
+
+  useEffect(() => {
+    setHealthReport(entry.health && typeof entry.health === 'object' ? entry.health : null)
+    setHealthError(null)
+  }, [entry.health, refreshNonce])
+
+  const handleRefreshHealth = useCallback(async () => {
+    if (!routeId) {
+      return
+    }
+    setHealthLoading(true)
+    setHealthError(null)
+    try {
+      const data = await ctx.rest('/routes/' + encodeURIComponent(routeId) + '/health')
+      if (data && typeof data === 'object') {
+        setHealthReport(data)
+      }
+    } catch (err) {
+      setHealthError(errorMessage(err, 'Failed to refresh route health.'))
+    } finally {
+      setHealthLoading(false)
+    }
+  }, [ctx, routeId])
 
   const handleCopyRebindPrompt = async () => {
     if (!deliveryWarning) {
@@ -6217,6 +6576,12 @@ function RouteCard({ ctx, entry, availableSources, modelOptions, onRefresh, refr
         stats24h,
         stats7d,
         pendingOutboxCount,
+        healthReport,
+        healthOpen,
+        healthLoading,
+        healthError,
+        onToggleHealth: () => setHealthOpen((prev) => !prev),
+        onRefreshHealth: handleRefreshHealth,
       }),
       jsxs('div', {
         className: 'hw-card-body',

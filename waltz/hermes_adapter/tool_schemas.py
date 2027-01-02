@@ -79,6 +79,17 @@ WALTZ_STATUS_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+WALTZ_HEALTH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "route_id": {
+            "type": "string",
+            "description": "Optional route_id to check. Omit to check all bound routes.",
+        },
+    },
+    "additionalProperties": False,
+}
+
 WALTZ_FOLLOWUP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {

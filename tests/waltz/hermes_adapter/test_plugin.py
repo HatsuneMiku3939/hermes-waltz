@@ -61,6 +61,7 @@ class TestWaltzPluginEndToEnd(unittest.TestCase):
                     "waltz_get_wake_payload",
                     "waltz_list_inbox",
                     "waltz_preview_triage",
+                    "waltz_health",
                 },
             )
             for tool in ctx.tools.values():

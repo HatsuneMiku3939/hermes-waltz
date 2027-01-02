@@ -905,6 +905,135 @@ export const CSS = `
   color: var(--ui-text-quaternary);
   text-align: right;
 }
+
+.hw-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.hw-health-pill:hover {
+  background: var(--ui-surface-secondary);
+}
+
+.hw-health-pill:focus-visible {
+  outline: 2px solid var(--ui-accent, var(--ui-text-primary));
+  outline-offset: 1px;
+}
+
+.hw-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ui-text-quaternary);
+  flex-shrink: 0;
+}
+
+.hw-health-pill-healthy {
+  color: var(--ui-green, var(--ui-accent, var(--ui-text-secondary)));
+  border-color: var(--ui-green, var(--ui-stroke-secondary));
+}
+
+.hw-health-pill-healthy .hw-health-dot {
+  background: var(--ui-green, var(--ui-accent, var(--ui-text-secondary)));
+}
+
+.hw-health-pill-degraded {
+  color: var(--ui-amber, var(--ui-yellow, var(--ui-text-primary)));
+  border-color: var(--ui-amber, var(--ui-yellow, var(--ui-stroke-secondary)));
+}
+
+.hw-health-pill-degraded .hw-health-dot {
+  background: var(--ui-amber, var(--ui-yellow, var(--ui-text-primary)));
+}
+
+.hw-health-pill-unhealthy {
+  color: var(--ui-red, var(--ui-text-primary));
+  border-color: var(--ui-red, var(--ui-stroke-secondary));
+}
+
+.hw-health-pill-unhealthy .hw-health-dot {
+  background: var(--ui-red, var(--ui-text-primary));
+}
+
+.hw-health-chevron {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.hw-health-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+}
+
+.hw-health-drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hw-health-drawer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-text-primary);
+}
+
+.hw-health-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hw-health-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-secondary);
+  font-size: 12px;
+}
+
+.hw-health-check-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hw-health-check-code {
+  font-weight: 600;
+  color: var(--ui-text-primary);
+}
+
+.hw-health-check-msg {
+  color: var(--ui-text-secondary);
+  word-break: break-word;
+}
 `
 
 export function installStyles() {

@@ -21,7 +21,8 @@ class ScheduledWake:
     force_brief: bool = False
 
 
-def _is_in_quiet_hours(local_now: datetime, quiet_hours: dict[str, object] | None) -> bool:
+def is_in_quiet_hours(local_now: datetime, quiet_hours: dict[str, object] | None) -> bool:
+    """Return True if local_now falls within the configured quiet_hours window."""
     if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
         return False
     raw_start = quiet_hours.get("start")
@@ -66,7 +67,7 @@ class WaltzScheduler:
             return False
         tz = ZoneInfo(meta["timezone"] or "UTC")
         local_now = current.astimezone(tz)
-        return _is_in_quiet_hours(local_now, quiet_hours)
+        return is_in_quiet_hours(local_now, quiet_hours)
 
     def _is_poll_due_for_meta(
         self,

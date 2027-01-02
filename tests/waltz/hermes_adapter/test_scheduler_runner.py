@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1071,6 +1071,253 @@ class TestSchedulerRunner(unittest.TestCase):
                     _resolve_estop_component(owner_home),
                     f"hermes-waltz:{owner_home.expanduser().resolve(strict=False)}",
                 )
+
+    def test_idle_tick_updates_last_tick_at_before_early_return(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 10, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                self.assertIsNone(runtime.last_tick_at)
+                results = runtime.run_scheduler_tick_sync()
+                self.assertEqual(results, [])
+                self.assertEqual(runtime.last_tick_at, clock.now_utc())
+            finally:
+                runtime.close()
+
+    def test_health_transition_alerts_pointer_only_dedup_quiet_hours_and_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 10, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                missing_dir = Path(tmpdir) / "missing-workspace"
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:55",
+                        poll_interval_sec=0,
+                        timezone="UTC",
+                        settings={
+                            "triage_enabled": True,
+                            "triage_mode": "full",
+                            "workspace_dir": str(missing_dir),
+                            "quiet_hours": {"enabled": True, "start": "09:00", "end": "11:00"},
+                        },
+                    ),
+                    seed=False,
+                )
+
+                # Inside quiet_hours -> alert is deferred.
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 0)
+                self.assertEqual(runtime.store.get_health_alert_state("personal"), (None, None))
+
+                # Leave quiet_hours -> one pointer-only alert delivered directly (not via outbox).
+                clock.advance(hours=2)  # 12:00 UTC
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 1)
+                msg = ctx.injected_messages[0]["content"]
+                self.assertIn("[hermes-waltz] route=personal trigger=health_alert", msg)
+                self.assertIn("status=unhealthy", msg)
+                self.assertIn("codes=WORKSPACE_DIR_MISSING", msg)
+                self.assertIn('waltz_health(route_id="personal")', msg)
+                self.assertNotIn(str(missing_dir), msg)
+                self.assertEqual(runtime.store.list_outbox("personal"), [])
+
+                # Subsequent tick with same failure -> deduplicated (no repeat alert).
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 1)
+
+                # Fix workspace_dir -> recovery clears fingerprint without sending a message.
+                missing_dir.mkdir(parents=True, exist_ok=True)
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 1)
+                self.assertEqual(runtime.store.get_health_alert_state("personal"), (None, None))
+
+                # Regression after recovery -> alerts once again.
+                missing_dir.rmdir()
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 2)
+            finally:
+                runtime.close()
+
+    def test_health_alert_delivery_failures_escalate_to_delivery_unreachable_and_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=False)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:dead",
+                        poll_interval_sec=0,
+                        settings={
+                            "triage_enabled": True,
+                            "triage_mode": "full",
+                            "workspace_dir": str(Path(tmpdir) / "nope"),
+                        },
+                    ),
+                    seed=False,
+                )
+
+                deliver_calls = 0
+                original_deliver = runtime.delivery_adapter.deliver
+
+                def failing_deliver(session_key: str, content: str) -> bool:
+                    nonlocal deliver_calls
+                    deliver_calls += 1
+                    return original_deliver(session_key, content)
+
+                runtime.delivery_adapter.deliver = failing_deliver  # type: ignore[method-assign]
+
+                # Run 5 ticks: should attempt 3 times, trip DELIVERY_UNREACHABLE, then stop retrying.
+                for _ in range(5):
+                    clock.advance(minutes=1)
+                    runtime.run_scheduler_tick_sync()
+
+                self.assertEqual(deliver_calls, 3)
+                delivery_health = runtime.store.get_delivery_health("personal")
+                self.assertEqual(delivery_health["consecutive_failures"], 3)
+                self.assertTrue(delivery_health["warning"])
+                self.assertEqual(runtime.store.get_health_alert_state("personal"), (None, None))
+            finally:
+                runtime.close()
+
+    def test_health_transition_alerts_refires_when_alert_set_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                missing_dir = Path(tmpdir) / "missing-workspace"
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:55",
+                        poll_interval_sec=0,
+                        settings={
+                            "triage_enabled": True,
+                            "triage_mode": "full",
+                            "workspace_dir": str(missing_dir),
+                        },
+                    ),
+                    seed=False,
+                )
+
+                # 1 failing check -> 1 alert.
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 1)
+                self.assertIn("codes=WORKSPACE_DIR_MISSING", ctx.injected_messages[0]["content"])
+
+                # Same failing check -> deduplicated.
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 1)
+
+                # Add a 2nd failing check (TRIAGE_ERROR_LOOP: 3 consecutive triage errors) -> 1 new alert.
+                for idx in range(3):
+                    ts = (clock.now_utc() - timedelta(seconds=30 - idx * 5)).isoformat()
+                    runtime.store.record_run(
+                        "personal",
+                        trigger="poll",
+                        started_at=ts,
+                        finished_at=ts,
+                        changed_events=1,
+                        due_timers=0,
+                        decision="TRIAGE_ERROR",
+                        source_errors=[],
+                        trace={"triage": {"ran": True, "error": "llm timeout"}},
+                    )
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 2)
+                second_msg = ctx.injected_messages[1]["content"]
+                self.assertIn("WORKSPACE_DIR_MISSING", second_msg)
+                self.assertIn("TRIAGE_ERROR_LOOP", second_msg)
+
+                # Both still failing -> deduplicated.
+                clock.advance(minutes=1)
+                runtime.run_scheduler_tick_sync()
+                self.assertEqual(len(ctx.injected_messages), 2)
+            finally:
+                runtime.close()
+
+    def test_health_alert_delivery_exception_records_failure_and_stops_at_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:dead",
+                        poll_interval_sec=0,
+                        settings={
+                            "triage_enabled": True,
+                            "triage_mode": "full",
+                            "workspace_dir": str(Path(tmpdir) / "nope"),
+                        },
+                    ),
+                    seed=False,
+                )
+
+                deliver_calls = 0
+
+                def raising_deliver(session_key: str, content: str) -> bool:
+                    nonlocal deliver_calls
+                    deliver_calls += 1
+                    raise RuntimeError("adapter exploded")
+
+                runtime.delivery_adapter.deliver = raising_deliver  # type: ignore[method-assign]
+
+                for _ in range(5):
+                    clock.advance(minutes=1)
+                    runtime.run_scheduler_tick_sync()
+
+                self.assertEqual(deliver_calls, 3)
+                delivery_health = runtime.store.get_delivery_health("personal")
+                self.assertEqual(delivery_health["consecutive_failures"], 3)
+                self.assertTrue(delivery_health["warning"])
+                self.assertEqual(runtime.store.get_health_alert_state("personal"), (None, None))
+            finally:
+                runtime.close()
+
+    def test_long_running_tick_does_not_trigger_false_scheduler_stalled_alert(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            try:
+                runtime.kernel.bind_route(
+                    RouteConfig(
+                        route_id="personal",
+                        session_key="discord:dm:55",
+                        poll_interval_sec=600,
+                        settings={"triage_enabled": False},
+                    ),
+                    seed=True,
+                )
+                runtime.store.request_manual_wake("personal")
+
+                def slow_wake(route_id: str, trigger: str, force_brief: bool) -> None:
+                    # Simulate a >300s Full Triage run completing during this tick.
+                    clock.advance(seconds=400)
+                    return None
+
+                runtime._execute_route_wake = slow_wake  # type: ignore[method-assign]
+                runtime.run_scheduler_tick_sync()
+
+                self.assertEqual(ctx.injected_messages, [])
+                self.assertEqual(runtime.store.get_health_alert_state("personal"), (None, None))
+                self.assertEqual(runtime.last_tick_at, clock.now_utc())
+            finally:
+                runtime.close()
 
 
 if __name__ == "__main__":

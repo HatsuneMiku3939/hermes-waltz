@@ -246,6 +246,78 @@ class _RoutesStoreMixin:
                 (now_iso, now_iso, route_id),
             )
 
+    def get_health_alert_state(self, route_id: str) -> tuple[str | None, str | None]:
+        """Return (last_health_alert_fingerprint, last_health_alert_at) for route_id."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT last_health_alert_fingerprint, last_health_alert_at
+                FROM routes
+                WHERE route_id = ?
+                """,
+                (route_id,),
+            ).fetchone()
+        if row is None:
+            return (None, None)
+        fingerprint = row["last_health_alert_fingerprint"]
+        alerted_at = row["last_health_alert_at"]
+        return (
+            str(fingerprint) if isinstance(fingerprint, str) and fingerprint else None,
+            str(alerted_at) if isinstance(alerted_at, str) and alerted_at else None,
+        )
+
+    def set_health_alert_state(
+        self,
+        route_id: str,
+        fingerprint: str,
+        alerted_at: str,
+    ) -> None:
+        """Persist the active health alert fingerprint and timestamp for route_id."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET last_health_alert_fingerprint = ?,
+                    last_health_alert_at = ?
+                WHERE route_id = ?
+                """,
+                (fingerprint, alerted_at, route_id),
+            )
+
+    def clear_health_alert_state(self, route_id: str) -> None:
+        """Clear the stored health alert fingerprint for route_id upon recovery."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET last_health_alert_fingerprint = NULL,
+                    last_health_alert_at = NULL
+                WHERE route_id = ?
+                """,
+                (route_id,),
+            )
+
+    def record_direct_delivery_failure(
+        self,
+        route_id: str,
+        *,
+        now_iso: str,
+        error: str,
+    ) -> None:
+        """Increment consecutive delivery failure counters after a direct channel send error."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE routes
+                SET consecutive_delivery_failures = consecutive_delivery_failures + 1,
+                    last_delivery_error_at = ?,
+                    last_delivery_error = ?,
+                    rebound_at = NULL
+                WHERE route_id = ?
+                """,
+                (now_iso, error, route_id),
+            )
+
     def update_last_daily_brief_date(
         self,
         route_id: str,

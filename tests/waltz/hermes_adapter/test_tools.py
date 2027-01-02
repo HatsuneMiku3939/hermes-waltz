@@ -1137,6 +1137,86 @@ class TestAdapterTools(unittest.TestCase):
             finally:
                 runtime.close()
 
+    def test_waltz_health_and_status_embedded_health_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            clock = FakeClock(datetime(2027, 1, 2, 10, 0, 0, tzinfo=UTC))
+            ctx = StubPluginContext(Path(tmpdir), allow_gateway_injection=True)
+            runtime = WaltzPluginRuntime(ctx, clock=clock)
+            runtime.register_tools()
+            try:
+                self.assertIn("waltz_health", ctx.tools)
+                self.assertIn(
+                    "Never call during Full Triage background runs.",
+                    ctx.tools["waltz_health"]["description"],
+                )
+
+                bind_resp = json.loads(
+                    ctx.tools["waltz_bind"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "session_key": "discord:dm:99",
+                            "sources": [],
+                            "seed": False,
+                        }
+                    )
+                )
+                self.assertTrue(bind_resp["ok"])
+
+                # Single route health check (healthy).
+                health_single = json.loads(
+                    ctx.tools["waltz_health"]["handler"]({"route_id": "personal"})
+                )
+                self.assertTrue(health_single["ok"])
+                self.assertEqual(health_single["route_id"], "personal")
+                self.assertEqual(health_single["status"], "healthy")
+                self.assertEqual(len(health_single["checks"]), 6)
+
+                # All routes health check.
+                health_all = json.loads(ctx.tools["waltz_health"]["handler"]({}))
+                self.assertTrue(health_all["ok"])
+                self.assertIn("personal", health_all["routes"])
+                self.assertEqual(health_all["routes"]["personal"]["status"], "healthy")
+
+                # Unknown route and invalid argument handling.
+                unknown = json.loads(ctx.tools["waltz_health"]["handler"]({"route_id": "missing"}))
+                self.assertFalse(unknown["ok"])
+                self.assertEqual(unknown["error"], "UNKNOWN_ROUTE")
+
+                bad_arg = json.loads(ctx.tools["waltz_health"]["handler"]({"route_id": 123}))
+                self.assertFalse(bad_arg["ok"])
+                self.assertEqual(bad_arg["error"], "INVALID_ARGUMENT")
+
+                # Introduce missing workspace_dir in full mode -> unhealthy reflected in both
+                # waltz_health and waltz_status embedded health summary.
+                cfg = json.loads(
+                    ctx.tools["waltz_configure"]["handler"](
+                        {
+                            "route_id": "personal",
+                            "triage_enabled": True,
+                            "triage_mode": "full",
+                            "workspace_dir": str(Path(tmpdir) / "does-not-exist"),
+                        }
+                    )
+                )
+                self.assertTrue(cfg["ok"])
+
+                status_single = json.loads(
+                    ctx.tools["waltz_status"]["handler"]({"route_id": "personal"})
+                )
+                self.assertTrue(status_single["ok"])
+                self.assertEqual(status_single["health"]["status"], "unhealthy")
+                self.assertEqual(status_single["health"]["error_count"], 1)
+                self.assertIn("WORKSPACE_DIR_MISSING", status_single["health"]["failing_codes"])
+
+                status_all = json.loads(ctx.tools["waltz_status"]["handler"]({}))
+                self.assertTrue(status_all["ok"])
+                self.assertEqual(
+                    status_all["routes"]["personal"]["health"]["status"],
+                    "unhealthy",
+                )
+            finally:
+                runtime.close()
+
 
 if __name__ == "__main__":
     unittest.main()

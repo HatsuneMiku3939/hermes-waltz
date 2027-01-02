@@ -157,6 +157,25 @@ class _OutboxStoreMixin:
                 due.append(record)
         return due
 
+    def get_pending_outbox_stats(self, route_id: str) -> tuple[int, str | None]:
+        """Return (pending_count, oldest_pending_created_at) for route_id."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt, MIN(created_at) AS oldest_created_at
+                FROM outbox
+                WHERE route_id = ? AND status = 'pending'
+                """,
+                (route_id,),
+            ).fetchone()
+        if row is None:
+            return (0, None)
+        count = int(row["cnt"] or 0)
+        if count <= 0:
+            return (0, None)
+        oldest = row["oldest_created_at"]
+        return (count, str(oldest) if isinstance(oldest, str) and oldest else None)
+
     def has_due_outbox(self, route_id: str, now_utc: datetime) -> bool:
         """Return True if any pending outbox row is due for retry or ready for TTL expiry."""
         utc_now = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
