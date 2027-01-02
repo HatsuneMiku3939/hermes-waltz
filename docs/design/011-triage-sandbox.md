@@ -244,3 +244,50 @@ Following [Design 010 — Test Strategy, Pyramid, and Lightweight AC Mapping](01
   - `waltz_list_inbox` and `waltz_preview_triage` schema validation, `draft_settings` allowlist and `apply_route_update` validation parity, 10-item cap enforcement, untrusted `title`/`snippet`/`status` wrapping, updated 9-tool registration check in `test_plugin.py`, and verification that neither `FilterPort` nor `DeliveryPort` is invoked.
 - **L2 Lifecycle (`compat/test_01_plugin_lifecycle.py`, `plugin.yaml`)**:
   - Add `waltz_list_inbox` and `waltz_preview_triage` to `plugin.yaml` (`provides_tools`), update registered tool count expectation from 7 to 9 tools in `compat/test_01_plugin_lifecycle.py`, and confirm `hermes plugins validate` passes cleanly.
+
+---
+
+## 7. v0.19.0 Extension: Item-Level "Why" Replay (`waltz_explain_item`)
+
+### 7.1 Motivation
+
+While `waltz_preview_triage` answers *"what would happen if I run triage with these settings now?"*, operators also need to answer *"why was this specific email/event/issue notified, skipped, or reminded in the past?"* without manually scanning multiple run traces.
+
+### 7.2 Minimal Trace Enrichment (`waltz/kernel/wake_trace.py`)
+
+`runs.trace_json` already captures per-run `items[]` (`source`, `item_id`, `status`, `snapshot_hash`, `timestamp`, `unread`, reminder metadata), `triage` (`ran`, `mode`, `skipped_reason`, `notify`, `urgency`, `reason`, `selected_item_ids`, `remind_before`), and `delivery` (`attempted`, `delivered`, `outbox_id`, `digest_hash`, `injected_auto_actions`).
+
+To make historical rule attribution and item visibility exact without adding a new SQLite table:
+
+- Extend `build_triage_ran_trace(...)` with one additive field: `matched_triage_rules: list[{"id": str, "title": str}]` (the enabled `triage_rules` that matched the run's changed items).
+- For older runs recorded before this field existed, `waltz_explain_item` gracefully reports `matched_triage_rules: null` (`not_recorded`) rather than guessing retroactively from current rules.
+- In `build_initial_wake_trace(...)`, prioritize non-`unchanged` items (`changed`, `remind_due`, `seeded`, `historical_absorbed`) before `unchanged` items when applying `MAX_TRACE_ITEMS = 50`, and record optional `item_status` (`item.metadata.get("status")`, e.g., `"vanished"` / `"deleted"`) when present so vanished/deleted transitions are visible in trace timelines.
+
+### 7.3 Store Read Helpers & Pure Kernel Timeline Assembler (`waltz/kernel/explain.py`)
+
+Add dedicated read-only helpers on `WaltzStore` (so `explain.py` never accesses `store._conn` directly):
+
+- `waltz/kernel/store/inbox.py`: `get_inbox_event_state(route_id, source, item_id)` returning full read-only row state (`first_seen_at`, `last_seen_at`, `snapshot_hash`, `revision`, `processed_revision`, `notified_revision`, `reported_hash`, `triaged_silent_hash`, `in_latest_poll`, `remind_before`, `reminded_offsets`, parsed `metadata`), plus `find_inbox_events_by_item_id(route_id, item_id)` for source-omitted lookups.
+- `waltz/kernel/store/outbox.py`: `get_outbox_by_digest_hash(route_id, digest_hash)` as a legacy fallback when `trace.delivery.outbox_id` is absent.
+
+Add a pure read-only module `waltz/kernel/explain.py` (zero imports from `waltz.sources`, `waltz.hermes_adapter`, `hermes_cli`, or `gateway`):
+
+- `explain_item(store: WaltzStore, route_id: str, *, item_id: str | None = None, source: str | None = None, query: str | None = None, max_runs_scan: int = 200) -> dict[str, Any]`
+  1. **Target resolution**:
+     - If `item_id` is provided (optionally narrowed by `source`), look up matching `inbox_events` row(s) via `get_inbox_event_state` / `find_inbox_events_by_item_id`. If ambiguous across sources, return candidate list and ask caller to specify `source`.
+     - If `item_id` is omitted and `query` is provided, reuse `store.list_recent_inbox_events(..., limit=5)`. If 1 match, explain it directly; if multiple matches, return the compact candidate list so the caller picks one `item_id`.
+  2. **Current state snapshot** from `inbox_events`: `first_seen_at`, `last_seen_at`, `snapshot_hash`, `revision`, `processed_revision`, `notified_revision`, `reported_hash`, `triaged_silent_hash`, `in_latest_poll`, `remind_before`, `reminded_offsets`, and untrusted-wrapped `title`/`status` (including `"vanished"`/`"deleted"` metadata status when present).
+  3. **Chronological timeline** assembled by scanning up to `max_runs_scan` recent `runs` for `route_id` (ordered oldest → newest) plus matching `outbox` rows and `timers` rows (linked by `item_source`/`item_id`):
+     - **Ingest event**: `run_id`, `started_at`, `trigger`, `status` (`seeded`, `changed`, `unchanged`, `historical_absorbed`, `remind_due`), optional `item_status` (`vanished`/`deleted`), `snapshot_hash`, and `snapshot_changed: bool` relative to the prior observed hash.
+     - **Triage event**: When the run triaged this item (or skipped triage with `skipped_reason`), include `ran`, `mode`, `skipped_reason`, `matched_triage_rules`, `notify`, `urgency`, `reason`, `selected: bool` (`item_id in selected_item_ids`), and `remind_before` offsets assigned for this item.
+     - **Reminder & Follow-up events**: `remind_before` fire entries from `trace.items` and any linked `timers` (`id`, `title`, `due_at`, `status`, `completed_at`).
+     - **Delivery & Retry events**: Resolve `outbox` primarily by `trace.delivery.outbox_id` (`get_outbox_by_id`) with legacy fallback to `trace.delivery.digest_hash` (`get_outbox_by_digest_hash`). Also include `outbox_retry` runs whose `trace.delivery.outbox_id` or `digest_hash` matches an outbox entry containing this item so post-retry delivery outcomes are never missed.
+  4. **Summary & bounds**: Include `runs_scanned`, `truncated` flag if older runs exist beyond `max_runs_scan`, and all external text wrapped via `<untrusted_external_excerpt>` (`[SEC-001]`).
+
+### 7.4 Chat Tool & Dashboard UI Surfaces
+
+- **Chat tool `waltz_explain_item(item_id?: str, source?: str, query?: str, route_id?: str)`**:
+  - Read-only, zero-LLM, zero-subprocess, profile-scoped via `self._profile_scope_cm()` (same isolation boundaries as Section 4, with `"Never call during Full Triage background runs."` in its tool description).
+  - Registered in `plugin.yaml` (`provides_tools`), `waltz/hermes_adapter/tool_schemas.py`, and `waltz/hermes_adapter/sandbox_tools.py`.
+- **Dashboard API**: `GET /routes/{route_id}/items/explain?source=<source>&item_id=<item_id>` (query parameters instead of path parameters so external `item_id` values containing `/`, `%2F`, `#`, or `?` never break routing).
+- **Desktop UI (`desktop/src/`)**: Clicking any fetched item inside the Run Trace Inspector opens an inline/drawer chronological "Why" timeline powered by the explain endpoint.
