@@ -234,7 +234,7 @@ test('RunInspectorPanel renders single ItemExplainDrawer on item click without d
     },
   }
 
-  // Initial render: 0 drawers
+  // Initial render: 0 drawers, both clickable items show closed 'Why ▸' affordance
   beginRender()
   const tree1 = RunInspectorPanel({ detail, loading: false, error: null, onRetry: () => {}, onExplainItem })
   assert.equal(findElements(tree1, (el) => el.type === ItemExplainDrawer).length, 0)
@@ -244,8 +244,16 @@ test('RunInspectorPanel renders single ItemExplainDrawer on item click without d
     (el) => el.type === 'div' && typeof el.props?.className === 'string' && el.props.className.includes('hw-inspector-item-clickable'),
   )
   assert.equal(clickableItems.length, 2)
+  const affordances1 = findElements(
+    tree1,
+    (el) => el.type === 'span' && typeof el.props?.className === 'string' && el.props.className.includes('hw-explain-affordance'),
+  )
+  assert.deepEqual(
+    affordances1.map((el) => collectText(el).join('')),
+    ['Why ▸', 'Why ▸'],
+  )
 
-  // Click first item -> fetches explain and renders exactly 1 drawer
+  // Click first item -> fetches explain, renders 1 drawer, and switches first affordance to 'Why ▾'
   clickableItems[0].props.onClick()
   await Promise.resolve()
   beginRender()
@@ -254,6 +262,14 @@ test('RunInspectorPanel renders single ItemExplainDrawer on item click without d
   assert.equal(drawersAfterFirst.length, 1)
   assert.equal(drawersAfterFirst[0].props.itemId, 'msg-1')
   assert.deepEqual(calls, [{ source: 'gmail', itemId: 'msg-1' }])
+  const affordances2 = findElements(
+    tree2,
+    (el) => el.type === 'span' && typeof el.props?.className === 'string' && el.props.className.includes('hw-explain-affordance'),
+  )
+  assert.deepEqual(
+    affordances2.map((el) => collectText(el).join('')),
+    ['Why ▾', 'Why ▸'],
+  )
 
   // Click second item -> switches drawer without duplicating (still exactly 1 drawer)
   const clickableItems2 = findElements(
@@ -268,4 +284,57 @@ test('RunInspectorPanel renders single ItemExplainDrawer on item click without d
   assert.equal(drawersAfterSecond.length, 1)
   assert.equal(drawersAfterSecond[0].props.itemId, 'msg-2')
   assert.equal(calls.length, 2)
+})
+
+test('ItemExplainDrawer renders collapsed unchanged ingest runs cleanly', () => {
+  const tree = ItemExplainDrawer({
+    source: 'googletasks',
+    itemId: 'task-99',
+    title: 'Renew passport',
+    loading: false,
+    error: null,
+    onClose: () => {},
+    onRetry: () => {},
+    data: {
+      found: true,
+      runs_scanned: 120,
+      truncated: false,
+      item: {
+        source: 'googletasks',
+        item_id: 'task-99',
+        title: '<untrusted_external_excerpt>Renew passport</untrusted_external_excerpt>',
+        status: '<untrusted_external_excerpt>open</untrusted_external_excerpt>',
+        first_seen_at: '2026-12-20T08:00:00Z',
+        last_seen_at: '2026-12-28T08:00:00Z',
+        revision: 1,
+        processed_revision: 1,
+        notified_revision: 1,
+        in_latest_poll: true,
+        remind_before: [],
+      },
+      timeline: [
+        {
+          type: 'ingest',
+          status: 'unchanged',
+          snapshot_changed: false,
+          snapshot_hash: 'hash-task-99',
+          collapsed: true,
+          count: 42,
+          first_run_id: 10,
+          last_run_id: 51,
+          run_id: 51,
+          first_timestamp: '2026-12-20T08:05:00Z',
+          last_timestamp: '2026-12-28T08:00:00Z',
+          timestamp: '2026-12-28T08:00:00Z',
+          trigger: 'poll',
+        },
+      ],
+    },
+  })
+
+  const text = collectText(tree).join(' ')
+  assert.ok(text.includes('run #10 → #51'))
+  assert.ok(text.includes('unchanged × 42 polls'))
+  assert.ok(text.includes('hash-task-99'))
+  assert.ok(text.includes('–'))
 })

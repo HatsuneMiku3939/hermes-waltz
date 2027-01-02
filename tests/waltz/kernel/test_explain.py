@@ -557,6 +557,244 @@ class TestExplainItemKernel(unittest.TestCase):
                 self.assertTrue(triage_evs[1]["selected"])
                 self.assertEqual(triage_evs[1]["remind_before"], ["10m"])
 
+    def test_explain_item_collapses_consecutive_unchanged_ingest_events(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            WaltzStore(Path(tmpdir) / "waltz.db") as store,
+        ):
+            store.upsert_route(
+                RouteConfig(
+                    route_id="personal",
+                    session_key="agent:main:discord:channel:1",
+                    sources=("googletasks",),
+                    poll_interval_sec=60,
+                ),
+                "2026-12-28T08:00:00+00:00",
+            )
+            task = _make_item("googletasks", "task-1", {"title": "Pay taxes", "status": "open"})
+            store.upsert_and_diff_events(
+                "personal",
+                [task],
+                "2026-12-28T08:00:00+00:00",
+            )
+
+            # Run 1: seeded (not collapsed)
+            r1 = store.record_run(
+                "personal",
+                trigger="poll",
+                started_at="2026-12-28T08:00:00+00:00",
+                finished_at="2026-12-28T08:00:01+00:00",
+                changed_events=1,
+                due_timers=0,
+                decision="SILENT",
+                source_errors=[],
+                trace={
+                    "items": [
+                        {
+                            "source": "googletasks",
+                            "item_id": "task-1",
+                            "status": "seeded",
+                            "snapshot_hash": "hash-a",
+                            "item_status": "open",
+                        }
+                    ],
+                    "triage": {"ran": False, "skipped_reason": "seed"},
+                    "delivery": {"attempted": False, "delivered": False},
+                },
+            )
+
+            # Runs 2..4: 3 consecutive identical unchanged polls
+            unchanged_ids: list[int] = []
+            for idx, ts in enumerate(
+                [
+                    "2026-12-28T08:01:00+00:00",
+                    "2026-12-28T08:02:00+00:00",
+                    "2026-12-28T08:03:00+00:00",
+                ],
+                start=1,
+            ):
+                rid = store.record_run(
+                    "personal",
+                    trigger="manual" if idx == 3 else "poll",
+                    started_at=ts,
+                    finished_at=ts,
+                    changed_events=0,
+                    due_timers=0,
+                    decision="SILENT_NO_CHANGE",
+                    source_errors=[],
+                    trace={
+                        "items": [
+                            {
+                                "source": "googletasks",
+                                "item_id": "task-1",
+                                "status": "unchanged",
+                                "snapshot_hash": "hash-a",
+                                "item_status": "open",
+                            }
+                        ],
+                        "triage": {"ran": False, "skipped_reason": "no_changes"},
+                        "delivery": {"attempted": False, "delivered": False},
+                    },
+                )
+                unchanged_ids.append(rid)
+
+            # Run 5: unchanged with different item_status -> must NOT merge with Runs 2..4
+            r5 = store.record_run(
+                "personal",
+                trigger="poll",
+                started_at="2026-12-28T08:04:00+00:00",
+                finished_at="2026-12-28T08:04:01+00:00",
+                changed_events=0,
+                due_timers=0,
+                decision="SILENT_NO_CHANGE",
+                source_errors=[],
+                trace={
+                    "items": [
+                        {
+                            "source": "googletasks",
+                            "item_id": "task-1",
+                            "status": "unchanged",
+                            "snapshot_hash": "hash-a",
+                            "item_status": "completed",
+                        }
+                    ],
+                    "triage": {"ran": False, "skipped_reason": "no_changes"},
+                    "delivery": {"attempted": False, "delivered": False},
+                },
+            )
+
+            # Run 6: changed + triage + delivery -> splits any subsequent unchanged run
+            r6 = store.record_run(
+                "personal",
+                trigger="poll",
+                started_at="2026-12-28T08:05:00+00:00",
+                finished_at="2026-12-28T08:05:02+00:00",
+                changed_events=1,
+                due_timers=0,
+                decision="DELIVERED",
+                source_errors=[],
+                trace={
+                    "items": [
+                        {
+                            "source": "googletasks",
+                            "item_id": "task-1",
+                            "status": "changed",
+                            "snapshot_hash": "hash-b",
+                            "item_status": "completed",
+                        }
+                    ],
+                    "triage": {
+                        "ran": True,
+                        "mode": "light",
+                        "notify": True,
+                        "selected_item_ids": ["task-1"],
+                        "reason": "Task completed",
+                    },
+                    "delivery": {"attempted": True, "delivered": True},
+                },
+            )
+
+            # Runs 7..8: 2 more consecutive unchanged polls with new hash-b
+            r7 = store.record_run(
+                "personal",
+                trigger="poll",
+                started_at="2026-12-28T08:06:00+00:00",
+                finished_at="2026-12-28T08:06:01+00:00",
+                changed_events=0,
+                due_timers=0,
+                decision="SILENT_NO_CHANGE",
+                source_errors=[],
+                trace={
+                    "items": [
+                        {
+                            "source": "googletasks",
+                            "item_id": "task-1",
+                            "status": "unchanged",
+                            "snapshot_hash": "hash-b",
+                            "item_status": "completed",
+                        }
+                    ],
+                    "triage": {"ran": False, "skipped_reason": "no_changes"},
+                    "delivery": {"attempted": False, "delivered": False},
+                },
+            )
+            r8 = store.record_run(
+                "personal",
+                trigger="poll",
+                started_at="2026-12-28T08:07:00+00:00",
+                finished_at="2026-12-28T08:07:01+00:00",
+                changed_events=0,
+                due_timers=0,
+                decision="SILENT_NO_CHANGE",
+                source_errors=[],
+                trace={
+                    "items": [
+                        {
+                            "source": "googletasks",
+                            "item_id": "task-1",
+                            "status": "unchanged",
+                            "snapshot_hash": "hash-b",
+                            "item_status": "completed",
+                        }
+                    ],
+                    "triage": {"ran": False, "skipped_reason": "no_changes"},
+                    "delivery": {"attempted": False, "delivered": False},
+                },
+            )
+
+            res = explain_item(store, "personal", item_id="task-1", source="googletasks")
+            self.assertTrue(res["found"])
+            ingest_evs = [ev for ev in res["timeline"] if ev["type"] == "ingest"]
+            self.assertEqual(len(ingest_evs), 5)
+
+            # 0: seeded (uncollapsed)
+            self.assertEqual(ingest_evs[0]["run_id"], r1)
+            self.assertEqual(ingest_evs[0]["status"], "seeded")
+            self.assertNotIn("collapsed", ingest_evs[0])
+
+            # 1: collapsed Runs 2..4
+            c1 = ingest_evs[1]
+            self.assertTrue(c1["collapsed"])
+            self.assertEqual(c1["count"], 3)
+            self.assertEqual(c1["first_run_id"], unchanged_ids[0])
+            self.assertEqual(c1["last_run_id"], unchanged_ids[-1])
+            self.assertEqual(c1["run_id"], unchanged_ids[-1])
+            self.assertEqual(c1["first_timestamp"], "2026-12-28T08:01:00+00:00")
+            self.assertEqual(c1["last_timestamp"], "2026-12-28T08:03:00+00:00")
+            self.assertEqual(c1["timestamp"], "2026-12-28T08:03:00+00:00")
+            self.assertEqual(c1["trigger"], "manual")
+            self.assertEqual(c1["snapshot_hash"], "hash-a")
+            self.assertFalse(c1["snapshot_changed"])
+
+            # 2: isolated unchanged with item_status=completed (count == 1 -> uncollapsed)
+            self.assertEqual(ingest_evs[2]["run_id"], r5)
+            self.assertEqual(ingest_evs[2]["status"], "unchanged")
+            self.assertNotIn("collapsed", ingest_evs[2])
+
+            # 3: changed run 6
+            self.assertEqual(ingest_evs[3]["run_id"], r6)
+            self.assertEqual(ingest_evs[3]["status"], "changed")
+
+            # 4: collapsed Runs 7..8
+            c2 = ingest_evs[4]
+            self.assertTrue(c2["collapsed"])
+            self.assertEqual(c2["count"], 2)
+            self.assertEqual(c2["first_run_id"], r7)
+            self.assertEqual(c2["last_run_id"], r8)
+            self.assertEqual(c2["snapshot_hash"], "hash-b")
+
+            # collapse_unchanged=False preserves raw uncollapsed events
+            raw = explain_item(
+                store,
+                "personal",
+                item_id="task-1",
+                source="googletasks",
+                collapse_unchanged=False,
+            )
+            raw_ingest = [ev for ev in raw["timeline"] if ev["type"] == "ingest"]
+            self.assertEqual(len(raw_ingest), 8)
+            self.assertTrue(all("collapsed" not in ev for ev in raw_ingest))
+
 
 if __name__ == "__main__":
     unittest.main()

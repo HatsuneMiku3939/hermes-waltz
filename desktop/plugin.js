@@ -873,12 +873,39 @@ const CSS = `
 
 .hw-inspector-item-clickable {
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .hw-inspector-item-clickable:hover,
+.hw-inspector-item-clickable:focus-visible,
 .hw-inspector-item-selected {
   border-color: var(--ui-accent, var(--ui-text-primary));
   background: var(--ui-surface-background);
+}
+
+.hw-inspector-item-clickable:focus-visible {
+  outline: 2px solid var(--ui-accent, var(--ui-text-primary));
+  outline-offset: 1px;
+}
+
+.hw-explain-affordance {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-stroke-secondary);
+  background: var(--ui-surface-background);
+  color: var(--ui-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hw-inspector-item-clickable:hover .hw-explain-affordance,
+.hw-inspector-item-clickable:focus-visible .hw-explain-affordance,
+.hw-explain-affordance-active {
+  border-color: var(--ui-accent, var(--ui-text-primary));
+  color: var(--ui-text-primary);
 }
 
 .hw-explain-drawer {
@@ -928,6 +955,8 @@ const CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 420px;
+  overflow-y: auto;
 }
 
 .hw-explain-event {
@@ -965,6 +994,7 @@ const CSS = `
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
   font-size: 11px;
   color: var(--ui-text-secondary);
 }
@@ -2139,16 +2169,24 @@ function stripUntrustedExcerpt(value) {
 
 function renderIngestBody(event) {
   const itemStatus = stripUntrustedExcerpt(event.item_status)
+  const isCollapsed = Boolean(event.collapsed && event.count > 1)
   return jsxs('div', {
     className: 'hw-explain-event-body',
     children: [
-      jsx(Badge, {
-        variant: itemStatusVariant(event.status),
-        children: event.status || 'unknown',
-      }),
-      event.snapshot_changed
-        ? jsx(Badge, { variant: 'default', children: 'snapshot changed' })
-        : jsx(Badge, { variant: 'outline', children: 'unchanged hash' }),
+      isCollapsed
+        ? jsx(Badge, {
+            variant: 'outline',
+            children: `unchanged × ${event.count} polls`,
+          })
+        : jsx(Badge, {
+            variant: itemStatusVariant(event.status),
+            children: event.status || 'unknown',
+          }),
+      !isCollapsed
+        ? event.snapshot_changed
+          ? jsx(Badge, { variant: 'default', children: 'snapshot changed' })
+          : jsx(Badge, { variant: 'outline', children: 'unchanged hash' })
+        : null,
       itemStatus
         ? jsx(Badge, { variant: 'secondary', children: `status: ${itemStatus}` })
         : null,
@@ -2315,8 +2353,21 @@ function renderTimelineEvents(timeline, runsScanned) {
   }
   return jsx('div', {
     className: 'hw-explain-timeline',
-    children: timeline.map((ev, idx) =>
-      jsxs(
+    children: timeline.map((ev, idx) => {
+      const isCollapsed = Boolean(ev.collapsed && ev.count > 1)
+      const runLabel =
+        isCollapsed && ev.first_run_id != null && ev.last_run_id != null
+          ? `run #${ev.first_run_id} → #${ev.last_run_id}`
+          : ev.run_id != null
+            ? `run #${ev.run_id}`
+            : null
+      const timeLabel =
+        isCollapsed && ev.first_timestamp && ev.last_timestamp
+          ? `${formatTimestamp(ev.first_timestamp)} – ${formatTimestamp(ev.last_timestamp)}`
+          : ev.timestamp
+            ? formatTimestamp(ev.timestamp)
+            : null
+      return jsxs(
         'div',
         {
           className: 'hw-explain-event',
@@ -2328,10 +2379,10 @@ function renderTimelineEvents(timeline, runsScanned) {
                   variant: 'outline',
                   children: ev.type || 'event',
                 }),
-                ev.run_id != null
+                runLabel
                   ? jsx('code', {
                       className: 'hw-mono',
-                      children: `run #${ev.run_id}`,
+                      children: runLabel,
                     })
                   : null,
                 ev.trigger
@@ -2340,10 +2391,10 @@ function renderTimelineEvents(timeline, runsScanned) {
                       children: String(ev.trigger),
                     })
                   : null,
-                ev.timestamp
+                timeLabel
                   ? jsx('span', {
                       className: 'hw-hint',
-                      children: formatTimestamp(ev.timestamp),
+                      children: timeLabel,
                     })
                   : null,
               ],
@@ -2353,7 +2404,7 @@ function renderTimelineEvents(timeline, runsScanned) {
         },
         `ev-${ev.type || 'e'}-${ev.run_id || ev.timer_id || idx}-${idx}`
       )
-    ),
+    }),
   })
 }
 
@@ -2817,6 +2868,15 @@ function RunInspectorPanel({ detail, loading, error, onRetry, onExplainItem }) {
                                 ? jsx('code', {
                                     className: 'hw-mono',
                                     children: String(item.snapshot_hash),
+                                  })
+                                : null,
+                              canExplain
+                                ? jsx('span', {
+                                    className: isSelected
+                                      ? 'hw-explain-affordance hw-explain-affordance-active'
+                                      : 'hw-explain-affordance',
+                                    'aria-hidden': 'true',
+                                    children: isSelected ? 'Why ▾' : 'Why ▸',
                                   })
                                 : null,
                             ],
