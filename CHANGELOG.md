@@ -2,6 +2,17 @@
 
 All notable changes to **Hermes Waltz** are documented in this file.
 
+## [0.19.0] — 2027-01-02
+
+### Added
+- **Zero-LLM Deterministic Health Check (`waltz_health`) (`#234`):** Added pure kernel route health diagnostics (`waltz/kernel/health.py`) covering 6 concrete failure invariants (`SCHEDULER_STALLED`, `WORKSPACE_DIR_MISSING`, `DELIVERY_UNREACHABLE`, `OUTBOX_BACKLOG`, `TRIAGE_ERROR_LOOP`, and `SOURCE_CONSECUTIVE_ERRORS`) with zero LLM or external calls. Exposed full checks via the read-only `waltz_health` chat tool and `GET /routes/{route_id}/health`, embedded compact `health` summaries in `waltz_status` and `GET /overview`, added a clickable Webapp route header health pill and diagnostics drawer, and enabled pointer-only one-shot transition alerting (`last_health_alert_fingerprint`) with `quiet_hours` deferral and bounded delivery-failure escalation.
+- **Item-Level "Why" Replay (`waltz_explain_item`) (`#235`):** Added read-only chronological item replay (`waltz/kernel/explain.py`) combining stored `inbox_events`, `runs`, `outbox` (`outbox_id`, legacy `digest_hash`, and `outbox_retry`), and linked `timers` with `<untrusted_external_excerpt>` wrapping and zero DB mutations. Enriched `runs.trace_json` with additive `matched_triage_rules`, priority-ordered `MAX_TRACE_ITEMS`, and optional `item_status` (`vanished`/`deleted`). Exposed via `waltz_explain_item`, query-parameter Dashboard endpoint `GET /routes/{route_id}/items/explain?source=...&item_id=...`, and clickable item replay (`ItemExplainDrawer`) in the Webapp Run Trace Inspector.
+- **UI-Only Route Configuration Export & Import (`#236`):** Added versioned JSON (`schema_version: 1`, `512 KiB` body cap) route backup and restore (`waltz/sources/validation/backup.py`) exclusively via the Webapp UI (`Export JSON` / `Import JSON`, `RouteBackupModal`) and Dashboard API (`/export`, `/import/preview`, `/import`) with zero chat tool surface. Enforces strict 15-key `default_route_settings()` allowlists, `apply_route_update()` and read-only `tool_policy` validation parity, pre-apply structured diff previews, and environment-mismatch protection (`workspace_dir` preserved by default with opt-in override; pinned `connector_alias` preserved per Design 007) while leaving `session_key` and all runtime tables intact.
+
+### Changed
+- **Documentation, Operator Skill, AC Map & Showcase (`#231`, `#233`, `#237`):** Updated `README.md` (11 registered tools, animated Discord demo GIF, and new UI diagnostics/backup highlights), `skills/hermes-waltz/SKILL.md`, `docs/testing/acceptance-criteria.md`, PRDs (`002`, `003`), and technical designs (`011` Section 7, `012`, `013`).
+- **Kernel Import-Graph Guardrail & CI Maintenance (`#229`, `#234`):** Hardened `tests/waltz/kernel/test_import_graph.py` to enforce all four forbidden import prefixes (`waltz.sources`, `waltz.hermes_adapter`, `hermes_cli`, `gateway`) across `waltz/kernel/**/*.py`, and upgraded GitHub Actions workflows to Node 24-native major versions.
+
 ## [0.18.0] — 2027-01-02
 
 ### Added
