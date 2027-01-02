@@ -1,6 +1,6 @@
 # 012 — Route Configuration Export & Import (UI-Only JSON Backup/Restore)
 
-> **Status**: Proposed (v0.19.0)  
+> **Status**: Implemented (v0.19.0)  
 > **Related PRD**: [`docs/prd/002-settings-ui.md`](../prd/002-settings-ui.md)  
 > **Related Designs**: [`001-architecture.md`](001-architecture.md), [`004-readonly-tool-polling.md`](004-readonly-tool-polling.md), [`006-security-model.md`](006-security-model.md), [`007-built-in-connectors.md`](007-built-in-connectors.md)
 
