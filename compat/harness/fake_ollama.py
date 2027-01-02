@@ -596,6 +596,22 @@ class FakeOllamaServer:
             )
             return
 
+        if method == "GET" and path == "/api/ps":
+            self._send_json(
+                handler,
+                200,
+                {
+                    "models": [
+                        {
+                            "name": self.model_name,
+                            "model": self.model_name,
+                            "context_length": self.context_length,
+                        }
+                    ]
+                },
+            )
+            return
+
         if method == "POST" and path == "/api/show":
             self._send_json(
                 handler,

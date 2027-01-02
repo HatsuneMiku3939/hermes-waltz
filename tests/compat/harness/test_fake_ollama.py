@@ -52,6 +52,19 @@ def test_fake_ollama_lifecycle_discovery_and_owned_teardown() -> None:
         assert status_tags == 200
         assert any(m.get("name") == "qwen3:4b-instruct" for m in tags.get("models", []))
 
+        # Ollama /api/ps running-model context probe (Hermes v1.1.3+).
+        status_ps, ps_body = _http_json(f"{server.base_url}/api/ps")
+        assert status_ps == 200
+        assert ps_body == {
+            "models": [
+                {
+                    "name": "qwen3:4b-instruct",
+                    "model": "qwen3:4b-instruct",
+                    "context_length": 65536,
+                }
+            ]
+        }
+
         # Ollama /api/show context >= 64000.
         status_show, show = _http_json(
             f"{server.base_url}/api/show",
